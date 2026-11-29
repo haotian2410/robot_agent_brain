@@ -99,7 +99,7 @@ def test_http_lifecycle_results_and_artifact_whitelist(tmp_path):
             response=await client.post('/sessions',json={"browserID":"b"})
             session=(await response.json())["sessionID"]
             payload={"sessionID":session,"clientRequestID":"r1","browserID":"b","scene":browser.scene.model_dump(mode="json"),
-                "sceneDigest":digest(browser.scene),"command":"把苹果向右移动10厘米"}
+                "sceneDigest":digest(browser.scene),"command":"把苹果向右移动10厘米","language":"zh-CN"}
             response=await client.post('/startTask',json=payload)
             assert response.status==200,await response.text()
             identifier=(await response.json())["taskID"]

@@ -15,6 +15,28 @@ def task(scene=None):
     return StartTask(command="定位苹果",scene=scene,sessionID="s",clientRequestID="r",browserID="b",sceneDigest=digest(scene))
 
 
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_start_task_accepts_supported_webeditor_language(language):
+    scene = supported_scene()
+    value = StartTask(command="定位苹果", scene=scene, sessionID="s", clientRequestID="r",
+                      browserID="b", sceneDigest=digest(scene), language=language)
+    assert value.language == language
+
+
+def test_start_task_defaults_language_for_legacy_clients():
+    assert task().language == "en-US"
+
+
+def test_start_task_still_rejects_unknown_fields_and_languages():
+    scene = supported_scene()
+    fields = {"command": "定位苹果", "scene": scene, "sessionID": "s", "clientRequestID": "r",
+              "browserID": "b", "sceneDigest": digest(scene)}
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        StartTask(**(fields | {"unrecognized": True}))
+    with pytest.raises(ValueError, match="literal_error"):
+        StartTask(**(fields | {"language": "fr-FR"}))
+
+
 def test_empty_renderer_preserves_raw_properties():
     component = SceneComponent(component_type="MeshRenderer", properties={})
     assert component.model_dump()["properties"] == {}
