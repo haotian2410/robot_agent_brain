@@ -70,6 +70,7 @@ def parser():
     schema.add_argument("--output-dir", default="var/schemas")
     serve = commands.add_parser("serve", help="Local WebEditor Agent; plans only, no Control")
     serve.add_argument("--config", required=True)
+    serve.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: loopback only)")
     serve.add_argument("--port", type=int, default=8500)
     serve.add_argument("--gateway-url", default="http://127.0.0.1:8099")
     serve.add_argument("--ols-url", default="http://127.0.0.1:8000")

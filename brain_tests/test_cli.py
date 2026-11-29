@@ -41,3 +41,13 @@ def test_chat_json_keeps_prompts_on_stderr(tmp_path):
     assert result.returncode == 0
     assert json.loads(result.stdout)["run_status"] == "success"
     assert "Session:" in result.stderr
+
+
+def test_serve_host_defaults_to_loopback_and_can_be_configured():
+    from robot_agent_brain.cli import parser
+
+    default = parser().parse_args(["serve", "--config", "brain.json", "--joint-inventory", "joints.json"])
+    public = parser().parse_args(["serve", "--config", "brain.json", "--joint-inventory", "joints.json",
+                                  "--host", "0.0.0.0"])
+    assert default.host == "127.0.0.1"
+    assert public.host == "0.0.0.0"

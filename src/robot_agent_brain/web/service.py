@@ -2372,4 +2372,4 @@ def serve(args):
     with trace_scope("service-startup"):
         service = AgentService(config, gateway_url=args.gateway_url, ols_url=args.ols_url,
                                joint_inventory=args.joint_inventory, camera_id=args.camera_id)
-    web.run_app(create_http_app(service), host="127.0.0.1", port=args.port)
+    web.run_app(create_http_app(service), host=args.host, port=args.port)
