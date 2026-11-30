@@ -80,7 +80,7 @@ class SceneGrounder:
             has_selection_constraint = bool(selection_relations)
             bound_dialogue_set = (entity.dialogue_ref_set and entity.all_available
                                   and entity.entity_id in (bindings_override or {}))
-            if entity.quantity_mode == QuantityMode.ALL or bound_dialogue_set:
+            if entity.quantity_mode == QuantityMode.ALL or (entity.all_available and not entity.dialogue_ref_set) or bound_dialogue_set:
                 count = len(candidates) if entity.all_available else entity.count
                 if len(candidates) < count:
                     raise ValueError("grounding_missing: insufficient members for " + entity_id)

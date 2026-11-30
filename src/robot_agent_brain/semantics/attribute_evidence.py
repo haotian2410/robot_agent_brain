@@ -1,0 +1,91 @@
+"""Preserve explicit instance attributes without choosing assets or objects.
+
+Only an unambiguous colour immediately modifying a known catalog noun is
+normalised. No default colour, vision inference, or asset substitution occurs.
+"""
+from __future__ import annotations
+import re
+from ..errors import BrainError
+from ..scene.colors import ALIASES, PALETTE, ColorResolver
+
+
+def noun_colors(instruction, catalog):
+    if catalog is None:
+        return {}
+    labels = {}
+    for asset in catalog.models:
+        for label in (asset.name, *asset.aliases):
+            if label:
+                labels.setdefault(label.casefold(), set()).add(asset.name.casefold())
+    if not labels:
+        return {}
+    colors = r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?|" + "|".join(
+        re.escape(label) for label in sorted({*ALIASES, *PALETTE}, key=len, reverse=True))
+    nouns = "|".join(re.escape(label) for label in sorted(labels, key=len, reverse=True))
+    # English word boundaries prevent e.g. 'red' from matching 'hundred'.
+    pattern = re.compile(r"(?<![a-zA-Z])(?P<color>" + colors + r")(?:\s|的)*(?P<noun>" + nouns + r")(?:s)?(?![a-zA-Z])", re.I)
+    result = {}
+    for match in pattern.finditer(instruction):
+        names = labels[match['noun'].casefold()]
+        if len(names) != 1:
+            continue
+        name = next(iter(names))
+        result.setdefault(name, []).append({'color': ColorResolver.resolve(match['color']),
+            'text': match.group(), 'start': match.start(), 'end': match.end()})
+    return result
+
+
+def preserve_edit_colors(turn, request):
+    """Fill omitted, explicit new-instance colours; refuse conflicting values.
+
+    Original selection colour and replacement rendering colour are different
+    roles. In particular a red source does not colour its blue replacement.
+    All changes are validated by the existing typed scene-edit contracts.
+    """
+    if turn.status != 'accepted' or turn.scene_edit is None:
+        return turn, []
+    evidence = noun_colors(request.instruction, request.asset_catalog)
+    edit = turn.scene_edit
+    entities = {entity.entity_id: entity for entity in edit.entities}
+    operations = []
+    applied = []
+    for index, operation in enumerate(edit.operations):
+        identifier = operation.replacement_entity if operation.operation == 'replace' else operation.target
+        entity = entities.get(identifier)
+        if operation.operation not in {'add', 'replace'} or entity is None:
+            operations.append(operation)
+            continue
+        mentions = evidence.get(entity.semantic_name.casefold(), [])
+        colors = {item['color'] for item in mentions}
+        if not colors:
+            operations.append(operation)
+            continue
+        current = operation.properties.get('color') if operation.operation == 'add' else entity.color
+        if current is None and operation.operation == 'add':
+            current = entity.color
+        if current is not None:
+            if ColorResolver.resolve(current) not in colors:
+                raise BrainError('task_understanding_attribute_conflict', 'understanding',
+                    '模型颜色与用户明确颜色不一致', path=f'scene_edit.operations[{index}]',
+                    category='semantic_protocol', value=current)
+            operations.append(operation)
+            continue
+        if len(colors) != 1:
+            raise BrainError('task_understanding_attribute_unbound', 'understanding',
+                '同类物体的多个颜色尚未绑定到具体操作', category='semantic_protocol',
+                path=f'scene_edit.operations[{index}]')
+        color = next(iter(colors))
+        if operation.operation == 'add':
+            operation = type(operation).model_validate({**operation.model_dump(),
+                'properties': {**operation.properties, 'color': color}})
+        else:
+            entity = type(entity).model_validate({**entity.model_dump(), 'color': color})
+            entities[identifier] = entity
+        operations.append(operation)
+        applied.append({'operation_index': index, 'entity_id': identifier, 'field': 'color',
+                        'value': color, 'source': 'explicit_noun_modifier', 'evidence': mentions})
+    if not applied:
+        return turn, []
+    edit = type(edit).model_validate({**edit.model_dump(), 'operations': operations,
+                                    'entities': [entities[e.entity_id] for e in edit.entities]})
+    return turn.model_copy(update={'scene_edit': edit}), applied

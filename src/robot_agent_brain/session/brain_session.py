@@ -770,7 +770,8 @@ class BrainSession:
                 original_index = ArrangementIndex()
                 for record in self.original_scene_manifest.arrangement_records:
                     original_index.put(record.model_copy(deep=True))
-                original_record = original_index.validate_operation(current_turn.arrangement_spec, original)
+                original_record = original_index.validate_operation(current_turn.arrangement_spec, original,
+                    selector=self.pipeline.scene_editor.selector)
                 next_id = max(self.next_scene_object_id,
                               max((o.object_id_in_scene for o in original.objects), default=-1) + 1)
                 result = self.pipeline.process_turn(
@@ -822,7 +823,8 @@ class BrainSession:
         profile = None
         arrangement_record = None
         if turn.arrangement_spec is not None:
-            arrangement_record = self.arrangement_index.validate_operation(turn.arrangement_spec, self.require_scene())
+            arrangement_record = self.arrangement_index.validate_operation(turn.arrangement_spec, self.require_scene(),
+                selector=self.pipeline.scene_editor.selector, dialogue=self.dialogue)
         if self.robot_setup is not None:
             from ..contracts.robot_setup import RobotSetupRequest
             if self.robot_profiles is None:

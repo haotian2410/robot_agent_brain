@@ -1,5 +1,34 @@
 # 批量多会话测试
 
+## 直接运行三列表格
+
+四大类操作测试表可以直接作为 `--cases` 输入，不需要手工转换 JSON：
+
+```bash
+cd /home/cscvlab/lht/robot_agent_brain
+conda run --no-capture-output -n robot_agent_integ robot-brain batch \
+  --cases "/完整路径/操作指令集-四大类测试矩阵-扩展版.xlsx" \
+  --transport service \
+  --agent-url http://127.0.0.1:8500 \
+  --gateway-url http://127.0.0.1:8099 \
+  --output-dir var/batch-runs
+```
+
+工作表名称为 `测试矩阵`，首行 A～C 列依次为 `测试大类`、`功能小类`、`用户指令`。
+每个数据行创建独立空场景会话；指令单元格使用真实换行（Excel 中 Alt+Enter）表示
+同一会话内的连续轮次。逗号、分号和“先／再／最后”不会拆轮，整句交给 Brain 处理。
+可以修改指令、增删行，行数不限。全空行忽略；有内容的行必须填写三个文本字段，
+大类／小类允许使用纵向合并单元格。不要填写公式。
+
+整个文件校验通过后才连接浏览器；缺少工作表、表头错误、缺项等会指出行号和列名。
+某轮失败或要求澄清时，沿用现有批处理行为：跳过该会话后续轮次，继续下一个会话。
+运行目录增加 `input.xlsx` 原表副本、`input.json` 标准化会话及 `compile_manifest.json`
+行号映射；结果仍保存到 `batch_test_results.xlsx`，包含指令、截图链接和系统结果。
+
+本入口支持 `.xlsx`，不支持旧版 `.xls`；旧宽表矩阵仍使用原来的 `batch-compile`。
+如果提示 `batch_matrix_requires_openpyxl`，在项目目录运行：
+`conda run -n robot_agent_integ pip install -e '.[batch]'`。
+
 Excel 维护的生成/编辑矩阵、预设场景矩阵以及成功门控 campaign 见
 [`batch_matrix_testing.md`](batch_matrix_testing.md)。下文的 JSON/JSONL 入口继续兼容。
 

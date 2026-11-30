@@ -7,6 +7,7 @@ and geometry primitives; only the session/SceneEditor transaction publishes.
 from __future__ import annotations
 import math
 
+from ..errors import BrainError
 from ..contracts.arrangement import ArrangementSpec, LayoutPlan, LayoutResolution
 from ..contracts.scene import ScenePatch, ScenePatchOperation
 from .scene_manager import SceneManager
@@ -16,6 +17,14 @@ from .bootstrapper import make_object
 from .geometry import world_bounds
 from .scene_graph import WorldTransform, world_transform, local_from_world
 from ..grounding.scene_reference_resolver import SceneReferenceResolver
+
+
+def layout_failure(code, message, **details):
+    error = BrainError(code, "scene.layout", message, category="geometry_layout", **details)
+    # Quantity/spacing search uses the stable code to decide whether another
+    # private candidate may be evaluated. Diagnostics remain in issue.details.
+    error.args = (code,)
+    return error
 
 
 class LayoutResolver:
@@ -48,6 +57,14 @@ class LayoutResolver:
                     result.assumptions.append(f"layout_{quantity}_search=authorized_auto")
                 return result
             except ValueError as error:
+                if isinstance(error, BrainError):
+                    error.issue.details.update(candidate_attempts=attempt + 1,
+                                               spacing_factor=1.1 ** attempt,
+                                               search_exhaustive=False,
+                                               pattern=spec.pattern.kind,
+                                               operation=spec.operation,
+                                               requested_count=spec.items.requested_count,
+                                               clearance_m=spec.constraints.min_clearance_m)
                 # Increasing a centered regular pattern cannot repair capacity
                 # or support failures. Never retry identity/schema/asset errors.
                 if str(error) != "scene_layout_collision" or attempt + 1 == attempts:
@@ -160,7 +177,7 @@ class LayoutResolver:
             else:
                 raise ValueError("scene_layout_relative_direction_missing")
             if any(lo[i] >= hi[i] for i in range(2)):
-                raise ValueError("scene_layout_capacity_exceeded")
+                raise layout_failure("scene_layout_capacity_exceeded", "锚点约束后没有可用区域", reason="region_empty", region_min=lo, region_max=hi)
         elif side not in {"any", "center"}:
             mid = (lo[axis] + hi[axis]) / 2
             if side in {"left_half", "back_half"}:
@@ -179,7 +196,7 @@ class LayoutResolver:
         for axis, requested in enumerate((spec.region.width_m, spec.region.depth_m)):
             if requested is not None:
                 if requested > hi[axis] - lo[axis]:
-                    raise ValueError("scene_layout_capacity_exceeded")
+                    raise layout_failure("scene_layout_capacity_exceeded", "布局成员超出可用区域", reason="footprint_exceeded", region_min=lo, region_max=hi)
                 lo[axis], hi[axis] = center[axis] - requested / 2, center[axis] + requested / 2
         yaws = pattern_yaws(spec, [(s.u, s.v) for s in plan.slots],
                             scale=(hi[0] - lo[0], hi[1] - lo[1]))
@@ -244,7 +261,7 @@ class LayoutResolver:
             origin_low = [lo[a] + spec.region.margin_m - footprint_low[a] + 1e-9 for a in (0, 1)]
             origin_high = [hi[a] - spec.region.margin_m - footprint_high[a] - 1e-9 for a in (0, 1)]
             if any(origin_low[a] >= origin_high[a] for a in (0, 1)):
-                raise ValueError("scene_layout_capacity_exceeded")
+                raise layout_failure("scene_layout_capacity_exceeded", "布局成员超出可用区域", reason="footprint_exceeded", region_min=lo, region_max=hi)
             if spec.pattern.kind == "text":
                 # Font outlines were normalized with one common scale. Keep
                 # that metric in world space: independently stretching X/Y to
@@ -298,17 +315,23 @@ class LayoutResolver:
             box = world_bounds(model, pose)
             margin = spec.region.margin_m
             if any(box[0][i] < lo[i] + margin or box[1][i] > hi[i] - margin for i in (0, 1)):
-                raise ValueError("scene_layout_capacity_exceeded")
+                raise layout_failure("scene_layout_capacity_exceeded", "布局成员超出可用区域", reason="candidate_outside_region", region_min=lo, region_max=hi,
+                                     object_id=identifier, footprint_min=list(box[0]), footprint_max=list(box[1]),
+                                     dimensions_m=[box[1][a] - box[0][a] for a in range(3)], margin_m=margin)
             if not facts.footprint_contains(obj, support, candidate):
                 raise ValueError("scene_layout_support_invalid")
             if not rearranging and editor._overlaps(obj, candidate, clearance=spec.constraints.min_clearance_m, ignore_ids={ref.object_id}):
-                raise ValueError("scene_layout_collision")
+                raise layout_failure("scene_layout_collision", "布局候选与已有物体或其他成员重叠", reason="occupied", object_id=identifier,
+                                     conflict_object_ids=editor._overlap_ids(obj, candidate, clearance=spec.constraints.min_clearance_m, ignore_ids={ref.object_id}),
+                                     geometry_source="world_aabb", region_min=lo, region_max=hi)
             ids.append(identifier)
         if rearranging:
             for identifier in ids:
                 obj = SceneIndex(candidate).object(identifier)
                 if editor._overlaps(obj, candidate, clearance=spec.constraints.min_clearance_m, ignore_ids={ref.object_id}):
-                    raise ValueError("scene_layout_collision")
+                    raise layout_failure("scene_layout_collision", "布局候选与已有物体或其他成员重叠", reason="occupied", object_id=identifier,
+                                         conflict_object_ids=editor._overlap_ids(obj, candidate, clearance=spec.constraints.min_clearance_m, ignore_ids={ref.object_id}),
+                                         geometry_source="world_aabb", region_min=lo, region_max=hi)
         patch = ScenePatch(scene_id=scene.scene_id, base_scene_version=scene.scene_version, operations=operations)
         manager.apply_patch(patch)
         if spec.pattern.kind in {"circle", "arc", "ring"}:

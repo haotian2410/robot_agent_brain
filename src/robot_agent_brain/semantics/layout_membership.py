@@ -1,0 +1,51 @@
+"""Determine explicit layout lifecycle, never coordinates or member IDs."""
+import re
+
+
+def operation_hint(instruction, *, has_scene=None):
+    text = instruction.casefold().strip()
+    layout = re.search(r'排列|排成|排一|排好|摆成|摆一|围成|布成|重排|arrang|organiz', text)
+    if not layout:
+        return None
+    if has_scene is False and not re.search(r'已有|重新|重排|\bexisting\b|\brearrange\b', text):
+        return None
+    if re.search(r'新增|增加|添加|生成|创建|\b(?:add|create|spawn|generate)\b', text):
+        return None  # It may be a mixed task; let D/U retain the phases.
+    if (re.match(r'(?:请|先|再|然后|最后|接着|随后|重新|\s)*(?:把|将|让|使)', text)
+            or re.search(r'重新(?:排列|摆放)|重排|\brearrange\b|\b(?:arrange|organize)\s+(?:the|these|those)\b', text)):
+        return 'rearrange'
+    return None
+
+
+def ordering_evidence(instruction):
+    """Axis of traversal, distinct from a noun's spatial selection modifier."""
+    text = instruction.casefold()
+    axes = []
+    patterns = [(r'从(?:左|西)(?:边|侧|方)?到(?:右|东)(?:边|侧|方)?|从(?:右|东)(?:边|侧|方)?到(?:左|西)(?:边|侧|方)?|(?:沿|按)(?:桌面)?(?:左右|东西)(?:方向)?|\b(?:left\s+to\s+right|right\s+to\s+left)\b', 'x'),
+                (r'从(?:前|北)(?:面|侧|方)?到(?:后|南)(?:面|侧|方)?|从(?:后|南)(?:面|侧|方)?到(?:前|北)(?:面|侧|方)?|(?:沿|按)(?:桌面)?(?:前后|南北)(?:方向)?|\b(?:front\s+to\s+back|back\s+to\s+front)\b', 'y')]
+    for pattern, axis in patterns:
+        if re.search(pattern, text):
+            axes.append(axis)
+            text = re.sub(pattern, '', text)
+    if len(set(axes)) != 1:
+        return None, False
+    has_selector = bool(re.search(r'最左|最右|最前|最后(?!把)|左侧|右侧|前侧|后侧|左边|右边|前面|后面|靠近|最近|最远|\b(?:nearest|farthest|leftmost|rightmost)\b', text))
+    return axes[0], not has_selector
+
+
+def preserve_ordering(turn, request):
+    """Do not conflate layout traversal with filtering away its members."""
+    from ..errors import BrainError
+    spec = turn.arrangement_spec
+    if turn.status != 'accepted' or spec is None:
+        return turn
+    if request.layout_order_only and spec.selection_relations:
+        raise BrainError('scene_layout_order_selection_conflict', 'understanding',
+            '排列顺序被误解析为成员筛选', category='semantic_protocol', path='arrangement_spec.selection_relations')
+    if request.layout_order_hint and spec.pattern.kind in {'line','alternating'}:
+        if spec.pattern.axis not in {None,request.layout_order_hint}:
+            raise BrainError('scene_layout_axis_conflict', 'understanding',
+                '排列方向与用户明确方向不一致', category='semantic_protocol', path='arrangement_spec.pattern.axis')
+        pattern = spec.pattern.model_copy(update={'axis':request.layout_order_hint})
+        return turn.model_copy(update={'arrangement_spec':spec.model_copy(update={'pattern':pattern})})
+    return turn

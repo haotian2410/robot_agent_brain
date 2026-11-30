@@ -765,6 +765,8 @@ class BrainApplication:
                     turn = BrainTurn.model_validate(prepared_turn.model_dump(mode="json"))
                     if turn.instruction != instruction:
                         raise ValueError("prepared_turn_instruction_mismatch")
+                    from .pipeline import _action_route_hint, _check_action_route
+                    turn = _check_action_route(turn, instruction, _action_route_hint(instruction))
             except Exception:
                 # The uploaded document is an explicit initial import.  If
                 # understanding is unavailable there is no accepted platform
@@ -1208,6 +1210,8 @@ class BrainApplication:
         if isinstance(exc, BrainError):
             return exc.issue
         if isinstance(exc, QwenProviderError):
+            if isinstance(exc.__cause__, BrainError):
+                return exc.__cause__.issue
             code = exc.code
         elif isinstance(exc, ValidationError):
             code = "model_output_invalid" if stage == "understanding" else "validation_failed"

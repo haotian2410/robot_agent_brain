@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
 import struct
 import time
 import uuid
@@ -283,6 +284,18 @@ class ServiceBatchRunner:
         self.runtime_catalog_revision: str | None = None
 
     def _request(self, method, url, **kwargs):
+        if url.startswith(self.gateway_url + "/"):
+            # Current Gateway authentication resolves machine ownership before
+            # reading JSON. A body browserID or legacy X-Browser-ID alone is
+            # insufficient for session activation and setup writes.
+            headers = dict(kwargs.pop("headers", {}) or {})
+            body = kwargs.get("json")
+            browser_id = (headers.get("X-Browser-ID")
+                          or (body.get("browserID") if isinstance(body, dict) else None)
+                          or self.browser_id)
+            if browser_id:
+                headers.setdefault("X-WebEditor-Browser-ID", browser_id)
+            kwargs["headers"] = headers
         response = self.client.request(method, url, **kwargs)
         if response.status_code >= 400:
             try:
@@ -294,7 +307,23 @@ class ServiceBatchRunner:
 
     def _health(self):
         agent = self._request("GET", self.agent_url + "/health").json()
-        gateway = self._request("GET", self.gateway_url + "/api/health").json()
+        try:
+            gateway = self._request("GET", self.gateway_url + "/api/health").json()
+        except RuntimeError as error:
+            browser_id = self.browser_id or agent.get("browser_id")
+            if not (str(error).startswith("http_401:") and "AUTH_REQUIRED" in str(error) and browser_id):
+                raise
+            # UI health is authenticated separately in current Gateway. Its
+            # authorized machine API can prove a live browser without a UI
+            # credential; do not bypass an ownership or permission rejection.
+            capabilities = self._request("GET", self.gateway_url + "/brainCapabilities",
+                headers={"X-WebEditor-Browser-ID": browser_id}).json()
+            if capabilities.get("browserID") != browser_id:
+                raise RuntimeError("batch_browser_identity_mismatch")
+            self._world(browser_id)
+            gateway = {"protocol": capabilities.get("protocol"),
+                       "browser": {"connected": True, "browser_id": browser_id},
+                       "evidence_source": ["brainCapabilities", "getWorld"]}
         if agent.get("qwen") != "ready":
             raise RuntimeError("batch_qwen_unavailable")
         asset_detail = agent.get("asset_detail")
@@ -453,8 +482,23 @@ class ServiceBatchRunner:
                         "role": role, "capability": "scalable", "path": str(scene_path)}
         return None
 
+    def _confirmed_world(self, browser_id, result):
+        deadline = time.monotonic() + min(self.task_timeout, 10)
+        previous = None
+        while time.monotonic() < deadline:
+            world = self._world(browser_id)
+            identity = self._identity(world)
+            matches = all(result.get(key) is None or result[key] == identity.get(key)
+                          for key in ("scene_id", "scene_version", "scene_sub_version", "sceneDigest"))
+            if matches and identity == previous:
+                return world
+            previous = identity if matches else None
+            time.sleep(.1)
+        raise RuntimeError("batch_task_scene_identity_not_confirmed")
+
     def _world(self, browser_id):
-        response = self._request("GET", self.gateway_url + "/getWorld", params={"browser_id": browser_id})
+        response = self._request("GET", self.gateway_url + "/getWorld", params={"browser_id": browser_id},
+                                 headers={"X-WebEditor-Browser-ID": browser_id})
         world = response.json()
         if response.headers.get("X-World-Source") not in {None, "live"}:
             raise RuntimeError("batch_gateway_world_not_live")
@@ -675,7 +719,16 @@ class ServiceBatchRunner:
         browser_id, health = self._resolve_browser(require_camera=not allow_empty_bootstrap)
         root = self.output / ("batch-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
         root.mkdir(parents=True, exist_ok=False)
-        (root / "input.json").write_text(Path(input_path).resolve().read_text(encoding="utf-8"), encoding="utf-8")
+        if "compile_manifest" in loaded:
+            shutil.copyfile(loaded["path"], root / "input.xlsx")
+            (root / "input.json").write_text(json.dumps(
+                {"sessions": [session.model_dump(mode="json", exclude_none=True)
+                              for session in loaded["sessions"]]},
+                ensure_ascii=False, indent=2), encoding="utf-8")
+            (root / "compile_manifest.json").write_text(json.dumps(
+                loaded["compile_manifest"], ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            (root / "input.json").write_text(Path(input_path).resolve().read_text(encoding="utf-8"), encoding="utf-8")
         results, session_summaries = [], []
         output_names = set()
         for index, session_spec in enumerate(loaded["sessions"], 1):
@@ -878,8 +931,12 @@ class ServiceBatchRunner:
                         world = before
                         request_id, started = self._start_task(session_id, browser_id, instruction, world)
                         state, result = self._wait_task(started["taskID"])
-                        current = self._world(browser_id)
-                        camera_id = result.get("camera_id") or camera_id
+                        current = self._confirmed_world(browser_id, result)
+                        cameras = [obj["object_id_in_scene"] for obj in current.get("objects", [])
+                                   if any(c.get("component_type") == "Camera" for c in obj.get("components", []))]
+                        requested_camera = result.get("camera_id") or camera_id
+                        camera_id = next((c for c in cameras if str(c) == str(requested_camera)),
+                                         cameras[0] if len(cameras) == 1 else None)
                         identity = self._identity(current)
                         (turn_root / "task_request.json").write_text(json.dumps({"clientRequestID": request_id, "taskID": started["taskID"], "instruction": instruction}, ensure_ascii=False, indent=2), encoding="utf-8")
                         (turn_root / "task_state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")

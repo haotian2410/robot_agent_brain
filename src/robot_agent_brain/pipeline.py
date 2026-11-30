@@ -418,7 +418,9 @@ class BrainPipeline:
         deferred_reference_error = None
         try:
             original_requested = any(token in instruction.casefold() for token in ("原始场景", "初始场景", "最开始的场景", "original scene", "initial scene"))
-            provider_instruction = dialogue.contextualize(instruction, scene) if dialogue and scene is not None and not original_requested else instruction
+            from .session.dialogue_state import DialogueState
+            context_kwargs = {"aliases": self.aliases, "assets": self.assets} if isinstance(dialogue, DialogueState) else {}
+            provider_instruction = dialogue.contextualize(instruction, scene, **context_kwargs) if dialogue and scene is not None and not original_requested else instruction
         except ValueError as exc:
             if str(exc) not in {"dialogue_reference_missing", "dialogue_reference_ambiguous"}:
                 raise
@@ -436,10 +438,14 @@ class BrainPipeline:
         # This is context for parsing, never a conversion of an edit payload
         # into executable robot commands. Mixed requests remain with U/D.
         route_hint = _action_route_hint(instruction)
+        from .semantics.layout_membership import operation_hint, ordering_evidence
+        order_hint, order_only = ordering_evidence(instruction)
         request = TaskUnderstandingRequest(instruction=provider_instruction,
                                            asset_catalog=self.asset_catalog if self.catalog_for_provider else None,
                                            workspace=self.workspace_context,
-                                           scene_context=scene_context, route_hint=route_hint)
+                                           scene_context=scene_context, route_hint=route_hint,
+                                           layout_operation_hint=operation_hint(instruction, has_scene=bool(scene and scene.objects)),
+                                           layout_order_hint=order_hint, layout_order_only=order_only)
         if hasattr(self.understanding, "understand_turn"):
             turn = self.understanding.understand_turn(request)
         else:
@@ -490,6 +496,8 @@ class BrainPipeline:
         if turn.task_intent is not None:
             turn = turn.model_copy(update={"task_intent": turn.task_intent.model_copy(update={"instruction": instruction})})
         if dialogue is not None and scene is not None and not (turn.scene_edit and turn.scene_edit.scene_basis == "original"):
+            if isinstance(dialogue, DialogueState):
+                turn = dialogue.apply_references(turn, provider_instruction, aliases=self.aliases)
             turn = dialogue.apply_exclusions(turn, scene, aliases=self.aliases)
         turn = self.domain_policy.classify(turn, instruction)
         if turn.scene_edit is not None and turn.scene_edit.scene_basis == "original" and not original_requested:
@@ -766,7 +774,7 @@ class BrainPipeline:
             if robot_profile.v2_robot is None:
                 raise ValueError("robot_profile_v2_robot_missing")
             held_object = arm_states.arms["single"].holding_object
-        overrides = dialogue.bindings(intent, scene) if dialogue else {}
+        overrides = dialogue.bindings(intent, scene, aliases=self.aliases, assets=self.assets) if dialogue else {}
         for entity_id, ids in (bindings_override or {}).items():
             if entity_id in overrides and overrides[entity_id] != ids:
                 raise ValueError("grounding_binding_conflict: " + entity_id)

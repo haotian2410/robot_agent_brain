@@ -16,11 +16,12 @@ def provider_for(payload, requests):
     return QwenHTTPProvider("http://example/v1", "fixture", transport=httpx.MockTransport(respond))
 
 
-def test_custom_draft_uses_recorded_schema_request_and_samples_to_scene():
+@pytest.mark.parametrize("description", ["水平细线", "心形", "S型", "不规则自定义轮廓"])
+def test_custom_draft_uses_recorded_schema_request_and_samples_to_scene(description):
     requests = []
     provider = provider_for({"path": [{"u": .2, "v": .5}, {"u": .8, "v": .5}]}, requests)
     scene, spec, editor = setup()
-    spec = spec.model_copy(update={"pattern": spec.pattern.model_validate({"kind": "custom", "description": "水平细线"})})
+    spec = spec.model_copy(update={"pattern": spec.pattern.model_validate({"kind": "custom", "description": description})})
     pipeline = BrainPipeline(provider, editor.assets, scene_editor=editor)
     result = pipeline.process_turn("custom", BrainTurn(status="accepted", turn_kind="scene_layout",
         instruction="六个苹果沿细线排列", arrangement_spec=spec), scene)

@@ -1046,6 +1046,13 @@ class AgentService:
         if not hasattr(provider, "understand_composite") or session.last_recovery_evidence is not None:
             return None, None
         kinds = [step.kind.value for step in steps]
+        from ..pipeline import _action_route_hint
+        if any((hint := _action_route_hint(step.instruction)) and hint != step.kind.value
+               for step in steps):
+            # D is not authority to turn a direct scene move into a robot
+            # suffix. The specialized composite grammar requires a robot
+            # suffix, so use normal typed U for these steps instead.
+            return None, None
         first_robot = next((i for i, kind in enumerate(kinds) if kind == "robot_task"), 0)
         if not first_robot or any(k not in {"scene_edit", "scene_layout"} for k in kinds[:first_robot]) \
                 or any(k != "robot_task" for k in kinds[first_robot:]):
@@ -1246,7 +1253,8 @@ class AgentService:
                       "source_instructions": segment_sources[index - 1],
                       "execution": result.get("execution"),
                       "robot_mode": result.get("robot_mode"),
-                      "kind": step.kind.value, "instruction": step.instruction,
+                      "kind": getattr(getattr(report, "turn_kind", None), "value", getattr(report, "turn_kind", None)) or step.kind.value,
+                      "decomposition_kind": step.kind.value, "instruction": step.instruction,
                       "request_id": report.request_id, "outcome": result["outcome"],
                       "attempts": attempts,
                       "executed": bool(result.get("executed")), "verdict": self.verdict(result),
@@ -1694,7 +1702,17 @@ class AgentService:
             outcome = "failed"
         result = report.model_dump(mode="json")
         if isinstance(result.get("error"), dict):
-            result["error"]["details"] = {"diagnostic_id": report.request_id}
+            details = result["error"].get("details") or {}
+            # Keep caller-useful geometry evidence while retaining the public
+            # boundary that excludes raw provider text and filesystem paths.
+            geometry_fields = {
+                "reason", "candidate_attempts", "spacing_factor", "search_exhaustive",
+                "pattern", "operation", "requested_count", "clearance_m", "margin_m",
+                "region_min", "region_max", "footprint_min", "footprint_max", "dimensions_m",
+                "object_id", "conflict_object_ids", "geometry_source",
+            } if result["error"].get("category") == "geometry_layout" else set()
+            result["error"]["details"] = {key: value for key, value in details.items() if key in geometry_fields}
+            result["error"]["details"]["diagnostic_id"] = report.request_id
             if result.get("reply"):
                 result["reply"] += f"（{result['error']['code']}；诊断 {report.request_id}）"
         # The public WebEditor envelope exposes a numeric call count.  Keep the

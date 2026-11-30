@@ -62,7 +62,7 @@ class SceneObjectSelector:
         )
         local = {key: value for key, value in (bindings_override or {}).items() if key in needed}
         dialogue_intent = intent.model_copy(update={"entities": [e for e in intent.entities if e.entity_id not in local]})
-        overrides = dialogue.bindings(dialogue_intent, scene) if dialogue else {}
+        overrides = dialogue.bindings(dialogue_intent, scene, aliases=self.aliases, assets=self.assets) if dialogue else {}
         overrides.update(local)
         task = SceneGrounder(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets,
                              scene_reference_catalog=self.reference_resolver.catalog,

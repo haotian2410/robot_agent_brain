@@ -42,7 +42,7 @@ class SceneQueryEngine:
         if scene is None:
             raise ValueError("scene_required")
         task = TaskIntent(instruction="query", entities=intent.entities, operations=[], spatial_relations=intent.relations)
-        overrides = dialogue.bindings(task, scene) if dialogue else {}
+        overrides = dialogue.bindings(task, scene, aliases=self.aliases, assets=self.assets) if dialogue else {}
         selector = SemanticEntitySelector(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets)
         items = selector.select(
             intent.target, intent.entities, intent.relations, scene, bindings_override=overrides)

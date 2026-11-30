@@ -51,6 +51,8 @@ class SceneEditor:
                                  else SceneLayoutGeometryRegistry(layout_interiors))
         self.reference_resolver = SceneReferenceResolver(scene_reference_catalog,
                                                          table_metadata_ref=table_metadata_ref)
+        self.selector = SceneObjectSelector(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets,
+            scene_reference_catalog=self.reference_resolver.catalog, table_metadata_ref=self.table_metadata_ref)
         self.scale_table_transform = None
 
     def edit(self, intent, scene, **kwargs):
@@ -74,9 +76,7 @@ class SceneEditor:
             raise ValueError("original_scene_requires_session_routing")
         preview = SceneManager(scene, seen_scene_object_ids=seen_scene_object_ids,
                                next_scene_object_id=next_scene_object_id)
-        selector = SceneObjectSelector(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets,
-                                      scene_reference_catalog=self.reference_resolver.catalog,
-                                      table_metadata_ref=self.table_metadata_ref)
+        selector = self.selector
         bindings = dict(bindings_override or {})
         selected_targets = {}
         all_operations = []
@@ -190,7 +190,7 @@ class SceneEditor:
                      next_scene_object_id=next_scene_object_id).apply_patch(result)
         created = list(dict.fromkeys(op.object_id_in_scene for op in all_operations if op.action == "add_object"))
         deleted = list(dict.fromkeys(op.object_id_in_scene for op in all_operations if op.action == "remove_object"))
-        focus = list(dict.fromkeys(op.object_id_in_scene for op in all_operations
+        focus = created or list(dict.fromkeys(op.object_id_in_scene for op in all_operations
                                    if op.action != "remove_object" and op.object_id_in_scene not in deleted))
         return SceneEditResult(result, focus, created, deleted,
                                {key: [i for i in ids if i not in deleted] for key, ids in bindings.items()},
@@ -323,7 +323,7 @@ class SceneEditor:
     def _replace(self, matches, entity, scene, next_id, *, asset_key=None, resolved_model=None):
         model = resolved_model if resolved_model is not None else AssetResolver(
             self.assets, aliases=self.aliases, category_aliases=self.category_aliases).resolve(
-                entity, asset_key=asset_key).model
+                entity, asset_key=asset_key, allow_color_override=True).model
         if getattr(model, "asset_type", None) == "robot":
             raise ValueError("scene_replace_robot_unsupported")
         index, facts = SceneIndex(scene), self._facts(self.scale_defaults)
@@ -347,6 +347,7 @@ class SceneEditor:
                 raise ValueError("scene_replace_support_invalid")
             obj = make_object(identifier, model.semantic_name, model.metadata_ref, original.position,
                 category=model.category or entity.category, support=support_id,
+                force_override_color=ColorResolver.resolve(entity.color) if entity.color else None,
                 asset_type=model.asset_type if getattr(self.assets, "supports_features", False) else None)
             transform = next(c for c in obj.components if c.component_type == "Transform")
             transform.properties.update(quaternion_xyzw=list(original.quaternion_xyzw), parent=original.parent)
@@ -376,6 +377,10 @@ class SceneEditor:
         return operations
 
     def _modify(self, edit, matches, reference, scene):
+        if (len(matches) > 1 and edit.operation in {"move_relative", "update"} and reference is not None
+                and edit.relation in {"left_of", "right_of", "front_of", "behind", "near"}
+                and not self._facts().is_surface(reference, scene)):
+            return self._move_group_relative(edit, matches, reference, scene)
         operations = []
         facts = self._facts()
         for obj in matches:
@@ -451,6 +456,117 @@ class SceneEditor:
             local = local_from_world(scene, identifier, moved)
             operations.append(ScenePatchOperation(action="upsert_component", object_id_in_scene=identifier,
                 component=SceneComponent(component_type="Transform", properties=local.model_dump(mode="json"))))
+        return operations
+
+    def _move_group_relative(self, edit, matches, reference, scene):
+        """Move a selected set rigidly, rather than stacking every member at one point."""
+        from ..contracts.asset_library import AssetGeometry
+        facts, index = self._facts(), SceneIndex(scene)
+        ids = {obj.object_id_in_scene for obj in matches}
+        if reference.object_id_in_scene in ids:
+            raise ValueError("scene_edit_reference_self")
+        if any(index.transform(i).parent in ids for i in ids):
+            raise ValueError("scene_edit_nested_group_unsupported")
+        poses = {obj.object_id_in_scene: world_transform(scene, obj.object_id_in_scene) for obj in matches}
+        boxes = [world_bounds(facts.asset(obj, scene), poses[obj.object_id_in_scene]) for obj in matches]
+        low = [min(box[0][axis] for box in boxes) for axis in range(3)]
+        high = [max(box[1][axis] for box in boxes) for axis in range(3)]
+        center = [(low[a] + high[a]) / 2 for a in range(3)]
+        group = AssetGeometry(dimensions_m=tuple(high[a] - low[a] for a in range(3)),
+            local_aabb_min_m=tuple(low[a] - center[a] for a in range(3)),
+            local_aabb_max_m=tuple(high[a] - center[a] for a in range(3)))
+        group_pose = WorldTransform(tuple(center), ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+        ref_pose = world_transform(scene, reference.object_id_in_scene)
+        ref_asset = facts.asset(reference, scene)
+        candidates = (self.layout.near_candidates(ref_pose, ref_asset, group, group_pose)
+                      if edit.relation == "near" else
+                      self.layout.relative_candidates(edit.relation, ref_pose, ref_asset, group, group_pose))
+        for candidate in candidates:
+            delta = [candidate.position[a] - center[a] for a in range(3)]
+            operations = []
+            for identifier, pose in poses.items():
+                moved = WorldTransform(tuple(pose.position[a] + delta[a] for a in range(3)), pose.linear)
+                operations.append(ScenePatchOperation(action="upsert_component", object_id_in_scene=identifier,
+                    component=SceneComponent(component_type="Transform",
+                        properties=local_from_world(scene, identifier, moved).model_dump(mode="json"))))
+            preview = SceneManager(scene).apply_patch(ScenePatch(scene_id=scene.scene_id,
+                base_scene_version=scene.scene_version, operations=operations))
+            try:
+                for identifier in ids:
+                    self._validate_transform_bounds(identifier, scene, preview, self.scale_defaults)
+                    if self._overlaps(SceneIndex(preview).object(identifier), preview):
+                        raise ValueError("scene_edit_transform_collision")
+            except ValueError as exc:
+                if str(exc) not in {"scene_edit_workspace_exceeded", "scene_edit_support_footprint_exceeded",
+                                    "scene_edit_support_invalid", "scene_edit_transform_collision"}:
+                    raise
+                continue
+            return operations
+        return self._pack_relative_members(edit, matches, reference, scene)
+
+    def _pack_relative_members(self, edit, matches, reference, scene):
+        """Fit a collection in the requested region when its old spread won't fit.
+
+        Uses the same size-aware surface candidates as single-object editing.
+        Unplaced members are not obstacles at their obsolete positions; every
+        final member is still checked against every other final member.
+        """
+        facts, index = self._facts(), SceneIndex(scene)
+        identifiers = {obj.object_id_in_scene for obj in matches}
+        if any(index.transform(i).parent in identifiers for i in identifiers):
+            raise ValueError("scene_edit_nested_group_unsupported")
+        supports = {facts.infer_support(obj, scene) for obj in matches}
+        if None in supports or len(supports) != 1:
+            raise ValueError("scene_edit_support_unknown")
+        support_id = next(iter(supports))
+        support = index.object(support_id)
+        surface_reference = facts.is_surface(reference, scene)
+        if (surface_reference and reference.object_id_in_scene != support_id
+                or not surface_reference and facts.infer_support(reference, scene) != support_id):
+            raise ValueError("scene_edit_support_unknown")
+        support_pose, support_asset = world_transform(scene, support_id), facts.asset(support, scene)
+        ref_pose, ref_asset = world_transform(scene, reference.object_id_in_scene), facts.asset(reference, scene)
+        ref_low, ref_high = world_bounds(ref_asset, ref_pose)
+        table_low, table_high = world_bounds(support_asset, support_pose)
+        preview, operations, remaining = scene, [], set(identifiers)
+        for original in matches:
+            oid = original.object_id_in_scene
+            pose, asset = world_transform(scene, oid), facts.asset(original, scene)
+            gap = self.layout.adaptive_clearance(asset, pose, ref_asset, ref_pose)
+            low, high = list(table_low[:2]), list(table_high[:2])
+            region = None
+            if edit.relation in {"left_of", "right_of", "front_of", "behind"}:
+                axis = 0 if edit.relation in {"left_of", "right_of"} else 1
+                positive = edit.relation in {"right_of", "front_of"}
+                if surface_reference:
+                    region = {"left_of": "left_half", "right_of": "right_half", "front_of": "front_half", "behind": "back_half"}[edit.relation]
+                elif positive:
+                    low[axis] = max(low[axis], ref_high[axis] + gap)
+                else:
+                    high[axis] = min(high[axis], ref_low[axis] - gap)
+                candidates = self.layout.surface_candidates(support_pose, support_asset, asset, pose,
+                    region=region, workspace_min=low, workspace_max=high)
+            else:
+                candidates = self.layout.near_candidates(ref_pose, ref_asset, asset, pose)
+            remaining.remove(oid)
+            for moved in candidates:
+                op = ScenePatchOperation(action="upsert_component", object_id_in_scene=oid,
+                    component=SceneComponent(component_type="Transform",
+                        properties=local_from_world(preview, oid, moved).model_dump(mode="json")))
+                trial = SceneManager(preview).apply_patch(ScenePatch(scene_id=scene.scene_id,
+                    base_scene_version=preview.scene_version, operations=[op]))
+                try:
+                    self._validate_transform_bounds(oid, scene, trial, self.scale_defaults)
+                except ValueError as exc:
+                    if str(exc) not in {"scene_edit_workspace_exceeded", "scene_edit_support_footprint_exceeded"}:
+                        raise
+                    continue
+                if not self._overlaps(SceneIndex(trial).object(oid), trial, ignore_ids=remaining):
+                    preview = trial
+                    operations.append(op)
+                    break
+            else:
+                raise ValueError("scene_edit_layout_collision")
         return operations
 
     def _layout_entry(self, obj, scene):
@@ -792,6 +908,9 @@ class SceneEditor:
         raise ValueError("scene_edit_layout_collision")
 
     def _overlaps(self, obj, scene, *, clearance=0, ignore_ids=None):
+        return bool(self._overlap_ids(obj, scene, clearance=clearance, ignore_ids=ignore_ids))
+
+    def _overlap_ids(self, obj, scene, *, clearance=0, ignore_ids=None):
         # Existing conservative AABB layout guard, not physics collision checking.
         facts = self._facts()
         ignore_ids = set(ignore_ids or ())
@@ -799,8 +918,9 @@ class SceneEditor:
         try:
             low, high = world_bounds(facts.asset(obj, scene), world_transform(scene, obj.object_id_in_scene))
         except (ValueError, LookupError):
-            return False  # Unknown resource geometry is not asserted as contact evidence.
+            return []  # Unknown resource geometry is not asserted as contact evidence.
         support_id = facts.infer_support(obj, scene)
+        conflicts = []
         for other in scene.objects:
             if other.object_id_in_scene == obj.object_id_in_scene or other.object_id_in_scene in ignore_ids:
                 continue
@@ -816,5 +936,5 @@ class SceneEditor:
                 continue
             if all(low[i] < ohigh[i] + (clearance if i < 2 else 0) - 1e-9
                    and olow[i] < high[i] + (clearance if i < 2 else 0) - 1e-9 for i in range(3)):
-                return True
-        return False
+                conflicts.append(other.object_id_in_scene)
+        return conflicts

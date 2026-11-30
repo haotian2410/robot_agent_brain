@@ -38,7 +38,7 @@ class AssetResolver:
                 asset_key=None):
         if asset_key is not None:
             model = self._resolve_asset_key(asset_key)
-            if entity.color and not entity.tags:
+            if entity.color and allow_color_override and not entity.tags:
                 return AssetBinding(model, [f"source=asset_catalog: {asset_key}"], ColorResolver.resolve(entity.color))
             # When asset_key is explicitly provided by Qwen, trust the selection.
             # Only validate that at least some tags overlap (lenient check).
@@ -46,7 +46,8 @@ class AssetResolver:
                 overlap = tag_overlap_score(model, entity.tags)
                 if overlap == 0:
                     raise ValueError("asset_feature_missing: " + entity.semantic_name)
-            return AssetBinding(model, [f"source=asset_catalog: {asset_key}"])
+            override = ColorResolver.resolve(entity.color) if entity.color and allow_color_override else None
+            return AssetBinding(model, [f"source=asset_catalog: {asset_key}"], override)
 
         category = entity.category.strip().casefold()
         category = self.category_aliases.get(category, category)

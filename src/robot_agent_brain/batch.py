@@ -93,8 +93,16 @@ class BatchSession(BaseModel):
 
 
 def load_batch_input(path):
-    """Load the simple JSON format, while retaining the historical JSONL format."""
+    """Load Excel operation matrices, sessions JSON, or historical JSONL."""
     path = Path(path).resolve()
+    if path.suffix.lower() == ".xlsx":
+        from .batch_excel import read_operation_workbook
+        rows, manifest = read_operation_workbook(path)
+        return {"kind": "sessions", "path": path,
+                "sessions": [BatchSession.model_validate(row) for row in rows],
+                "compile_manifest": manifest}
+    if path.suffix.lower() in {".xls", ".xlsm"}:
+        raise ValueError("batch_excel_requires_xlsx")
     text = path.read_text(encoding="utf-8")
     try:
         document = json.loads(text)

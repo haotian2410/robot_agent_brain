@@ -25,9 +25,9 @@ def test_layout_classification_does_not_swallow_protocol_or_asset_choice_errors(
 
 
 @pytest.mark.parametrize("code, explanation", [
-    ("scene_layout_collision", "碰撞"),
+    ("scene_layout_collision", "包围盒"),
     ("scene_layout_workspace_exceeded", "工作区"),
-    ("scene_layout_capacity_exceeded", "无法容纳"),
+    ("scene_layout_capacity_exceeded", "未找到合法布局"),
 ])
 def test_layout_geometry_feedback_preserves_specific_cause(code, explanation):
     error = ValueError(code)
@@ -50,3 +50,40 @@ def test_explicit_parameter_loss_is_not_reported_as_collision(code):
     assert "场景未改变" in issue.message
     assert issue.category == "semantic_protocol"
     assert issue.code == code
+
+
+def test_candidate_capacity_diagnostics_do_not_claim_global_impossibility():
+    from robot_agent_brain.errors import BrainError
+    from robot_agent_brain.planning.layout_planner import plan_arrangement
+    from test_layout_transaction import setup
+    scene, spec, editor = setup(spacing=5)
+    before = scene.raw_document()
+    with pytest.raises(BrainError) as caught:
+        editor.layout_result(spec, plan_arrangement(spec), scene)
+    issue = caught.value.issue
+    assert issue.category == "geometry_layout"
+    assert issue.details["reason"] == "candidate_outside_region"
+    assert issue.details["candidate_attempts"] == 1
+    assert issue.details["search_exhaustive"] is False
+    assert len(issue.details["dimensions_m"]) == 3
+    assert issue.details["object_id"] is not None
+    assert scene.raw_document() == before
+
+
+def test_collision_diagnostics_identify_conflicting_objects_without_mutation():
+    from robot_agent_brain.errors import BrainError
+    from robot_agent_brain.planning.layout_planner import plan_arrangement
+    from robot_agent_brain.scene.scene_manager import SceneManager
+    from test_layout_transaction import setup
+    scene, spec, editor = setup()
+    plan = plan_arrangement(spec)
+    populated = SceneManager(scene).apply_patch(editor.layout_result(spec, plan, scene).patch)
+    before = populated.raw_document()
+    with pytest.raises(BrainError) as caught:
+        editor.layout_result(spec, plan, populated)
+    details = caught.value.issue.details
+    assert details["conflict_object_ids"]
+    assert details["geometry_source"] == "world_aabb"
+    assert details["requested_count"] == 6
+    assert details["search_exhaustive"] is False
+    assert populated.raw_document() == before

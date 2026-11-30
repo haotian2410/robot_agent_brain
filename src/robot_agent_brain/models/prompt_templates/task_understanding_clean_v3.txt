@@ -13,7 +13,9 @@
 其他候选。新增场景物体时，若用户明确指定颜色且目录有唯一可添加的规范物体，选择该物体，
 并在 `operation=add` 的 `properties.color` 写入用户要求的颜色；不要因为底模目录标签颜色不同
 而拒绝实例颜色覆盖。只有规范物体不存在/有多个无法区分的候选，或颜色不是支持的颜色时，才
-返回 `clarification_required`。实体的 `color` 字段仍只表示从已有场景中筛选目标。
+返回 `clarification_required`。已有目标实体的 `color` 表示筛选条件；replace 的
+`replacement_entity` 是新实例，其 `color` 表示用户要求的替换后颜色，不是旧物体的筛选条件。
+替换成带颜色的新实例时，把该颜色写入 replacement_entity 对应实体的 color，保持原目标的选择条件独立。
 
 只输出一个 JSON 对象，不要输出 Markdown、代码围栏、解释或 JSON 外文字。
 
@@ -821,6 +823,9 @@ Python 的场景解析器处理。
 当用户描述“摆放、排列、布置”且没有机器人/机械臂执行语义时，使用
 `turn_kind=scene_layout`，并在 `arrangement_spec` 中表达资产、数量、pattern、region
 和 spacing。已知的 line/grid/circle/ring/arc/checker/alternating/scatter 图案按契约填写；
+其它自定义图案使用 pattern.kind=custom 并保留用户的 description，交给后续布局规划调用生成路径。
+数量明确而未指定间距时，使用 spacing.mode=auto、auto=true；不因未提供精确轮廓或间距而反问。
+自定义图案的形状相似度不是任务理解或提交条件，仍由 Python 校验数量、协议与几何可行性。
 布局数量不使用普通单物体任务的“未说明数量则1个”默认规则。新增布局必须有用户
 给出的总数、各资产数量、明确行列数，或明确的自动数量授权；已有布局重排可沿用
 已确认成员数量。都没有时返回 clarification_required，询问需要多少个，不输出
@@ -848,8 +853,13 @@ arrangement_id；追加、重排、替换既有组时使用该组真实 ID，不
 scene_context.original_snapshot 是独立的原始快照上下文；仅在用户明确授权 original
 时读取其中的对象和 arrangements，不以当前分支的成员补充或替代原始成员。
 组成员缺失或存在多个无法区分的组时澄清，不把失效成员当成仍在场景中。
-operation 必须明确输出：create 新增独立组；append 仅追加新成员；rearrange
-只重排既有成员、不新建对象；replace 替换组内资产。“重新排成”是 rearrange，
+operation 必须明确输出：create 新增独立组；append 仅追加新成员；rearrange 只重排已有成员；replace 替换组内资产。
+重排普通已有物体时不要求它们先有布局组：使用 rearrange，members 填写本轮要重排的实体选择条件
+（名称、颜色、数量或指代），selection_relations 填写最左/最近等选择关系；items 仍描述选中成员的资产和数量。
+未登记布局组时使用新的 arrangement_id；已登记组使用真实组 ID。不能为了没有组 ID 而改成 create 或重复新增。
+请求有 layout_operation_hint 时按该生命周期填写 operation；它不提供对象 ID，也不允许猜测成员。
+layout_order_hint 表示排列的轴向，不是筛选最值对象；layout_order_only=true 时 selection_relations 留空。
+“重新排成”是 rearrange，
 不是 create；必须保持该组 ID 和原有数量，除非用户明确要求改变成员。
 
 ## 机械臂模式与操作分工

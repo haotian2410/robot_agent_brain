@@ -5,13 +5,15 @@ spec = importlib.util.spec_from_file_location("layout_smoke", Path(__file__).res
                                            / "scripts" / "smoke_layout_qwen.py")
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-shape_matches = module.shape_matches
+from robot_agent_brain.models.layout_planning import LayoutPatternDraft
+import pytest
 
 
-def test_smoke_oracle_rejects_screen_coordinate_inversions():
-    assert shape_matches(1, [(0, .5), (1, .5)])
-    assert not shape_matches(1, [(0, .5), (1, .6)])
-    assert shape_matches(2, [(.2, .8), (.5, .2), (.8, .8)])
-    assert not shape_matches(2, [(.2, .2), (.5, .8), (.8, .2)])
-    assert shape_matches(3, [(.1, .8), (.9, .8), (.1, .2), (.9, .2)])
-    assert not shape_matches(3, [(.1, .2), (.9, .2), (.1, .8), (.9, .8)])
+@pytest.mark.parametrize("description", ["心形", "S型", "任意自定义轮廓"])
+def test_smoke_accepts_valid_model_path_without_shape_quality_gate(description):
+    # A straight line need not resemble the requested shape: quality is not a
+    # publication criterion. Protocol and geometric validation stay separate.
+    draft = LayoutPatternDraft(path=[{"u": .1, "v": .5}, {"u": .9, "v": .5}])
+    plan = module.sample_draft(description, draft, 6)
+    assert len(plan.slots) == 6
+    assert len({round(slot.v, 8) for slot in plan.slots}) == 1

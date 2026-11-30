@@ -178,9 +178,9 @@ def explain_issue(issue, exc, scene, assets):
     elif code == "scene_layout_region_unresolved":
         issue.message = "布局参照的桌面、容器或锚点无法在当前场景中唯一确认，场景未改变。"
     elif code == "scene_layout_capacity_exceeded":
-        issue.message = "指定区域无法容纳全部对象，场景未改变。请减小数量或明确允许自动调整间距。"
+        issue.message = "本次布局候选超出指定区域，未找到合法布局，场景未改变。这不代表所有摆法都无法容纳；请调整区域或间距。"
     elif code == "scene_layout_collision":
-        issue.message = "布局中的对象相互碰撞，或与已有对象发生碰撞，本轮未提交，场景未改变。请调整布局区域或间距；系统不会自行减少指定数量。"
+        issue.message = "本次布局候选的包围盒发生重叠或间距不足，未找到合法布局，本轮未提交，场景未改变。请调整布局区域或间距；系统不会自行减少指定数量。"
     elif code == "scene_layout_workspace_exceeded":
         issue.message = "布局超出场景编辑工作区，本轮未提交，场景未改变。请调整布局区域或尺寸。"
     elif code == "scene_layout_arrangement_exists":

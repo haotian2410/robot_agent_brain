@@ -6,6 +6,7 @@ import math
 import os
 import struct
 import tempfile
+import time
 import uuid
 import zlib
 from contextlib import ExitStack
@@ -329,12 +330,22 @@ class GatewayScenePlatformAdapter:
                 self.receipts.append(receipt)
                 raise SceneCommitRejected("gateway_commit_rejected")
             self._check_receipt(receipt, transaction, candidate)
-            if digest(self.read_live(lease_snapshot=False)) != digest(candidate):
-                raise ValueError("gateway_commit_readback_mismatch")
+            deadline = time.monotonic() + 3
+            while True:
+                readback = self.read_live(lease_snapshot=False)
+                if digest(readback) == digest(candidate):
+                    break
+                if time.monotonic() >= deadline:
+                    self._journal(transaction, {**record, "status": "unknown", "receipt": receipt,
+                        "readback": readback.raw_document() if hasattr(readback, "raw_document")
+                        else readback.model_dump(mode="json"), "readback_digest": digest(readback)})
+                    raise ValueError("gateway_commit_readback_mismatch")
+                time.sleep(.1)
         except SceneCommitRejected:
             raise
         except Exception:
-            self._journal(transaction, {**record, "status": "unknown", "receipt": receipt})
+            saved = self.journal_record(transaction) or record
+            self._journal(transaction, {**saved, "status": "unknown", "receipt": receipt})
             raise
         self._journal(transaction, {**record, "status": "committed", "receipt": receipt})
         self.receipts.append(receipt)

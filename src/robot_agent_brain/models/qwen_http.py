@@ -660,11 +660,31 @@ class QwenHTTPProvider:
                 request.asset_catalog.revision != self.asset_catalog_snapshot.revision):
             self.set_asset_catalog(request.asset_catalog)
         compact = self.understanding_wire_format == "compact_v1"
+        schema = compact_schema() if compact else task_understanding_v3_wire_schema()
+        if request.asset_catalog is not None:
+            from .request_schema import reference_schema
+            schema = reference_schema(schema, request.instruction, compact=compact)
+            if request.layout_operation_hint:
+                definition = schema["$defs"]["ArrangementSpec"]
+                op_key, member_key = ("op", "mb") if compact else ("operation", "members")
+                definition["properties"][op_key] = {"type": "string", "const": request.layout_operation_hint}
+                if request.layout_operation_hint == "rearrange" and (not request.scene_context.get("arrangements")
+                        or "[dialogue_" in request.instruction):
+                    definition["properties"][member_key]["minItems"] = 1
+                    definition["required"] = list(dict.fromkeys([*definition.get("required", []), member_key]))
+            if request.layout_order_only:
+                relation_key = "ls" if compact else "selection_relations"
+                schema["$defs"]["ArrangementSpec"]["properties"][relation_key]["maxItems"] = 0
+            if request.layout_order_hint and compact:
+                for branch in schema["$defs"]["ArrangementPattern"].get("anyOf", []):
+                    if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
+                        branch["properties"]["ax"] = {"type": "string", "const": request.layout_order_hint}
+                        branch["required"] = list(dict.fromkeys([*branch.get("required", []), "ax"]))
         return QwenStageRequest(
             stage="task_understanding",
             prompt=(compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT) + self.asset_catalog_prompt,
             content=prompt_payload(self._understanding_payload(request)),
-            schema=compact_schema() if compact else task_understanding_v3_wire_schema(),
+            schema=schema,
             response_format="json_schema" if self.structured_output else "text",
         )
 
@@ -911,6 +931,15 @@ class QwenHTTPProvider:
                     from .understanding_wire import decode
                     payload = decode(payload)
                 turn = parse_qwen_turn(payload, phase["instruction"])
+                from ..semantics.layout_membership import ordering_evidence, preserve_ordering
+                axis, order_only = ordering_evidence(phase["instruction"])
+                turn = preserve_ordering(turn, request.model_copy(update={"layout_order_hint": axis,
+                                                                          "layout_order_only": order_only}))
+                from ..semantics.attribute_evidence import preserve_edit_colors
+                turn, color_evidence = preserve_edit_colors(turn, request.model_copy(
+                    update={"instruction": phase["instruction"]}))
+                if color_evidence:
+                    self.last_raw_text["composite_color_evidence"] = json.dumps(color_evidence, ensure_ascii=False)
                 if request.asset_catalog is not None:
                     self._validate_live_asset_choices(payload, request.model_copy(
                         update={"instruction": phase["instruction"]}))
@@ -938,6 +967,12 @@ class QwenHTTPProvider:
             # on exactly the same catalog revision.
             self.set_asset_catalog(request.asset_catalog)
         def parse(value):
+            if request.asset_catalog is not None and self.understanding_wire_format == "compact_v1":
+                from jsonschema import Draft202012Validator, ValidationError as SchemaValidationError
+                try:
+                    Draft202012Validator(stage_request.schema).validate(value)
+                except SchemaValidationError as exc:
+                    raise QwenProviderError(str(exc), code="provider_output_schema_invalid") from exc
             if self.understanding_wire_format == "compact_v1":
                 from .understanding_wire import decode
                 try:
@@ -974,6 +1009,17 @@ class QwenHTTPProvider:
                 value = _normalize_recovery_comparative_selection(value, request.instruction)
                 value = _repair_drawer_push_synonym(value, request.instruction)
             turn = parse_qwen_turn(value, request.instruction)
+            from ..semantics.layout_membership import preserve_ordering
+            turn = preserve_ordering(turn, request)
+            if request.asset_catalog is not None:
+                from .request_schema import validate_reference_authority
+                validate_reference_authority(value, request.instruction)
+            from ..semantics.attribute_evidence import preserve_edit_colors
+            turn, color_evidence = preserve_edit_colors(turn, request)
+            if color_evidence:
+                self.last_raw_text["task_understanding_color_evidence"] = json.dumps(color_evidence, ensure_ascii=False)
+            else:
+                self.last_raw_text.pop("task_understanding_color_evidence", None)
             if request.asset_catalog is not None:
                 self._validate_live_asset_choices(value, request)
             return turn

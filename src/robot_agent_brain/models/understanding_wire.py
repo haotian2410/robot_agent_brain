@@ -22,6 +22,7 @@ FIELDS = dict(zip(
     strict=True,
 ))
 FIELDS.update({
+    "members": "mb", "selection_relations": "ls",
     "same_arm_group": "sg",
     "min_count": "ql", "max_count": "qu",
     "arrangement_spec": "at", "arrangement_id": "ai", "basis": "bs", "pattern": "pn",
@@ -319,7 +320,8 @@ def compact_prompt(prompt):
         "每个实体必须有 id(本轮标识)、n(规范资产名称)、c(类别)。"
         "ex 是用户明确排除的已有场景实例编号；没有明确排除时完全省略 ex，"
         "绝不能枚举数字或生成场景中没有的编号。si 同样只用于用户明确指定编号。\n"
-        '实体颜色筛选字段为 cl；编辑属性 p 内部不缩写，改色必须写 p={"color":"blue"}，不能写 p.cl。\n'
+        '已有实体的颜色筛选字段为 cl；replace 的替换实体 cl 表示新实例颜色。'
+        '编辑属性 p 内部不缩写，add/改色写 p={"color":"blue"}，不能写 p.cl。\n'
     )
     body = prompt[:start] + prompt[end:]
     body = body.replace("未指定型号时 initial_robot_asset=null", "未指定型号时省略 initial_robot_asset")

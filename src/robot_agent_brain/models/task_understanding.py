@@ -78,6 +78,9 @@ class TaskUnderstandingRequest(BaseModel):
     workspace: WorkspaceSemanticPolicy = Field(default_factory=WorkspaceSemanticPolicy)
     scene_context: dict[str, Any] = Field(default_factory=dict)
     route_hint: Literal["robot_task", "scene_edit", "scene_layout"] | None = None
+    layout_operation_hint: Literal["create", "rearrange"] | None = None
+    layout_order_hint: Literal["x", "y"] | None = None
+    layout_order_only: bool = False
 
 
 class TaskUnderstandingProvider(Protocol):

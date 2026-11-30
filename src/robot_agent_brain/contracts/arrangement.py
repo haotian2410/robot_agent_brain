@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Literal
 import math
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .task_intent import TaskEntity
+from .spatial import SpatialRelation
 
 
 class ArrangementStrictModel(BaseModel):
@@ -185,9 +187,21 @@ class ArrangementSpec(ArrangementStrictModel):
     constraints: ArrangementConstraints = Field(default_factory=ArrangementConstraints)
     seed: int | None = None
     source: Literal["user", "replay", "planner"] = "user"
+    # Descriptive membership for existing objects which need not already
+    # belong to an arrangement. Concrete IDs are resolved by Python.
+    members: list[TaskEntity] = Field(default_factory=list)
+    selection_relations: list[SpatialRelation] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_pattern_count(self):
+        if self.members and self.operation != "rearrange":
+            raise ValueError("scene_layout_members_require_rearrange")
+        if len({member.entity_id for member in self.members}) != len(self.members):
+            raise ValueError("scene_layout_member_entity_duplicate")
+        if any(not member.semantic_name and not member.category_only and not member.scene_object_ids for member in self.members):
+            raise ValueError("scene_layout_member_description_missing")
+        if self.selection_relations and (not self.members or any(rel.scope != "selection" for rel in self.selection_relations)):
+            raise ValueError("scene_layout_member_relation_invalid")
         if (self.pattern.kind == "circle" and self.pattern.radius_m is None
                 and not (self.spacing.mode == "auto" and self.spacing.auto)):
             raise ValueError("scene_layout_circle_radius_missing")

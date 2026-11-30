@@ -1,0 +1,322 @@
+"""General semantic preservation: attributes, membership and dialogue sets."""
+import pytest
+from jsonschema import Draft202012Validator, ValidationError
+from robot_agent_brain.contracts.asset_catalog import AssetCatalogSnapshot, CatalogAsset
+from robot_agent_brain.contracts.task_intent import TaskEntity, TaskIntent
+from robot_agent_brain.contracts.turn import BrainTurn, SceneEditPlan, SceneEditIntent
+from robot_agent_brain.models.task_understanding import TaskUnderstandingRequest
+from robot_agent_brain.models.understanding_wire import encode, compact_schema
+from robot_agent_brain.models.request_schema import reference_schema
+from robot_agent_brain.semantics.attribute_evidence import preserve_edit_colors
+from robot_agent_brain.session.dialogue_state import DialogueState
+from robot_agent_brain.scene.scene_manager import SceneManager
+from robot_agent_brain.scene.component_access import SceneIndex
+from robot_agent_brain.contracts.arrangement import ArrangementSpec
+from robot_agent_brain.planning.layout_planner import plan_arrangement
+from test_layout_transaction import setup
+from test_query_scene_continuity import supported_scene
+from test_component_runtime import object_
+
+
+def catalog():
+    return AssetCatalogSnapshot(revision='sha256:'+'0'*64, models=tuple(
+        CatalogAsset(asset_key=f'model:{i}', name=name, aliases=aliases, category='object', selectable_for_add=True)
+        for i,(name,aliases) in enumerate([('apple',('苹果',)),('banana',('香蕉',)),
+            ('arbitrary_part',('测试零件',))],1)))
+
+
+def replacement(name='banana', color=None):
+    return BrainTurn(status='accepted', turn_kind='scene_edit', instruction='replace',
+        scene_edit=SceneEditPlan(entities=[TaskEntity(entity_id='old',semantic_name='apple',category='fruit'),
+            TaskEntity(entity_id='new',semantic_name=name,category='fruit',color=color)],
+            operations=[SceneEditIntent(operation='replace',target='old',replacement_entity='new')]))
+
+
+@pytest.mark.parametrize('name,text,expected', [
+    ('banana','把苹果替换成蓝色香蕉','#0000FF'),
+    ('arbitrary_part','将旧零件换成绿色的测试零件','#00FF00'),
+    ('banana','Replace the apple with a purple banana','#800080'),
+    ('arbitrary_part','add a #12AB34 arbitrary_part','#12AB34'),
+])
+def test_explicit_modifier_is_preserved_for_any_catalog_noun(name,text,expected):
+    turn,evidence=preserve_edit_colors(replacement(name), TaskUnderstandingRequest(instruction=text,asset_catalog=catalog()))
+    assert turn.scene_edit.entities[1].color==expected
+    assert turn.scene_edit.entities[0].color is None
+    assert evidence[0]['source']=='explicit_noun_modifier'
+    assert evidence[0]['evidence'][0]['text'] in text
+
+
+def test_source_colour_does_not_leak_to_replacement_or_unrequested_default():
+    turn,evidence=preserve_edit_colors(replacement(), TaskUnderstandingRequest(
+        instruction='把红色苹果替换成香蕉',asset_catalog=catalog()))
+    assert turn.scene_edit.entities[1].color is None
+    assert not evidence
+
+
+@pytest.mark.parametrize('text,code', [('换成红色香蕉和蓝色香蕉','task_understanding_attribute_unbound'),
+                                     ('换成蓝色香蕉','task_understanding_attribute_conflict')])
+def test_conflicting_or_unbound_colours_are_not_guessed(text,code):
+    from robot_agent_brain.errors import BrainError
+    with pytest.raises(BrainError,match=code):
+        preserve_edit_colors(replacement(color='red' if code.endswith('conflict') else None),
+                             TaskUnderstandingRequest(instruction=text,asset_catalog=catalog()))
+
+
+def test_new_instance_colour_is_written_as_add_property():
+    turn=BrainTurn(status='accepted',turn_kind='scene_edit',instruction='add',scene_edit=SceneEditPlan(
+        entities=[TaskEntity(entity_id='a',semantic_name='arbitrary_part',category='object')],
+        operations=[SceneEditIntent(operation='add',target='a')]))
+    resolved,evidence=preserve_edit_colors(turn,TaskUnderstandingRequest(
+        instruction='生成一个黄色测试零件',asset_catalog=catalog()))
+    assert resolved.scene_edit.operations[0].properties=={'color':'#FFFF00'}
+    assert not turn.scene_edit.operations[0].properties
+
+
+def wire_entity(**updates):
+    return {'entity_id':'a','semantic_name':'apple','category':'fruit',**updates}
+
+
+def compact_edit(entity):
+    return encode({'status':'accepted','turn_kind':'scene_edit','scene_edit':{
+        'entities':[entity], 'operations':[{'operation':'remove','target':'a'}]}})
+
+
+def test_live_schema_cannot_emit_untrusted_exclusions_or_reference_flags():
+    schema=reference_schema(compact_schema(),'把这些苹果改色 [dialogue_ref_set=apple]',compact=True)
+    for entity in [wire_entity(exclude_scene_object_ids=[8]),
+                   wire_entity(semantic_name='banana',dialogue_ref=True),
+                   wire_entity(semantic_name='banana',dialogue_ref_set=True)]:
+        with pytest.raises(ValidationError):
+            Draft202012Validator(schema).validate(compact_edit(entity))
+    Draft202012Validator(schema).validate(compact_edit(wire_entity(
+        dialogue_ref_set=True,quantity_mode='all',all_available=True)))
+
+
+def mixed_scene():
+    scene=supported_scene()
+    scene.objects.append(object_(3,'apple',position=(-.2,.2,.045),metadata_ref='$DEMO_LIBRARY/2',support=0))
+    return scene
+
+
+def test_plural_focus_is_filtered_by_noun_without_binding_destination():
+    scene=mixed_scene()
+    focus=DialogueState(last_entity_ids=[1,2,3])
+    assert focus.contextualize('把这些苹果移动到香蕉右边',scene,aliases={'苹果':'apple','香蕉':'banana'}).endswith('[dialogue_ref_set=apple]')
+    intent=TaskIntent(instruction='move',entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit',
+        dialogue_ref_set=True,all_available=True),TaskEntity(entity_id='b',semantic_name='banana',category='fruit')],operations=[])
+    assert focus.bindings(intent,scene)=={'a':[1,3]}
+    assert focus.last_entity_ids==[1,2,3]
+
+
+def test_all_available_does_not_require_a_single_member_when_mode_defaulted():
+    from robot_agent_brain.grounding.scene_grounder import SceneGrounder
+    intent=TaskIntent(instruction='all',entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit',all_available=True)],operations=[])
+    assert SceneGrounder().ground(intent,mixed_scene()).entities[0].scene_object_ids==[1,3]
+
+
+def test_ordinary_existing_objects_rearrange_without_creating_or_losing_attributes():
+    from robot_agent_brain.pipeline import BrainPipeline
+    from robot_agent_brain.session.brain_session import BrainSession
+    from robot_agent_brain.adapters.local_scene_platform import LocalScenePlatform
+    scene,base,editor=setup()
+    populated=SceneManager(scene).apply_patch(editor.layout_result(base,plan_arrangement(base),scene).patch)
+    before=populated.model_dump()
+    spec=ArrangementSpec.model_validate({**base.model_dump(),'operation':'rearrange',
+        'pattern':{'kind':'line','axis':'x'},'spacing':{'mode':'auto','auto':True},
+        'members':[{'entity_id':'apples','semantic_name':'apple','category':'fruit','quantity_mode':'all','count':6}]})
+    session=BrainSession(populated,BrainPipeline(None,editor.assets,scene_editor=editor),LocalScenePlatform())
+    result=session.process_turn('reorder',BrainTurn(status='accepted',turn_kind='scene_layout',instruction='rearrange',arrangement_spec=spec))
+    assert {o.object_id_in_scene for o in session.scene.objects}=={o['object_id_in_scene'] for o in before['objects']}
+    assert session.scene.scene_version==populated.scene_version+1
+    assert session.arrangement_index.get(spec.arrangement_id)
+    assert not any(op.action == 'add_object' for op in result.scene_patch.operations)
+    for obj in session.scene.objects:
+        original=next(o for o in populated.objects if o.object_id_in_scene==obj.object_id_in_scene)
+        assert [c for c in obj.components if c.component_type not in {'Transform','Semantic'}]==[
+            c for c in original.components if c.component_type not in {'Transform','Semantic'}]
+    assert populated.model_dump()==before
+
+
+def test_rearrange_does_not_arbitrarily_choose_a_subset_or_mutate_index():
+    from robot_agent_brain.scene.arrangement_index import ArrangementIndex
+    scene,base,editor=setup()
+    populated=SceneManager(scene).apply_patch(editor.layout_result(base,plan_arrangement(base),scene).patch)
+    data={**base.model_dump(),'operation':'rearrange','members':[
+        {'entity_id':'a','semantic_name':'apple','category':'fruit','quantity_mode':'all','count':2}]}
+    index=ArrangementIndex()
+    with pytest.raises(ValueError,match='grounding_ambiguous'):
+        index.validate_operation(ArrangementSpec.model_validate(data),populated,selector=editor.selector)
+    assert index.snapshot()==[]
+
+
+def test_other_objects_exclude_only_confirmed_focus_in_python():
+    scene=mixed_scene()
+    focus=DialogueState(last_entity_id=1,last_entity_ids=[1])
+    turn=BrainTurn(status='accepted',turn_kind='scene_edit',instruction='把其他苹果都改成绿色',
+        scene_edit=SceneEditPlan(entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit')],
+            operations=[SceneEditIntent(operation='update_properties',target='a',properties={'color':'green'})]))
+    resolved=focus.apply_exclusions(turn,scene,aliases={'苹果':'apple'})
+    assert resolved.scene_edit.entities[0].exclude_scene_object_ids==[1]
+    assert resolved.scene_edit.entities[0].all_available is True
+    assert turn.scene_edit.entities[0].exclude_scene_object_ids==[]
+    from robot_agent_brain.scene.editor import SceneEditor
+    from robot_agent_brain.config import BrainConfig
+    edited=SceneEditor(BrainConfig().load_assets()).edit_result(resolved.scene_edit,scene,dialogue=focus)
+    changed=SceneManager(scene).apply_patch(edited.patch)
+    assert SceneIndex(changed).component(3,'MeshRenderer').properties['forceOverrideColor']=='#00FF00'
+    assert SceneIndex(changed).component(1,'MeshRenderer') is None
+
+
+def test_plural_relative_move_preserves_offsets_and_does_not_stack_members():
+    from robot_agent_brain.scene.editor import SceneEditor
+    from robot_agent_brain.config import BrainConfig
+    from robot_agent_brain.scene.scene_graph import world_transform
+    scene=supported_scene()
+    scene.objects.append(object_(3,'apple',position=(-.1,0,.045),metadata_ref='$DEMO_LIBRARY/2',support=0))
+    plan=SceneEditPlan(entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit',dialogue_ref_set=True,all_available=True),
+                               TaskEntity(entity_id='b',semantic_name='banana',category='fruit')],
+        operations=[SceneEditIntent(operation='move_relative',target='a',relation='right_of',reference='b')])
+    focus=DialogueState(last_entity_ids=[1,2,3])
+    editor=SceneEditor(BrainConfig().load_assets())
+    before=scene.raw_document()
+    changed=SceneManager(scene).apply_patch(editor.edit_result(plan,scene,dialogue=focus).patch)
+    p1,p3=(world_transform(changed,i).position for i in [1,3])
+    assert p3[0]-p1[0]==pytest.approx(.15)
+    assert p1[0]>.25
+    assert p1[2]==p3[2]==.045
+    assert SceneIndex(changed).object(2)==SceneIndex(scene).object(2)
+    assert scene.raw_document()==before
+
+
+def test_layout_members_roundtrip_and_explicit_lifecycle_hint():
+    from robot_agent_brain.models.understanding_wire import decode
+    from robot_agent_brain.semantics.layout_membership import operation_hint
+    _,base,_=setup()
+    data={**base.model_dump(),'operation':'rearrange','members':[
+        {'entity_id':'a','semantic_name':'apple','category':'fruit','color':'blue','quantity_mode':'all','count':6}]}
+    compact=encode({'status':'accepted','turn_kind':'scene_layout','arrangement_spec':data})
+    expanded=decode(compact)
+    assert expanded['arrangement_spec']['members'][0]['color']=='blue'
+    assert operation_hint('把已有物体排成一行')=='rearrange'
+    assert operation_hint('Rearrange the objects in a circle')=='rearrange'
+    assert operation_hint('新增物体并排成一行') is None
+
+
+def test_omitted_plural_flag_cannot_expand_a_confirmed_subset():
+    scene=mixed_scene()
+    focus=DialogueState(last_entity_ids=[3])
+    turn=BrainTurn(status='accepted',turn_kind='scene_edit',instruction='把它们改色',scene_edit=SceneEditPlan(
+        entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit',all_available=True)],
+        operations=[SceneEditIntent(operation='update_properties',target='a',properties={'color':'blue'})]))
+    resolved=focus.apply_references(turn,'把它们改色 [dialogue_ref_set=apple]')
+    assert resolved.scene_edit.entities[0].dialogue_ref_set
+    assert focus.bindings(TaskIntent(instruction='select',entities=resolved.scene_edit.entities,operations=[]),scene)=={'a':[3]}
+    assert turn.scene_edit.entities[0].dialogue_ref_set is False
+
+
+def test_focus_reference_is_not_applied_to_new_same_asset_replacement():
+    turn=replacement(name='apple')
+    resolved=DialogueState(last_entity_id=1,last_entity_ids=[1]).apply_references(
+        turn,'把它替换成红色苹果 [dialogue_ref=apple]')
+    assert resolved.scene_edit.entities[0].dialogue_ref
+    assert resolved.scene_edit.entities[1].dialogue_ref is False
+
+
+def test_blank_member_description_is_rejected_and_explicit_exclusions_are_scoped():
+    _,spec,_=setup()
+    with pytest.raises(ValueError,match='member_description_missing'):
+        ArrangementSpec.model_validate({**spec.model_dump(),'operation':'rearrange',
+            'members':[{'entity_id':'a','category':'fruit'}]})
+    schema=reference_schema(compact_schema(),'删除苹果，排除编号8',compact=True)
+    Draft202012Validator(schema).validate(compact_edit(wire_entity(exclude_scene_object_ids=[8])))
+    with pytest.raises(ValidationError):
+        Draft202012Validator(schema).validate(compact_edit(wire_entity(exclude_scene_object_ids=[9])))
+
+
+def test_plural_relative_packing_refuses_when_requested_half_plane_has_no_room():
+    from robot_agent_brain.scene.editor import SceneEditor
+    from robot_agent_brain.config import BrainConfig
+    scene=supported_scene()
+    SceneIndex(scene).component(2,'Transform').properties['position']=[.7,0,.025]
+    scene.objects.append(object_(3,'apple',position=(-.1,0,.045),metadata_ref='$DEMO_LIBRARY/2',support=0))
+    before=scene.raw_document()
+    plan=SceneEditPlan(entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit',all_available=True),
+        TaskEntity(entity_id='b',semantic_name='banana',category='fruit')],
+        operations=[SceneEditIntent(operation='move_relative',target='a',relation='right_of',reference='b')])
+    with pytest.raises(ValueError,match='scene_edit_layout_collision'):
+        SceneEditor(BrainConfig().load_assets()).edit_result(plan,scene)
+    assert scene.raw_document()==before
+
+
+def test_do_not_touch_others_does_not_invert_positive_plural_selection():
+    focus=DialogueState(last_entity_ids=[1,3])
+    text='把这些苹果都改成蓝色，其他不动'
+    assert focus.contextualize(text,mixed_scene(),aliases={'苹果':'apple'}).endswith('[dialogue_ref_set=apple]')
+    assert '[dialogue_exclude=' not in focus.contextualize(text,mixed_scene(),aliases={'苹果':'apple'})
+
+
+def test_other_noun_cannot_apply_exclusion_to_an_unrelated_subject():
+    focus=DialogueState(last_entity_id=1,last_entity_ids=[1])
+    turn=BrainTurn(status='accepted',turn_kind='scene_edit',instruction='把其他香蕉移动到苹果旁边',scene_edit=SceneEditPlan(
+        entities=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit'),
+                  TaskEntity(entity_id='b',semantic_name='banana',category='fruit')],
+        operations=[SceneEditIntent(operation='move_relative',target='b',reference='a',relation='near')]))
+    with pytest.raises(ValueError,match='dialogue_reference_ambiguous'):
+        focus.apply_exclusions(turn,mixed_scene(),aliases={'苹果':'apple','香蕉':'banana'})
+
+
+@pytest.mark.parametrize('text,axis,order_only',[
+    ('把三个物体从左到右排成一行','x',True),
+    ('把两个物体沿桌面前后方向排列','y',True),
+    ('把最左边的两个物体从前到后排列','y',False),
+    ('Arrange the objects from right to left','x',True),
+])
+def test_ordering_axis_is_not_member_selection(text,axis,order_only):
+    from robot_agent_brain.semantics.layout_membership import ordering_evidence
+    assert ordering_evidence(text)==(axis,order_only)
+
+
+def test_request_grammar_rejects_ordering_used_as_extremum_filter():
+    from robot_agent_brain.models.qwen_http import QwenHTTPProvider
+    _,base,_=setup()
+    provider=QwenHTTPProvider('http://example/v1','test',understanding_wire_format='compact_v1')
+    request=TaskUnderstandingRequest(instruction='把已有物体从左到右排列',asset_catalog=catalog(),
+        layout_operation_hint='rearrange',layout_order_hint='x',layout_order_only=True)
+    schema=provider.build_understanding_request(request).schema
+    data={**base.model_dump(),'operation':'rearrange','pattern':{'kind':'line','axis':'x'},'members':[
+        {'entity_id':'a','semantic_name':'apple','category':'fruit','quantity_mode':'all','count':6}]}
+    wire=encode({'status':'accepted','turn_kind':'scene_layout','arrangement_spec':data})
+    Draft202012Validator(schema).validate(wire)
+    invalid={**data,'selection_relations':[{'subject':'a','relation':'leftmost','scope':'selection'}]}
+    with pytest.raises(ValidationError):
+        Draft202012Validator(schema).validate(encode({'status':'accepted','turn_kind':'scene_layout','arrangement_spec':invalid}))
+
+
+def test_mixed_existing_members_are_matched_to_slots_not_entity_list_order():
+    from robot_agent_brain.scene.arrangement_index import ArrangementIndex
+    from robot_agent_brain.scene.editor import SceneEditor
+    from robot_agent_brain.config import BrainConfig
+    scene=supported_scene()
+    editor=SceneEditor(BrainConfig().load_assets())
+    spec=ArrangementSpec(arrangement_id='arr-mixed',operation='rearrange',
+        pattern={'kind':'line','axis':'x'},items={'mode':'sequence','assets':[{'alias':'banana'},{'alias':'apple'}],
+            'sequence':['banana','apple'],'requested_count':2},region={'surface_ref':'table'},spacing={'mode':'auto','auto':True},
+        members=[TaskEntity(entity_id='a',semantic_name='apple',category='fruit'),
+                 TaskEntity(entity_id='b',semantic_name='banana',category='fruit')])
+    record=ArrangementIndex().validate_operation(spec,scene,selector=editor.selector)
+    assert list(record.slot_bindings.values())==[2,1]
+    result=editor.layout_result(spec,plan_arrangement(spec),scene,instance_ids=list(record.slot_bindings.values()))
+    changed=SceneManager(scene).apply_patch(result.patch)
+    assert {o.object_id_in_scene for o in changed.objects}=={0,1,2}
+
+
+def test_counts_cannot_authorize_model_generated_member_ids():
+    from robot_agent_brain.models.request_schema import explicit_scene_ids
+    assert explicit_scene_ids('把20个物体向右移动5厘米')==set()
+    assert explicit_scene_ids('把8放到13右边')=={8,13}
+    assert explicit_scene_ids('删除编号8')=={8}
+    schema=reference_schema(compact_schema(),'把两个苹果改色',compact=True)
+    with pytest.raises(ValidationError):
+        Draft202012Validator(schema).validate(compact_edit(wire_entity(scene_object_ids=[8,9])))
+    permitted=reference_schema(compact_schema(),'把编号8的苹果改色',compact=True)
+    Draft202012Validator(permitted).validate(compact_edit(wire_entity(scene_object_ids=[8])))

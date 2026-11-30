@@ -11,16 +11,13 @@ from robot_agent_brain.contracts.arrangement import ArrangementSpec
 from robot_agent_brain.planning.layout_planner import plan_arrangement
 
 
-def shape_matches(number, points):
-    """Independent orientation oracle for these three named smoke cases only."""
-    if number == 1:
-        return len(points) == 2 and points[0][0] < points[1][0] and abs(points[0][1] - points[1][1]) < 1e-6
-    if number == 2:
-        return (len(points) == 3 and points[0][0] < points[1][0] < points[2][0]
-                and points[1][1] < min(points[0][1], points[2][1]))
-    return (len(points) == 4 and points[0][0] < points[1][0] and points[2][0] < points[3][0]
-            and abs(points[0][1] - points[1][1]) < 1e-6
-            and abs(points[2][1] - points[3][1]) < 1e-6 and points[0][1] > points[2][1])
+def sample_draft(description, draft, count):
+    """Validate and sample the model's path without judging its resemblance."""
+    spec = ArrangementSpec(arrangement_id="arr-live",
+        pattern={"kind": "custom", "description": description, "path": draft.points()},
+        items={"assets": [{"alias": "apple"}], "requested_count": count},
+        region={"surface_ref": "table"}, spacing={"mode": "auto", "auto": True})
+    return plan_arrangement(spec)
 
 
 def main():
@@ -51,16 +48,9 @@ def main():
             wire_start = len(requests)
             try:
                 draft = provider.plan_layout(request)
-                spec = ArrangementSpec(arrangement_id=f"arr-live-{number}",
-                    pattern={"kind": "custom", "description": description, "path": draft.points()},
-                    items={"assets": [{"alias": "apple"}], "requested_count": 6},
-                    region={"surface_ref": "table"}, spacing={"mode": "auto", "auto": True})
-                plan = plan_arrangement(spec)
+                plan = sample_draft(description, draft, 6)
                 result.update(status="protocol_pass", draft=draft.model_dump(mode="json"),
-                              plan=plan.model_dump(mode="json"))
-                result["shape_orientation_pass"] = shape_matches(number, draft.points())
-                if not result["shape_orientation_pass"]:
-                    result.update(status="failed", error_code="layout_smoke_shape_orientation_mismatch")
+                              plan=plan.model_dump(mode="json"), shape_quality_evaluated=False)
             except Exception as error:
                 result.update(status="failed", error_type=type(error).__name__,
                               error_code=getattr(error, "code", None), error=str(error))

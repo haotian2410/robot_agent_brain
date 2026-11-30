@@ -19,7 +19,7 @@ def parser():
         if name == "run":
             cmd.add_argument("instruction")
         if name == "batch":
-            cmd.add_argument("--cases", required=True)
+            cmd.add_argument("--cases", required=True, help="测试矩阵 .xlsx、会话 .json 或旧版 .jsonl 路径")
             cmd.add_argument("--transport", choices=["direct", "service"], default="direct")
             cmd.add_argument("--agent-url", default="http://127.0.0.1:8500")
             cmd.add_argument("--gateway-url", default="http://127.0.0.1:8099")

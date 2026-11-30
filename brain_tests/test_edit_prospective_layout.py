@@ -19,11 +19,23 @@ def fixture():
     return SceneEditor(assets), scene
 
 
-def test_collection_new_poses_are_checked_against_each_other():
+def test_collection_relative_move_keeps_separation_instead_of_stacking():
     editor, scene = fixture()
     original = scene.model_dump()
     edit = SceneEditPlan(entities=[dict(entity_id="target", semantic_name='apple', category='fruit', count=2, quantity_mode='all'), dict(entity_id="reference", semantic_name='box', category="container")], operations=[SceneEditIntent(operation='move_relative', relation='right_of', target="target", reference="reference")])
-    with pytest.raises(ValueError, match="scene_edit_transform_collision"):
+    changed = SceneManager(scene).apply_patch(editor.edit(edit, scene))
+    positions = [world_transform(changed, i).position[0] for i in (0, 1)]
+    assert positions[1] - positions[0] == pytest.approx(.2)
+    assert positions[0] > 2
+    assert scene.model_dump() == original
+
+
+def test_collection_relative_move_still_rejects_overlapping_members_atomically():
+    editor, scene = fixture()
+    next(c for c in scene.objects[1].components if c.component_type == 'Transform').properties['position'] = [.02, 0, 0]
+    original = scene.model_dump()
+    edit = SceneEditPlan(entities=[dict(entity_id="target", semantic_name='apple', category='fruit', count=2, quantity_mode='all'), dict(entity_id="reference", semantic_name='box', category="container")], operations=[SceneEditIntent(operation='move_relative', relation='right_of', target="target", reference="reference")])
+    with pytest.raises(ValueError, match="scene_edit_support_unknown"):
         editor.edit(edit, scene)
     assert scene.model_dump() == original
 

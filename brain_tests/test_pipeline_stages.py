@@ -66,7 +66,7 @@ def test_direct_process_never_calls_provider(kind):
 def test_context_markers_do_not_replace_original_instruction():
     pipeline, provider, scene = fixture_pipeline("robot_task")
     class Context(DialogueState):
-        def contextualize(self, text, scene):
+        def contextualize(self, text, scene, *, aliases=None, assets=None):
             return text + " [dialogue_ref=apple]"
     turn = pipeline.understand_turn("抓起它", scene=scene, dialogue=Context())
     assert provider.requests[0].instruction.endswith("[dialogue_ref=apple]")
