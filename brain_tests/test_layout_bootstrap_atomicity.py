@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from robot_agent_brain.application import BrainApplication
@@ -93,3 +95,34 @@ def test_failed_empty_bootstrap_reservation_survives_application_restart(tmp_pat
     members = restored.arrangement_index.get(spec.arrangement_id).slot_bindings.values()
     assert min(members) >= end
     assert restored.scene.scene_version == 1
+
+
+def test_web_layout_bootstrap_uses_browser_compatible_template(tmp_path):
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("rfc8785")
+    from robot_agent_brain.web.service import AgentService
+
+    scene, spec, _ = setup(.12)
+    template = tmp_path / "ols-scene.json"
+    raw = scene.raw_document()
+    raw["scene_name_Chinese"] = "空场景"
+    template.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    turn = BrainTurn(status="accepted", turn_kind="scene_layout",
+                    instruction="两行三列苹果", arrangement_spec=spec)
+    platform = CountingPlatform()
+    service = AgentService(BrainConfig(provider="replay", planner="recipe", scene_id_bits=32,
+        scene_platform_object_ids={0}, default_scene=str(template), output_dir=str(tmp_path / "runs")),
+        provider=Provider(turn), platform_factory=lambda binding: platform)
+    try:
+        service.binding = {"id": "web-layout", "browser": "test-browser"}
+        report = service.app.handle(turn.instruction, session_id="web-layout")
+        assert report.run_status == "success", report.error
+        committed = service.app.get_session("web-layout").scene.raw_document()
+        assert "scene_name_Chinese" not in committed
+        assert committed["scene_name"] == raw["scene_name"]
+        assert len(committed["objects"]) == 7
+        assert platform.loads == 1
+        assert json.loads(template.read_text(encoding="utf-8")) == raw
+    finally:
+        service.probe_client.close()
+        service.catalog_client.close()

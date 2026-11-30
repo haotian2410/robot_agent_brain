@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from ..adapters.ols_index import index_by_id
 from ..application import BrainApplication
 from ..config import BrainConfig
+from ..contracts.scene import parse_scene_document
 from ..scene.component_access import SceneIndex
 from ..scene.component_reference_registry import ComponentReferenceRegistry
 from .assets import check_ols
@@ -90,6 +91,15 @@ class AgentService:
         self.binding = None
         self.platform_override = platform_factory
         self.app = BrainApplication(config, provider=provider, platform_factory=self.platform, control_skill_contract=control_skill_contract)
+        template = self.app.bootstrapper.template_scene
+        if template is not None:
+            # OLS uses this title for display. WebEditor's scene model only
+            # round-trips scene_name, so omit the localized title when deriving
+            # a browser scene from the template. Keep the OLS file intact.
+            document = template.raw_document()
+            if "scene_name_Chinese" in document:
+                del document["scene_name_Chinese"]
+                self.app.bootstrapper.template_scene = parse_scene_document(document).view
         self.queue = asyncio.Queue()
         self.perf_pending = {}
         self.mutex = asyncio.Lock()
