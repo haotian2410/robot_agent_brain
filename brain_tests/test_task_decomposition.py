@@ -11,10 +11,10 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from robot_agent_brain.contracts.decomposition import MAX_SUBTASKS, Subtask, SubtaskKind, TaskDecomposition
+from robot_agent_brain.contracts.decomposition import Subtask, SubtaskKind, TaskDecomposition
 from robot_agent_brain.models.qwen_http import QwenHTTPProvider, QwenProviderError
 from robot_agent_brain.models.task_decomposition import (TaskDecompositionRequest, parse_decomposition,
-                                                        task_decomposition_wire_schema, worth_splitting)
+                                                        task_decomposition_wire_schema, execution_segments)
 from robot_agent_brain.pipeline import BrainPipeline
 
 EDIT = {"kind": "scene_edit", "instruction": "在桌子左边增加一个苹果"}
@@ -40,15 +40,10 @@ def provider(*answers):
 
 
 class TestContract:
-    def test_a_sequence_of_four_is_the_longest_the_caller_will_walk(self):
-        value = TaskDecomposition.model_validate({"steps": [
-            {"kind": "scene_query", "instruction": f"第{i}件事"} for i in range(MAX_SUBTASKS)]})
-        assert value.composite
-
-    def test_a_step_beyond_the_ceiling_is_not_a_split_but_a_new_task(self):
-        with pytest.raises(ValidationError):
-            TaskDecomposition.model_validate({"steps": [
-                {"kind": "scene_query", "instruction": f"第{i}件事"} for i in range(MAX_SUBTASKS + 1)]})
+    @pytest.mark.parametrize("count", [1, 6, 7, 12])
+    def test_user_step_count(self, count):
+        value = parse_decomposition([QUERY] * count)
+        assert len(value.steps) == count
 
     def test_several_arm_tasks_are_one_utterance(self):
         """The user's 「放进篮子，再拿出来放桌子左边」 is two runs, and both are asked for.
@@ -77,10 +72,6 @@ class TestContract:
         assert [step.kind.value for step in value.steps] == [
             "robot_task", "robot_task", "scene_edit", "robot_task", "scene_edit"]
 
-    def test_pasting_the_whole_sentence_into_every_step_is_not_a_split(self):
-        with pytest.raises(ValidationError, match="decomposition_steps_repeated"):
-            TaskDecomposition.model_validate({"steps": [EDIT, dict(EDIT)]})
-
     @pytest.mark.parametrize("step", [{"kind": "session_control", "instruction": "换一个机器人"},
                                       {"kind": "scene_edit", "instruction": "   "}])
     def test_a_step_that_is_not_an_ordinary_task_is_rejected(self, step):
@@ -94,7 +85,7 @@ class TestContract:
 
 class TestWire:
     def test_the_schema_offers_exactly_the_kinds_the_contract_accepts(self):
-        kinds = task_decomposition_wire_schema()["properties"]["steps"]["items"]["properties"]["kind"]
+        kinds = task_decomposition_wire_schema()["anyOf"][0]["properties"]["steps"]["items"]["properties"]["kind"]
         assert kinds["enum"] == ["scene_edit", "scene_layout", "robot_task", "scene_query"]
 
     def test_an_array_answer_is_the_same_document_without_the_envelope(self):
@@ -108,58 +99,25 @@ class TestWire:
             parse_decomposition({"steps": [{**EDIT, "entities": []}]})
 
 
-class TestSequencingGate:
-    def test_compact_and_clause_is_a_composite_task(self):
-        assert worth_splitting("把最左边的苹果改成绿色并把他放到托盘里")
-
-    def test_plain_and_expression_is_not_alone_a_composite_marker(self):
-        assert not worth_splitting("场景中并不存在蓝色苹果")
-
-    def test_compact_and_split_keeps_the_pronoun_for_dialogue_binding(self):
-        value = parse_decomposition({"steps": [
-            {"kind": "scene_edit", "instruction": "把最左边的苹果改成绿色"},
-            {"kind": "robot_task", "instruction": "把他放到托盘里"},
-        ]})
-        assert value.steps[1].instruction == "把他放到托盘里"
-
-    @pytest.mark.parametrize("instruction", [
-        "先增加一个苹果，然后把苹果放进篮子",
-        "把苹果放进篮子，再把篮子设为蓝色",
-        "数一下有几个苹果。然后把苹果放进篮子。",
-        "Add an apple, then put it in the basket",
-    ])
-    def test_a_sentence_with_order_in_it_gets_the_second_round(self, instruction):
-        assert worth_splitting(instruction)
-
-    @pytest.mark.parametrize("instruction", [
-        "把苹果放进篮子",
-        "在桌子左边增加一个苹果",
-        "把红色的苹果放进蓝色的篮子里",
-        "篮子里有什么",
-    ])
-    def test_one_task_does_not_pay_for_a_second_round(self, instruction):
-        assert not worth_splitting(instruction)
-
-
 class TestProvider:
     def test_the_split_comes_back_as_the_ordered_steps_it_was_asked_for(self):
         client, requests = provider(answer(EDIT, ARM))
-        value = client.decompose(TaskDecompositionRequest(instruction="先增加苹果然后把苹果放进篮子"))
+        value = client.decompose(TaskDecompositionRequest(instruction="先在桌子左边增加一个苹果然后把苹果放进篮子"))
         assert [step.kind.value for step in value.steps] == ["scene_edit", "robot_task"]
         assert requests[0]["response_format"]["json_schema"]["name"] == "task_decomposition"
-        assert "steps" in requests[0]["response_format"]["json_schema"]["schema"]["properties"]
+        assert "steps" in requests[0]["response_format"]["json_schema"]["schema"]["anyOf"][0]["properties"]
 
     def test_an_illegal_split_gets_one_repair_turn_that_quotes_the_violation(self):
         client, requests = provider(answer({**ARM, "kind": "session_control"}), answer(EDIT, ARM))
-        value = client.decompose(TaskDecompositionRequest(instruction="先增加苹果然后把苹果放进篮子"))
+        value = client.decompose(TaskDecompositionRequest(instruction="先在桌子左边增加一个苹果然后把苹果放进篮子"))
         assert len(requests) == 2 and value.composite
-        assert "上一轮输出不被接受" in requests[1]["messages"][0]["content"]
+        assert "correction" in requests[1]["messages"][1]["content"]
 
     def test_a_second_illegal_answer_is_the_last_one(self):
         client, requests = provider(answer({**ARM, "kind": "session_control"}),
                                     answer({"steps": [dict(ARM, instruction="不合法"), dict(ARM)]}))
         with pytest.raises(QwenProviderError):
-            client.decompose(TaskDecompositionRequest(instruction="先增加苹果然后把苹果放进篮子"))
+            client.decompose(TaskDecompositionRequest(instruction="先在桌子左边增加一个苹果然后把苹果放进篮子"))
         assert len(requests) == 2
 
 
@@ -186,9 +144,9 @@ class TestPipeline:
 
     @pytest.mark.parametrize("error", [QwenProviderError("down"), ValueError("scene_object_rejected:x"),
                                        OSError("transport")])
-    def test_any_refusal_from_this_stage_falls_back_rather_than_failing_the_turn(self, error):
-        assert BrainPipeline(Stub(error=error), object()).decompose(
-            "先增加苹果，然后把苹果放进篮子") is None
+    def test_d_failure_stops_before_u(self, error):
+        with pytest.raises(type(error)):
+            BrainPipeline(Stub(error=error), object()).decompose("先增加苹果，然后把苹果放进篮子")
 
     def test_a_split_the_caller_can_walk_reaches_the_orchestrator(self):
         stub = Stub(TaskDecomposition.model_validate({"steps": [EDIT, ARM]}))
@@ -196,17 +154,58 @@ class TestPipeline:
         assert [step.kind.value for step in value.steps] == ["scene_edit", "robot_task"]
         assert stub.calls[0].instruction == "先增加苹果，然后把苹果放进篮子"
 
-    def test_pipeline_restores_a_user_pronoun_if_decomposer_rewrites_it(self):
-        stub = Stub(TaskDecomposition.model_validate({"steps": [
-            {"kind": "scene_edit", "instruction": "把最左边的苹果改成绿色"},
-            # Simulate the provider's unsafe rewrite of “他” to a name.
-            {"kind": "robot_task", "instruction": "把苹果放到托盘里"},
-        ]}))
-        value = BrainPipeline(stub, object()).decompose(
-            "把最左边的苹果改成绿色并把他放到托盘里")
-        assert value.steps[1].instruction == "把他放到托盘里"
-
-    def test_an_utterance_with_no_order_in_it_never_pays_for_the_stage(self):
+    def test_single_action_still_uses_d(self):
         stub = Stub(TaskDecomposition.model_validate({"steps": [EDIT]}))
         assert BrainPipeline(stub, object()).decompose("把苹果放进篮子") is None
-        assert stub.calls == []
+        assert len(stub.calls) == 1
+
+
+def test_continuation_carries_spans_and_repeated_robot_clauses_are_one_segment():
+    client, requests = provider(answer(EDIT, ARM), answer(ARM, QUERY))
+    original = '，'.join(s['instruction'] for s in (EDIT, ARM, ARM, QUERY))
+    plan = client.decompose(TaskDecompositionRequest(instruction=original))
+    continuation = json.loads(requests[1]['messages'][1]['content'])
+    assert continuation['instruction'] == original
+    assert [s['step'] for s in continuation['confirmed_steps']] == [1, 2]
+    assert original[continuation['covered_to']:] == continuation['remaining']
+    grouped, sources = execution_segments(plan.steps)
+    assert len(grouped) == 3 and sources[1] == [ARM['instruction']] * 2
+
+
+def test_truncation_restarts_at_confirmed_cursor_with_bounded_page():
+    partial = httpx.Response(200, json={'choices':[{'message':{'content':'{"steps":['}, 'finish_reason':'length'}]})
+    client, requests = provider(partial, answer(EDIT), answer(ARM))
+    client.planner_max_completion_tokens = 120
+    value = client.decompose(TaskDecompositionRequest(instruction=EDIT['instruction'] + ARM['instruction']))
+    assert value.composite and len(requests) == 3
+    assert client.last_decomposition_pages[0]['call']['finish_reason'] == 'length'
+    assert client.last_decomposition_pages[1]['page_limit'] == 1
+
+
+@pytest.mark.parametrize('bad', [EDIT, {**ARM, 'instruction':'把另一个苹果放进篮子'}])
+def test_no_progress_or_invented_reference_stops_planning(bad):
+    client, requests = provider(answer(EDIT), answer(bad), answer(bad))
+    with pytest.raises(QwenProviderError, match='decomposition_source_mismatch'):
+        client.decompose(TaskDecompositionRequest(instruction=EDIT['instruction']+'然后'+ARM['instruction']))
+    assert len(requests) == 3
+
+
+def test_d_explicit_clarification_is_not_a_transport_failure():
+    from robot_agent_brain.models.task_decomposition import DecompositionClarification
+    client, requests = provider(httpx.Response(200,json={'choices':[{'message':{
+        'content':'{"question":"应该保留还是删除苹果？"}'},'finish_reason':'stop'}]}))
+    with pytest.raises(DecompositionClarification, match='保留'):
+        client.decompose(TaskDecompositionRequest(instruction='必须保留且必须删除这个苹果'))
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("original, quoted", [
+    ("先删除苹果，不要删除香蕉", "删除香蕉"),
+    ("先删除苹果，再用10个香蕉摆字", "香蕉摆字"),
+    ("Delete the apples, then do not move the tray", "move the tray"),
+])
+def test_source_validation_rejects_skipped_negation_or_quantity(original, quoted):
+    from robot_agent_brain.models.task_decomposition import source_spans
+    cursor = original.index("，" if "，" in original else ",")
+    with pytest.raises(ValueError, match="decomposition_source_mismatch"):
+        source_spans(original, [Subtask(kind="scene_edit", instruction=quoted)], cursor)

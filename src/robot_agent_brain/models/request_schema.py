@@ -87,3 +87,35 @@ def validate_reference_authority(value, instruction):
                 or entity.get('dialogue_ref_set') and entity.get('semantic_name') not in plural):
             raise QwenProviderError('model_context_reference_unauthorized: ' + str(entity.get('entity_id')),
                                     code='provider_output_schema_invalid')
+
+
+def constrain_layout_count_bounds(schema, *, compact, layout_evidence=None):
+    """Expose numeric bounds only as an authorized pair on automatic counts."""
+    if layout_evidence:
+        from ..semantics.layout_selection import specialize_items
+        specialize_items(schema, layout_evidence, compact)
+    low, high, mode, auto = (("ql", "qu", "cm", "af") if compact else
+                             ("min_count", "max_count", "count_mode", "auto_count"))
+    definition = schema["$defs"]["ArrangementItems"]
+    choices = []
+    for original in definition.get("anyOf", [definition]):
+        props = original["properties"]
+        # Keep stronger request-specific constraints such as an explicit range.
+        if not any(props[k].get("type") == "integer" for k in (low, high)):
+            unbounded = deepcopy(original)
+            for key in (low, high):
+                unbounded["properties"][key] = {"type": "null"}
+            choices.append(unbounded)
+        if (props[mode].get("const", "auto") != "auto" or props[auto].get("const") is False
+                or any(props[k].get("type") == "null" for k in (low, high))):
+            continue
+        bounded = deepcopy(original)
+        fields = bounded["properties"]
+        for key in (low, high):
+            field = fields[key]
+            fields[key] = next((v for v in field.get("anyOf", []) if v.get("type") == "integer"), field)
+        fields[mode] = {"type": "string", "const": "auto"}
+        fields[auto] = {"type": "boolean", "const": True}
+        bounded["required"] = list(dict.fromkeys([*bounded.get("required", []), mode, auto, low, high]))
+        choices.append(bounded)
+    schema["$defs"]["ArrangementItems"] = {"anyOf": choices}

@@ -660,10 +660,16 @@ class QwenHTTPProvider:
                 request.asset_catalog.revision != self.asset_catalog_snapshot.revision):
             self.set_asset_catalog(request.asset_catalog)
         compact = self.understanding_wire_format == "compact_v1"
-        schema = compact_schema() if compact else task_understanding_v3_wire_schema()
+        from ..semantics.layout_selection import selection_evidence
+        evidence = selection_evidence(request.instruction, request.asset_catalog)
+        make_schema = compact_schema if compact else task_understanding_v3_wire_schema
+        schema = make_schema(layout_evidence=evidence)
+        payload = self._understanding_payload(request)
         if request.asset_catalog is not None:
             from .request_schema import reference_schema
             schema = reference_schema(schema, request.instruction, compact=compact)
+            if evidence:
+                payload["layout_member_evidence"] = evidence
             if request.layout_operation_hint:
                 definition = schema["$defs"]["ArrangementSpec"]
                 op_key, member_key = ("op", "mb") if compact else ("operation", "members")
@@ -683,7 +689,7 @@ class QwenHTTPProvider:
         return QwenStageRequest(
             stage="task_understanding",
             prompt=(compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT) + self.asset_catalog_prompt,
-            content=prompt_payload(self._understanding_payload(request)),
+            content=prompt_payload(payload),
             schema=schema,
             response_format="json_schema" if self.structured_output else "text",
         )
@@ -873,6 +879,8 @@ class QwenHTTPProvider:
                 code = text
             if code == "semantic_protocol_error":
                 record["status"] = "rejected"
+            if stage == "layout_planning" and isinstance(exc, ValidationError):
+                code = "provider_output_schema_invalid"
             if stage == "skill_planning" and isinstance(exc, ValidationError):
                 invalid_skill = any(e["loc"][-1:] in (("skill",), ("skill_name",)) and e["type"] == "enum"
                                     for e in exc.errors())
@@ -1157,36 +1165,72 @@ class QwenHTTPProvider:
 
     @timed("qwen.task_decomposition", component="brain.models")
     def decompose(self, request):
-        """Split one utterance into the ordered steps the caller will run in turn.
-
-        A decomposition is an optimisation, never a requirement: an answer this
-        stage cannot express falls back to the single-turn path, so a model that
-        invents a fourth task or pastes the whole sentence into every step costs
-        nothing but the extra call.  One repair turn quotes the violation back --
-        the same rule the atomic round follows, because silently completing an
-        illegal split would make the contract a suggestion.
-        """
+        """Collect a source-verified complete plan before returning any steps."""
         from .prompts import TASK_DECOMPOSITION_PROMPT
-        from ..contracts.decomposition import MAX_SUBTASKS
-        from .task_decomposition import parse_decomposition, task_decomposition_wire_schema
+        from ..contracts.decomposition import TaskDecomposition
+        from .task_decomposition import (DecompositionClarification, parse_decomposition,
+                                         source_complete, source_spans, task_decomposition_wire_schema)
 
-        content = prompt_payload(request.model_dump(mode="json", exclude_none=True))
-        schema = task_decomposition_wire_schema()
-        prompt = TASK_DECOMPOSITION_PROMPT
-        retry_reason = None
-        for attempt in range(2):
+        text = request.instruction
+        accepted, confirmed = [], []
+        cursor, limit, repair = 0, None, None
+        budget = self.planner_max_completion_tokens
+        self.last_decomposition_pages = []
+        while True:
+            page = request.model_dump(mode="json", exclude_none=True)
+            if cursor or limit:
+                page.update(confirmed_steps=confirmed, covered_to=cursor, remaining=text[cursor:],
+                            page_limit=limit)
+            if repair:
+                page["correction"] = repair
+            def parse(value):
+                if isinstance(value, dict) and set(value) == {"question"}:
+                    question = value["question"]
+                    if isinstance(question, str) and question.strip():
+                        return question.strip(), []
+                    raise ValueError("decomposition_question_empty")
+                plan = parse_decomposition(value)
+                if limit and len(plan.steps) > limit:
+                    raise ValueError("decomposition_page_limit_exceeded")
+                return plan, source_spans(text, plan.steps, cursor)
+
+            attempt = {"covered_from": cursor, "page_limit": limit}
+            self.last_decomposition_pages.append(attempt)
             try:
-                return self._call("task_decomposition", prompt, content, schema, parse_decomposition,
-                                  retry_index=attempt, retry_reason=retry_reason)
+                plan, spans = self._call("task_decomposition", TASK_DECOMPOSITION_PROMPT,
+                    prompt_payload(page), task_decomposition_wire_schema(limit), parse,
+                    max_completion_tokens=budget, retry_index=int(repair is not None),
+                    retry_reason=repair)
             except QwenProviderError as exc:
-                retry_reason = exc.code
-                if attempt:
-                    raise
-                prompt = TASK_DECOMPOSITION_PROMPT + (
-                    "\n\n上一轮输出不被接受：" + str(exc) +
-                    "\n请只输出 {\"steps\":[{\"kind\":\"scene_edit|robot_task|scene_query\","
-                    f"\"instruction\":\"...\"}}]：1 到 {MAX_SUBTASKS} 条、按用户先后排列、kind 只能取那三个值，"
-                    "不要输出解释文字或场景语义字段。")
+                cause = exc.__cause__
+                if "model_output_truncated" in str(exc) and limit != 1:
+                    limit = max(1, limit // 2 if limit else budget // 90)
+                    repair = "输出被截断。只返回本页允许数量以内的完整步骤，从 remaining 起点开始。"
+                    continue
+                if repair is None and (isinstance(cause, ValueError) or exc.code == "model_output_not_json"):
+                    repair = str(exc)
+                    continue
+                if "model_output_truncated" in str(exc):
+                    code = "decomposition_output_truncated"
+                elif isinstance(cause, ValueError):
+                    code = "decomposition_source_or_schema_invalid"
+                else:
+                    code = exc.code
+                raise QwenProviderError(f"{code}: {exc}", code=code) from exc
+            finally:
+                attempt.update(call=dict(self.calls[-1]) if self.calls else {},
+                               response=self.last_raw_text.get("task_decomposition"))
+            if isinstance(plan, str):
+                raise DecompositionClarification(plan)
+            for step, (start, end) in zip(plan.steps, spans):
+                accepted.append(step)
+                confirmed.append({"step": len(accepted), "start": start, "end": end,
+                                  **step.model_dump(mode="json")})
+            cursor = spans[-1][1]
+            attempt.update(covered_to=cursor, steps=confirmed[-len(spans):])
+            if source_complete(text, cursor):
+                return TaskDecomposition(steps=accepted)
+            repair = None
 
     def plan(self, request: SkillPlanningRequest) -> SkillPlanLLMOutput:
         content = {**request.context.model_dump(mode="json", exclude_none=True), "skills": request.skill_catalog}
@@ -1264,6 +1308,33 @@ class QwenHTTPProvider:
                           prompt_payload(request.model_dump(mode="json")),
                           LayoutPatternDraft.model_json_schema(), LayoutPatternDraft.model_validate,
                           max_completion_tokens=self.planner_max_completion_tokens)
+
+    def plan_layout_centers(self, request):
+        from .layout_planning import LayoutCenterDraft
+        from .prompts import LAYOUT_CENTERS_PROMPT
+        schema = LayoutCenterDraft.model_json_schema()
+        schema["required"] = ["composition", "centers"]
+        # Homogeneous arrays avoid tuple/prefixItems grammar backend differences.
+        schema["properties"]["centers"] = {
+            "type": "array", "minItems": request.requested_count, "maxItems": request.requested_count,
+            "items": {"type": "array", "minItems": 2, "maxItems": 2,
+                      "items": {"type": "number", "minimum": 0, "maximum": 1}}}
+        if request.correction and (available := request.correction.get("available_centers")):
+            # Enumerate coordinate pairs, never an ordered shape. Each slot
+            # remains a separate model choice and is subsequently validated.
+            schema["properties"]["centers"]["items"] = {"enum": available}
+        payload = request.model_dump(mode="json", exclude_none=True)
+        self.last_raw_values.pop("layout_planning", None)
+        self.last_raw_text.pop("layout_planning", None)
+        try:
+            return self._call("layout_planning", LAYOUT_CENTERS_PROMPT, prompt_payload(payload),
+                              schema, LayoutCenterDraft.model_validate,
+                              max_completion_tokens=self.planner_max_completion_tokens)
+        finally:
+            self.last_raw_values.setdefault("layout_center_attempts", []).append(
+                {"input": payload, "output": self.last_raw_values.get("layout_planning")})
+            self.last_raw_text["layout_center_attempts"] = json.dumps(
+                self.last_raw_values["layout_center_attempts"], ensure_ascii=False)
 
     def assign_arms(self, request):
         from .arm_assignment import ArmAssignmentRequest

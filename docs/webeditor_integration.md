@@ -274,17 +274,12 @@ POST 超时只查询事务并读 live 比对；不自动重发、不假装回滚
   最坏情况仍留在作业超时内），
   次数写进 `metrics.steps[].attempts`，回复点名是第几次做成的（`（已执行并写回场景、第 2 次尝试）`、
   `重试 4 次后仍未成功`）。其它失败码——尤其派发前就对计划本身下的碰撞判断——重复它不会变好，因此不重试。
-* `platform_rebind` 是原子的装配变更，永不拆分；没有拆分阶段、句子本身没有先后语义、或模型不给合法
-  拆分时，`decomposition()` 返回 None，走与以前完全相同的单 turn 路径。
+* 新任务先由 D 阅读整句。单步进入 U，多步逐字匹配原文位置。一次输出未覆盖全文时继续读取，截断时缩小本页步数。计划完整后才执行，任何分页边界均不触发控制下发。拆分失败保留错误，目标顺序有歧义时返回具体问题。`platform_rebind` 和内部子步骤沿用各自入口。
 * 终态只用既有 outcome 词表，按「最不寻常的事」取优先级：`failed` > `clarification_required` >
   `scene_updated` > `plan_ready` > `robot_configured` > `answered`。分步细节在 `metrics.steps[]`
   （`state` = completed / stopped / not_run，含 kind、instruction、request_id、commits、attempts、verdict），
   `reply` 逐条列出完成与未执行的步骤。
-* 拆分上限是 `contracts/decomposition.py::MAX_SUBTASKS = 6`，其中 `robot_task` **可以有多条**：每条形如
-  approach→…→retreat 的一抓一放，runner 一次只吃一份原子命令文件，所以步与步之间是串行的、后一步
-  从前一步写回的世界继续。跨步指代（「再把他拿出来」「把它…」）要成立靠两条一起：拆分层**不许**把
-  「它/他/她」换成对象名（`models/prompt_templates/task_decomposition_v1.txt` 第 4 节），否则「就是刚那个
-  对象」这条唯一信息在拆分那一步就被丢掉了；每步仍走一次普通 C3，`DialogueState.contextualize` 在这一步
+* 相邻机器人子句合并为一个控制段，跨分页也保持合并。编辑、布局和查询构成执行边界。D 保留原句中的指代词；子步理解通过
   自己的 `scene_context` 上把指代词标成 `[dialogue_ref=…]`，`bindings` 用**上一步留下的 focus 实例 id**
   绑定，实例编号不由模型猜。作业 77 的第 4 步就是踩在替换规则上：「把它放到托盘里」被写成「把香蕉放到
   托盘里」，而场景里有两个香蕉，于是停在澄清。改掉这条规则后重跑（作业 78），第 2 步的用户原话「他」被保留，

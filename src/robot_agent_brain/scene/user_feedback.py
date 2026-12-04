@@ -169,6 +169,12 @@ def explain_issue(issue, exc, scene, assets):
         issue.message = "当前场景编辑关系暂不支持（" + original.split(":", 1)[-1].strip() + "），场景未改变。请使用左/右/前/后、旁边、桌面上或容器内部等明确表达。"
     elif code == "scene_edit_layout_collision":
         issue.message = "编辑失败：目标位置存在碰撞或超出可用范围，场景未改变。"
+    elif code == "scene_layout_category_unavailable":
+        issue.message = f"当前资产目录没有可用于此次布局的“{issue.details.get('requested_category', '')}”类物体，场景未改变。"
+    elif code == "scene_layout_asset_category_mismatch":
+        issue.message = f"所选模型不属于要求的“{issue.details.get('requested_category', '')}”类可用资产，本轮布局未提交。"
+    elif code == "scene_layout_distinct_assets_missing":
+        issue.message = f"选定的资产种类未达到要求的 {issue.details.get('required')} 种，本轮布局未提交。"
     elif code == "scene_layout_pattern_unsupported":
         issue.message = "当前布局图案暂不支持，场景未改变。请改用直线、网格、圆形或明确的自定义路径。"
     elif code == "scene_layout_count_conflict":
@@ -179,6 +185,8 @@ def explain_issue(issue, exc, scene, assets):
         issue.message = "布局参照的桌面、容器或锚点无法在当前场景中唯一确认，场景未改变。"
     elif code == "scene_layout_capacity_exceeded":
         issue.message = "本次布局候选超出指定区域，未找到合法布局，场景未改变。这不代表所有摆法都无法容纳；请调整区域或间距。"
+    elif code == "scene_layout_candidate_outside_region":
+        issue.message = "候选物体边缘超出指定布局区域，本轮未提交。可调整区域或间距后再试。"
     elif code == "scene_layout_collision":
         issue.message = "本次布局候选的包围盒发生重叠或间距不足，未找到合法布局，本轮未提交，场景未改变。请调整布局区域或间距；系统不会自行减少指定数量。"
     elif code == "scene_layout_workspace_exceeded":

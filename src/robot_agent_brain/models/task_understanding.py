@@ -30,7 +30,7 @@ def _require_schema_fields(schema: dict[str, Any], *names: str) -> None:
     schema["required"] = required
 
 
-def task_understanding_v3_wire_schema():
+def task_understanding_v3_wire_schema(*, layout_evidence=None):
     """Return the complete v3 provider contract.
 
     The old adapter exposed only ``turn_kind`` as required.  That let a
@@ -65,6 +65,8 @@ def task_understanding_v3_wire_schema():
         _require_schema_fields(edit, "asset_choices", "relation", "reference", "direction", "distance_m",
                                "motion_scale", "coordinate_frame", "axis", "angle_deg",
                                "placement_hint", "placement_region", "posture")
+    from .request_schema import constrain_layout_count_bounds
+    constrain_layout_count_bounds(schema, compact=False, layout_evidence=layout_evidence)
     return schema
 
 
@@ -77,7 +79,7 @@ class TaskUnderstandingRequest(BaseModel):
     asset_catalog: AssetCatalogSnapshot | None = None
     workspace: WorkspaceSemanticPolicy = Field(default_factory=WorkspaceSemanticPolicy)
     scene_context: dict[str, Any] = Field(default_factory=dict)
-    route_hint: Literal["robot_task", "scene_edit", "scene_layout"] | None = None
+    route_hint: Literal["robot_task", "scene_edit", "scene_layout", "scene_query"] | None = None
     layout_operation_hint: Literal["create", "rearrange"] | None = None
     layout_order_hint: Literal["x", "y"] | None = None
     layout_order_only: bool = False
@@ -483,7 +485,7 @@ class TaskParseWireOutput(BaseModel):
                 operation_values.append(Operation(operation_id=f"op-{operation_index+1}",
                                                   task_type=item.operation, **values))
             except ValidationError as exc:
-                message = str(exc.errors()[0].get("msg", "operation is invalid"))
+                message = str(exc.errors(include_context=False)[0].get("msg", "operation is invalid"))
                 raise ValueError(f"task_semantic_invalid: operations.{operation_index}: {message}") from exc
         entities = []
         for item in self.entities:
@@ -532,7 +534,7 @@ def _wire_entity(value: dict[str, Any]) -> TaskEntity:
         raise BrainError("provider_output_schema_invalid", "wire_parse",
                          "scene entity does not match the task entity shape",
                          category="provider_schema", path="scene_edit.entities",
-                         details={"errors": exc.errors()}) from exc
+                         details={"errors": exc.errors(include_context=False)}) from exc
 
 
 def _error_path(errors, prefix=()):
@@ -559,7 +561,7 @@ def _parse_robot_task_wire(value: dict[str, Any], instruction: str) -> BrainTurn
             raise ValueError("task_semantic_invalid: robot wire route mismatch")
         return wire.to_brain_turn(instruction)
     except ValidationError as exc:
-        errors = exc.errors()
+        errors = exc.errors(include_context=False)
         semantic = _is_semantic_validation(errors)
         missing = any(error.get("type") == "missing" for error in errors)
         legacy_payload = isinstance(value, dict) and any(
@@ -826,7 +828,7 @@ def _wire_scene_edit(value: SceneEditWire | dict[str, Any], instruction: str | N
         try:
             wire = SceneEditWire.model_validate(value)
         except ValidationError as exc:
-            errors = exc.errors()
+            errors = exc.errors(include_context=False)
             # A replace operation has a deliberately narrow schema: the
             # replacement role is required and must be a declared entity.
             # Keep this in the provider-schema bucket (rather than exposing
@@ -881,7 +883,7 @@ def _wire_scene_edit(value: SceneEditWire | dict[str, Any], instruction: str | N
             "asset_choices": [choice.model_dump(mode="json") for choice in wire.asset_choices],
         })
     except ValidationError as exc:
-        errors = exc.errors()
+        errors = exc.errors(include_context=False)
         raise BrainError("semantic_protocol_error", "semantic_validation",
                          str(errors[0].get("msg", "scene edit semantic validation failed")),
                          category="semantic_protocol", path=_error_path(errors, ("scene_edit",)),
@@ -907,7 +909,7 @@ def _parse_scene_edit_wire(value: dict[str, Any], instruction: str) -> BrainTurn
         # ``scene_basis`` is a semantic choice, not a transport type error.
         # Keep the diagnostic category stable for callers and logs even though
         # Pydantic enforces the enum at the wire boundary.
-        errors = exc.errors()
+        errors = exc.errors(include_context=False)
         replace_error = next((error for error in errors
                               if "scene_replace_" in str(error.get("msg", ""))), None)
         if replace_error is not None:
@@ -939,7 +941,7 @@ def _parse_scene_edit_wire(value: dict[str, Any], instruction: str) -> BrainTurn
                              value=raw_basis, details={"errors": errors}) from exc
         raise BrainError("provider_output_schema_invalid", "wire_parse",
                          "task output envelope has invalid field types",
-                         category="provider_schema", details={"errors": exc.errors()}) from exc
+                         category="provider_schema", details={"errors": exc.errors(include_context=False)}) from exc
     plan = _wire_scene_edit(wire.scene_edit, instruction) if wire.scene_edit is not None else None
     if plan is None:
         raise BrainError("semantic_protocol_error", "semantic_validation",
@@ -957,7 +959,7 @@ def _parse_scene_query_wire(value: dict[str, Any], instruction: str) -> BrainTur
     try:
         wire = TaskParseWireOutput.model_validate(value)
     except ValidationError as exc:
-        errors = exc.errors()
+        errors = exc.errors(include_context=False)
         if any(error.get("type") == "value_error" for error in errors):
             raise BrainError("semantic_protocol_error", "semantic_validation",
                              str(errors[0].get("msg", "scene query semantic validation failed")),
@@ -965,7 +967,7 @@ def _parse_scene_query_wire(value: dict[str, Any], instruction: str) -> BrainTur
                              details={"errors": errors}) from exc
         raise BrainError("provider_output_schema_invalid", "wire_parse",
                          "task output envelope has invalid field types",
-                         category="provider_schema", details={"errors": exc.errors()}) from exc
+                         category="provider_schema", details={"errors": exc.errors(include_context=False)}) from exc
     if wire.scene_query is None:
         raise BrainError("semantic_protocol_error", "semantic_validation",
                          "scene_query payload is required", category="semantic_protocol")
@@ -988,7 +990,7 @@ def _parse_scene_query_wire(value: dict[str, Any], instruction: str) -> BrainTur
     try:
         query = SceneQueryIntent.model_validate(values)
     except ValidationError as exc:
-        errors = exc.errors()
+        errors = exc.errors(include_context=False)
         raise BrainError("semantic_protocol_error", "semantic_validation",
                          str(errors[0].get("msg", "scene_query payload violates canonical query rules")),
                          category="semantic_protocol", path=_error_path(errors, ("scene_query",)),
@@ -1182,9 +1184,12 @@ def parse_qwen_turn(value, instruction: str) -> BrainTurn:
         try:
             wire = TaskParseWireOutput.model_validate(value)
         except ValidationError as exc:
-            raise BrainError("provider_output_schema_invalid", "wire_parse",
-                             "scene_layout payload violates ArrangementSpec",
-                             category="provider_schema", details={"errors": exc.errors()}) from exc
+            errors = exc.errors(include_context=False)
+            message = ("布局数量配置冲突：仅自动数量模式可以设置上下限。"
+                       if "scene_layout_count_bounds_not_authorized" in errors[0]["msg"]
+                       else f"布局字段 {_error_path(errors)} 校验失败：{errors[0]['msg']}")
+            raise BrainError("provider_output_schema_invalid", "wire_parse", message,
+                             path=_error_path(errors), category="provider_schema", errors=errors) from exc
         if wire.arrangement_spec is None:
             raise BrainError("semantic_protocol_error", "semantic_validation",
                              "scene_layout requires arrangement_spec", category="semantic_protocol")

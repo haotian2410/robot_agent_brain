@@ -36,7 +36,7 @@ def test_arm_initialization_stays_with_first_edit_when_decomposing():
         SimpleNamespace(change_kind='scene_edit', command=instruction),
         SimpleNamespace(pipeline=pipeline, scene=None))
     pipeline.decompose.assert_called_once_with(
-        '添加四个魔方然后把其他魔方放在最左侧的魔方上面', scene=None)
+        '添加四个魔方然后把其他魔方放在最左侧的魔方上面', scene=None, original_instruction=instruction)
     assert [step.instruction for step in steps] == [
         '使用 ur10 添加四个魔方', '把其他魔方放在最左侧的魔方上面']
     assert [step.kind for step in steps] == ['scene_edit', 'robot_task']
@@ -76,7 +76,7 @@ def test_explicit_query_boundary_allows_subsequent_observation():
 
 def test_legacy_observation_hint_is_ignored_by_wire_parse():
     from robot_agent_brain.models.task_decomposition import parse_decomposition, task_decomposition_wire_schema
-    schema = task_decomposition_wire_schema()['properties']['steps']['items']['properties']
+    schema = task_decomposition_wire_schema()['anyOf'][0]['properties']['steps']['items']['properties']
     parsed = parse_decomposition({'steps': [dict(kind='robot_task', instruction='看新画面抓取',
                                                 requires_fresh_observation=True)]})
     assert 'requires_fresh_observation' not in schema

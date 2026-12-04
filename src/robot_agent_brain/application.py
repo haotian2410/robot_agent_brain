@@ -759,7 +759,7 @@ class BrainApplication:
                 if prepared_turn is None:
                     turn = self.pipeline.understand_turn(instruction, scene=pending_import or session.scene,
                         dialogue=session.dialogue, arrangement_index=session.arrangement_index,
-                        original_context=session.original_understanding_context(), mode_context=session.mode_context())
+                        step_kind=expected_turn_kind, original_context=session.original_understanding_context(), mode_context=session.mode_context())
                 else:
                     from .contracts.turn import BrainTurn
                     turn = BrainTurn.model_validate(prepared_turn.model_dump(mode="json"))
@@ -778,7 +778,7 @@ class BrainApplication:
                     report.scene_commit_status = "committed"
                 raise
             if turn.status == "accepted" and expected_turn_kind and turn.turn_kind != expected_turn_kind:
-                raise ValueError("segment_route_mismatch: 连续机器人段必须保持机器人任务语义，本段未下发")
+                raise ValueError(f"segment_route_mismatch: 预期 {expected_turn_kind}，得到 {turn.turn_kind}，本步未执行")
             report.turn_kind, report.turn_status = turn.turn_kind, turn.status
             if turn.status != "accepted":
                 if pending_import is not None:

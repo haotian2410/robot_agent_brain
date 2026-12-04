@@ -97,8 +97,10 @@ class AgentService:
             # round-trips scene_name, so omit the localized title when deriving
             # a browser scene from the template. Keep the OLS file intact.
             document = template.raw_document()
-            if "scene_name_Chinese" in document:
-                del document["scene_name_Chinese"]
+            title_fields = {"scene_name_Chinese", "scene_name_zh-CN", "scene_name_en-US"} & document.keys()
+            if title_fields:
+                for key in title_fields:
+                    del document[key]
                 self.app.bootstrapper.template_scene = parse_scene_document(document).view
         self.queue = asyncio.Queue()
         self.perf_pending = {}
@@ -391,6 +393,7 @@ class AgentService:
         trajs = []
         uncertain = False
         scene_before_digest = None
+        decomposition_pages = []
         raw_user_command = request.command
         try:
             session = self._bind(request.sessionID)
@@ -432,14 +435,16 @@ class AgentService:
             # all been validated; model output cannot manufacture it.
             session.active_task_owner = identifier
             session.active_task_browser = request.browserID
-            steps = self.decomposition(request, session)
+            try:
+                steps = self.decomposition(request, session)
+            finally:
+                if request.change_kind == "scene_edit":
+                    decomposition_pages = getattr(session.pipeline.understanding, "last_decomposition_pages", [])
+
             if steps is None:
                 report, result, trajs = self._run_step(session, platform, request, identifier, request.command)
             else:
                 prepared, evidence = self._prepare_scene_robot_composite(request, session, steps)
-                if prepared is not None:
-                    from ..contracts.decomposition import Subtask
-                    steps = [Subtask(kind=turn.turn_kind.value, instruction=turn.instruction) for turn in prepared]
                 result, trajs = self._run_steps(session, platform, request, identifier, steps,
                                                prepared_turns=prepared, understanding_evidence=evidence)
             uncertain = session.sync_state == "unknown"
@@ -533,6 +538,8 @@ class AgentService:
         if result is None:
             result = {"outcome": "failed", "executed": False,
                       "error": {"code": "task_result_missing", "message": "Task produced no result"}}
+        if decomposition_pages:
+            result.setdefault("metrics", {})["decomposition_pages"] = decomposition_pages
         result.setdefault("taskID", identifier)
         result.setdefault("sessionID", request.sessionID)
         delivered = {"scene_updated", "answered", "plan_ready", "robot_configured"}
@@ -753,7 +760,7 @@ class AgentService:
             from ..semantics.recovery_guard import validate_recovery_decision, validate_recovery_scope
             validate_recovery_decision(decision, root_failure_turn_id=chain.root_failure_turn_id,
                                        known_turn_ids={t.turn_id for t in memory.recent_turns},
-                                       completed_step_ids={x.step_id for x in chain.step_ledger if x.status in {"committed", "executed_confirmed"}},
+                                       completed_step_ids={x.step_id for x in chain.step_ledger if x.completed_outcome},
                                        allowed_actions=set(payload.allowed_recovery_actions))
             validate_recovery_scope(decision, root_instruction=chain.root_instruction,
                                     latest_task_draft=chain.semantic_draft.model_dump(mode="json")
@@ -944,6 +951,7 @@ class AgentService:
                     original_step_index=int(item.get("step", index + 1)),
                     instruction=str(item.get("instruction") or request.command),
                     status=("committed" if item.get("state") == "completed" and item.get("outcome") == "scene_updated"
+                            else "answered" if item.get("state") == "completed" and item.get("outcome") == "answered"
                             else "executed_confirmed" if item.get("executed")
                             else "clarification" if item.get("outcome") == "clarification_required"
                             else "rejected" if item.get("outcome") == "failed" else "not_run"),
@@ -995,7 +1003,11 @@ class AgentService:
             self.progress[task_id] = f"conversation_memory_write_failed:{exc}"
             return None
 
-    STEP_MARKS = "①②③④⑤⑥⑦⑧⑨⑩"
+    @staticmethod
+    def _step_mark(index):
+        marks = "①②③④⑤⑥⑦⑧⑨⑩"
+        return marks[index - 1] if 1 <= index <= len(marks) else f"第 {index} 步 "
+
     # The one turn record has to carry one verdict for the whole sentence, so the
     # loudest thing that happened wins: an unexecuted plan outranks a purely
     # informational answer because it is the step the user still has to act on.
@@ -1026,25 +1038,25 @@ class AgentService:
     MAX_STEP_ATTEMPTS = 5
 
     def decomposition(self, request, session):
-        """The ordered subtasks one sentence splits into, or None for a single turn.
-
-        A platform rebind is one atomic assembly change, so it never takes the
-        composite path, and an unavailable provider or an unconvincing split falls
-        back to today's behavior instead of failing the task.
-        """
+        """Asset clicks are atomic; user dialogue is semantically decomposed."""
         if request.change_kind != "scene_edit":
             return None
+        from ..models.task_decomposition import DecompositionClarification
+        from ..scene.initial_robot import split_initial_robot
+        initial_robot, command = split_initial_robot(request.command)
         try:
-            from ..scene.initial_robot import split_initial_robot
-            initial_robot, command = split_initial_robot(request.command)
-            value = session.pipeline.decompose(command, scene=session.scene)
-            if value is not None and initial_robot:
-                steps = list(value.steps)
-                steps[0] = steps[0].model_copy(update={"instruction": f"使用 {initial_robot} " + steps[0].instruction})
-                value = value.model_copy(update={"steps": steps})
-        except Exception:
+            value = session.pipeline.decompose(command or request.command, scene=session.scene,
+                                               original_instruction=request.command if initial_robot else None)
+        except DecompositionClarification as exc:
+            raise _RecoveryReply({"outcome": "clarification_required", "executed": False,
+                                  "reply": str(exc), "clarification_question": str(exc),
+                                  "error": {"code": "decomposition_ambiguous", "message": str(exc)}}) from exc
+        if value is None:
             return None
-        return None if value is None else list(value.steps)
+        steps = list(value.steps)
+        if initial_robot:
+            steps[0] = steps[0].model_copy(update={"instruction": f"使用 {initial_robot} " + steps[0].instruction})
+        return steps
 
     def _prepare_scene_robot_composite(self, request, session, steps):
         """Parse the scene-prefix/robot-suffix once, before any child effects.
@@ -1065,10 +1077,11 @@ class AgentService:
             return None, None
         first_robot = next((i for i, kind in enumerate(kinds) if kind == "robot_task"), 0)
         if not first_robot or any(k not in {"scene_edit", "scene_layout"} for k in kinds[:first_robot]) \
-                or any(k != "robot_task" for k in kinds[first_robot:]):
+                or len(kinds[first_robot:]) != 1:
             return None, None
         calls_start = len(getattr(provider, "calls", []))
         task = session.pipeline.understand_composite(request.command, scene=session.scene,
+                                                    ordered_steps=[s.model_dump(mode="json") for s in steps],
                                                     arrangement_index=session.arrangement_index,
                                                     original_context=session.original_understanding_context(), mode_context=getattr(session, "mode_context", lambda: None)())
         from ..diagnostics import redact
@@ -1162,7 +1175,7 @@ class AgentService:
         chain = chain.active_failure_chain if chain is not None else None
         if getattr(session, "last_recovery_evidence", None) and chain is not None:
             prior_ledger = [item.model_copy(deep=True) for item in chain.step_ledger
-                            if item.status in {"committed", "executed_confirmed"}]
+                            if item.completed_outcome]
         # Only skip a prefix when the recovered decomposition explicitly
         # reproduces the completed instructions.  If R returned only the
         # remaining suffix, nothing is skipped; this avoids accidentally
@@ -1177,7 +1190,7 @@ class AgentService:
                 records = [{"step": item.original_step_index, "kind": "reused",
                             "instruction": item.instruction,
                             "request_id": item.request_ids[-1] if item.request_ids else None,
-                            "outcome": "scene_updated" if item.status == "committed" else "plan_ready",
+                            "outcome": item.completed_outcome,
                             "attempts": 0, "executed": item.status == "executed_confirmed",
                             "verdict": "已完成（本轮不重放）", "commits": 0,
                             "artifacts": [], "state": "completed", "reused": True}
@@ -1193,7 +1206,7 @@ class AgentService:
         # leaves an inspectable ledger instead of an unexplained partial turn.
         session.pending_step_ledger = [item.model_copy(deep=True) for item in prior_ledger] + [StepLedgerEntry(
             step_id=f"step-{index}", original_step_index=index,
-            instruction=step.instruction, status="planned")
+            instruction=step.instruction, route_hint=step.kind.value, status="planned")
             for index, step in enumerate(steps_to_run, start=skip_count + 1)]
         if prepared_turns is not None:
             for ledger, turn in zip(session.pending_step_ledger, prepared_turns):
@@ -1213,6 +1226,7 @@ class AgentService:
                           scene_digest_after=(ledger.scene_after or {}).get("scene_digest"))
             ledger.status = ("committed" if record.get("state") == "completed" and record["outcome"] == "scene_updated"
                              else "executed_confirmed" if record["executed"]
+                             else "answered" if record["outcome"] == "answered"
                              else "clarification" if record["outcome"] == "clarification_required"
                              else "rejected" if record["outcome"] == "failed"
                              else "plan_ready_unexecuted" if record["outcome"] == "plan_ready"
@@ -1242,7 +1256,7 @@ class AgentService:
             self.app._save_session(request.sessionID)
             self.progress[identifier] = f"拆分执行 {index}/{len(all_steps)} · {step.instruction}"
             receipts_before = len(platform.receipts)
-            expected_kind = "robot_task" if len(segment_sources[index - 1]) > 1 else None
+            expected_kind = step.kind.value
             prepared_kwargs = ({"prepared_turn": prepared_turns[index - 1]}
                                if prepared_turns is not None else {})
             with span("web.step_attempt", source="web/service.py:AgentService._run_steps", step_index=index, attempt=1):
@@ -1342,6 +1356,7 @@ class AgentService:
             outcome = record.get("outcome")
             status = ("executed" if record.get("executed") and record.get("state") == "completed"
                       else "committed" if outcome == "scene_updated" and record.get("state") == "completed"
+                      else "answered" if outcome == "answered" and record.get("state") == "completed"
                       else "planned" if outcome == "plan_ready"
                       else "failed" if outcome == "failed"
                       else "skipped" if record.get("state") == "not_run"
@@ -1405,7 +1420,7 @@ class AgentService:
         parts = [f"共 {len(steps)} 步，已完成 {len(done)} 步"]
         if done:
             parts.append("：" + "".join(
-                f"{self.STEP_MARKS[record['step'] - 1]}{record['instruction']}（{record['verdict']}）"
+                f"{self._step_mark(record['step'])}{record['instruction']}（{record['verdict']}）"
                 for record in done) + "。")
         if stopped is not None:
             index = stopped["step"]
@@ -1419,12 +1434,12 @@ class AgentService:
                 parts.append(f"第 {index} 步「{stopped['instruction']}」执行后夹爪仍持有物体，"
                              f"后续步骤需要机器人先放下手里物体后再说。")
             elif stopped["outcome"] == "clarification_required":
-                question = (results[index - 1].get("clarification_question")
-                            or results[index - 1].get("reply") or stopped["verdict"])
+                question = (results[-1].get("clarification_question")
+                            or results[-1].get("reply") or stopped["verdict"])
                 parts.append(f"第 {index} 步「{stopped['instruction']}」有歧义：{question} "
                              f"该步未执行。")
             else:
-                error = (results[index - 1].get("error") or {})
+                error = (results[-1].get("error") or {})
                 retries = (f"，重试 {stopped['attempts'] - 1} 次后仍未成功"
                            if stopped.get("attempts", 1) > 1 else "")
                 # The code alone is a log line, not an answer: the control's own Chinese

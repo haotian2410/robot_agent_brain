@@ -87,7 +87,7 @@ def test_text_plan_reaches_real_scene_resolver():
     fonts = registered_fonts()
     scene, _, editor = setup()
     pipeline = BrainPipeline(None, editor.assets, scene_editor=editor, layout_fonts=fonts)
-    turn = BrainTurn(status="accepted", turn_kind="scene_layout", instruction="字母A",
+    turn = BrainTurn(status="accepted", turn_kind="scene_layout", instruction="用默认字体摆出字母A",
                      arrangement_spec=text_spec(3))
     result = pipeline.process_turn("text", turn, scene)
     assert len(result.scene_patch.operations) == 3

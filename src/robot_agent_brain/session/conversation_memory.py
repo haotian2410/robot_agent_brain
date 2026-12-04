@@ -79,7 +79,7 @@ class StepLedgerEntry(BaseModel):
     instruction: str
     route_hint: str | None = None
     status: Literal[
-        "planned", "processing", "committed", "executed_confirmed",
+        "planned", "processing", "committed", "executed_confirmed", "answered",
         "plan_ready_unexecuted", "clarification", "rejected", "unknown", "not_run"
     ] = "planned"
     request_ids: list[str] = Field(default_factory=list)
@@ -93,6 +93,18 @@ class StepLedgerEntry(BaseModel):
     canonical_turn: dict[str, Any] | None = None
     understanding_evidence: dict[str, Any] | None = None
     control_run_ids: list[str] = Field(default_factory=list)
+
+    @property
+    def completed_outcome(self):
+        if self.status in {"committed", "executed_confirmed"}:
+            return "scene_updated"
+        if self.status == "answered":
+            return "answered"
+        # Older checkpoints marked answered queries as not_run despite a
+        # successful child receipt. A truly unstarted step has no attempts.
+        if self.status == "not_run" and self.request_ids and self.attempts and self.attempts[-1].get("outcome") == "answered":
+            return "answered"
+        return None
 
 
 class SelectionDecision(BaseModel):

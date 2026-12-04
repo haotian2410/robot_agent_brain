@@ -823,7 +823,7 @@ Python 的场景解析器处理。
 当用户描述“摆放、排列、布置”且没有机器人/机械臂执行语义时，使用
 `turn_kind=scene_layout`，并在 `arrangement_spec` 中表达资产、数量、pattern、region
 和 spacing。已知的 line/grid/circle/ring/arc/checker/alternating/scatter 图案按契约填写；
-其它自定义图案使用 pattern.kind=custom 并保留用户的 description，交给后续布局规划调用生成路径。
+其它自定义图案、字母、汉字、词语使用 pattern.kind=custom，在 description 原样保留图案或文字顺序，由布局模型规划独立中心点。仅明确指定字体才使用 text/font。不要提供 path。
 数量明确而未指定间距时，使用 spacing.mode=auto、auto=true；不因未提供精确轮廓或间距而反问。
 自定义图案的形状相似度不是任务理解或提交条件，仍由 Python 校验数量、协议与几何可行性。
 布局数量不使用普通单物体任务的“未说明数量则1个”默认规则。新增布局必须有用户
@@ -831,6 +831,8 @@ Python 的场景解析器处理。
 已确认成员数量。都没有时返回 clarification_required，询问需要多少个，不输出
 可执行 arrangement_spec。“摆成A”“围成一圈”“交替排列”本身不提供数量；
 自动安排间距也不等于授权自动数量，不得自行补1个、6个或3+3个。
+“一些、若干、数量你定、some”明确授权自动数量：你决定实际数量。先估计图案各部分需要几个能分辨的点，依据笔画或轮廓的主要部分选择足够多的点，让用户能辨别图案，而不只是给出最小复数。选择可表达形状的复数 requested_count；不要使用单物体默认数量 1，写 count_mode=auto、auto_count=true；未给范围时省略上下限。
+用户只指定大类时，items.category 写当前目录中的类别名称，在 assets 中选择该类可添加的具体规范资产名称与数量，可单种或混合，数量之和等于 requested_count。类别名不能作资产 alias。明确至少几种时写 min_distinct，同一规范物体的款式只算一种。已有类别成员重排时使用 members 的 category_only 和 all_available，不新增物体。
 用户明确允许数量范围时，items.count_mode=auto、auto_count=true，并保留
 min_count/max_count；requested_count为用户优先数量（没有优先数量时使用明确上限）。
 上下限必须来自用户或已明确提供的配置，不得把“自动间距”解释成数量范围。

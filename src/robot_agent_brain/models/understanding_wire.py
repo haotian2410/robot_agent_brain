@@ -24,7 +24,7 @@ FIELDS = dict(zip(
 FIELDS.update({
     "members": "mb", "selection_relations": "ls",
     "same_arm_group": "sg",
-    "min_count": "ql", "max_count": "qu",
+    "min_distinct": "nd", "min_count": "ql", "max_count": "qu",
     "arrangement_spec": "at", "arrangement_id": "ai", "basis": "bs", "pattern": "pn",
     "items": "it", "assets": "as", "spacing": "sp", "orientation": "ot", "constraints": "cn", "seed": "zz", "auto": "ao",
     "source": "sr", "rows": "rw", "cols": "cx", "order": "od", "radius_m": "rm",
@@ -198,7 +198,7 @@ def _edit_schema(base):
     return {"anyOf": branches}
 
 
-def compact_schema():
+def compact_schema(*, layout_evidence=None):
     schema = _schema(_base())
     # This is an opaque Scene property dictionary, not an entity's color
     # selector. Keep the public key intact and reject accidental aliasing.
@@ -240,6 +240,8 @@ def compact_schema():
     fields["q"] = {"type": "string", "minLength": 1}
     variants.append({"type": "object", "properties": fields,
                      "required": ["v", "s", "k", "q"], "additionalProperties": False})
+    from .request_schema import constrain_layout_count_bounds
+    constrain_layout_count_bounds(schema, compact=True, layout_evidence=layout_evidence)
     return {"anyOf": variants, "$defs": schema["$defs"]}
 
 

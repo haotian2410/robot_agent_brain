@@ -426,3 +426,45 @@ def test_without_the_stage_the_multi_clause_sentence_still_fails_as_before(tmp_p
     assert "steps" not in result["metrics"] and "subtasks" not in result["metrics"]
     assert result["outcome"] == "failed" and result["error"]["code"] == "motion_clause_binding_ambiguous"
     assert commits(browser) == 0
+
+
+def test_twelve_query_steps_reach_the_reply_without_commits(tmp_path):
+    steps = [('scene_query', COUNT.instruction)] * 12
+    case = walk(tmp_path, steps, [COUNT] * 12, '；'.join(s for _, s in steps))
+    assert states(case.result) == ['completed'] * 12
+    assert '第 12 步' in case.result['reply']
+    ledger = case.session.conversation_memory.recent_turns[-1].step_ledger
+    assert [s.status for s in ledger] == ['answered'] * 12
+    assert [p['status'] for p in case.session.composite_turn_records[-1]['phases']] == ['answered'] * 12
+    assert case.provider.splits == 1
+    assert commits(case.browser) == 0
+
+
+def test_incomplete_decomposition_stops_before_first_edit(tmp_path, monkeypatch):
+    from test_task_decomposition import provider, answer, EDIT
+    model, calls = provider(answer(EDIT), answer(EDIT), answer(EDIT))
+    monkeypatch.setattr(Split, 'decompose', lambda self, req: model.decompose(req))
+    command = EDIT['instruction'] + '然后删除苹果'
+    case = walk(tmp_path, [('scene_edit', command)], [], command)
+    assert len(calls) == 3
+    assert case.result['error']['code'] == 'decomposition_source_or_schema_invalid'
+    assert not case.provider.asked and commits(case.browser) == 0
+
+
+def test_robot_clauses_across_d_pages_dispatch_once(tmp_path, monkeypatch):
+    from test_task_decomposition import provider, answer
+    turn = place_on_table()
+    clause = {'kind': 'robot_task', 'instruction': turn.instruction}
+    model, calls = provider(answer(clause), answer(clause))
+    monkeypatch.setattr(Split, 'decompose', lambda self, request: model.decompose(request))
+    task = turn.task_intent
+    task.operations.append(task.operations[0].model_copy(update={'operation_id': 'op-2'}))
+    runner = Runner()
+    case = walk(tmp_path, [(clause['kind'], clause['instruction'])] * 2, [turn],
+                '，然后'.join([turn.instruction] * 2), runner=runner, execution_enabled=True, **EXECUTABLE)
+    assert states(case.result) == ['completed'], case.result
+    assert len(calls) == 2 and len(case.provider.asked) == 1
+    assert steps_of(case.result)[0]['source_instructions'] == [turn.instruction] * 2
+    assert len(runner.calls) == 1
+    skills = [cmd.skill_name.value for cmd in runner.calls[0].commands]
+    assert skills.count('pick') == skills.count('put') == 2

@@ -8,7 +8,7 @@ class CompositeTask(BaseModel):
     """Already-understood phases, never strings that require another U call."""
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1)
-    phases: list[BrainTurn] = Field(min_length=2, max_length=6)
+    phases: list[BrainTurn] = Field(min_length=2)
 
     @model_validator(mode="after")
     def scene_then_robot(self):
@@ -25,7 +25,7 @@ class CompositePhase(BaseModel):
     model_config = ConfigDict(extra="forbid")
     phase_id: str = Field(min_length=1)
     kind: Literal["scene_layout", "scene_edit", "robot_task", "scene_query"]
-    status: Literal["pending", "committed", "planned", "executed", "failed", "skipped"]
+    status: Literal["pending", "answered", "committed", "planned", "executed", "failed", "skipped"]
     request_id: str = Field(min_length=1)
     scene_version_before: int | None = None
     scene_version_after: int | None = None

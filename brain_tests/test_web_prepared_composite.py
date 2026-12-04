@@ -130,3 +130,14 @@ def test_robot_binding_failure_keeps_edit_and_complete_semantic_ledger(tmp_path)
     assert ledger[1].status in {"clarification", "rejected"}
     assert session.conversation_memory.active_failure_chain.step_ledger == ledger
     assert ledger[1].scene_before == ledger[1].scene_after
+
+
+def test_composite_u_cannot_drop_a_goal_confirmed_by_d(tmp_path):
+    class DroppedPhase(Unified):
+        def decompose(self, request):
+            steps = super().decompose(request).steps
+            return TaskDecomposition(steps=[steps[0], *steps])
+
+    case = run(tmp_path, DroppedPhase())
+    assert case.result['error']['code'] == 'composite_prepared_steps_mismatch'
+    assert commits(case.browser) == 0

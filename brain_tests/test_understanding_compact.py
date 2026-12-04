@@ -279,3 +279,26 @@ def test_constructor_catalog_also_validates_direct_call_asset_choices():
                                transport=httpx.MockTransport(handler), understanding_wire_format="compact_v1")
     with pytest.raises(QwenProviderError):
         provider.understand_turn(TaskUnderstandingRequest(instruction="增加苹果"))
+
+
+@pytest.mark.parametrize("wire", ["compact_v1", "full"])
+def test_layout_rearrange_bounds_require_automatic_authorization(wire):
+    from jsonschema import Draft202012Validator
+    from robot_agent_brain.models.understanding_wire import FIELDS
+
+    provider = QwenHTTPProvider("http://test", "test", understanding_wire_format=wire)
+    schema = provider.build_understanding_request(TaskUnderstandingRequest(
+        instruction="再把桌子上的苹果摆成Z字型", layout_operation_hint="rearrange")).schema
+    validate = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/ArrangementItems"}).is_valid
+    def items(**extra):
+        def key(name):
+            return FIELDS[name] if wire == "compact_v1" else name
+        value = {"mode": "single", "assets": [{key("alias"): "apple", key("count"): 20}],
+                 "requested_count": 20, **extra}
+        return {key(name): field for name, field in value.items()}
+    assert validate(items(count_mode="exact"))
+    assert not validate(items(count_mode="exact", auto_count=False, min_count=20, max_count=20))
+    assert not validate(items(count_mode="at_least", min_count=18, max_count=22))
+    assert not validate(items(count_mode="auto", auto_count=False, min_count=18, max_count=22))
+    assert not validate(items(count_mode="auto", auto_count=True, min_count=18))
+    assert validate(items(count_mode="auto", auto_count=True, min_count=18, max_count=22))

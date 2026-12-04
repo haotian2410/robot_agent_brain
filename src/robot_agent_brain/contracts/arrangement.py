@@ -100,6 +100,8 @@ class ArrangementItems(ArrangementStrictModel):
     requested_count: int = Field(strict=True, ge=1, le=1000)
     count_mode: CountMode = "exact"
     sequence: list[str] | None = None
+    category: str | None = Field(default=None, min_length=1)
+    min_distinct: int | None = Field(default=None, strict=True, ge=1, le=1000)
     auto_count: bool = Field(default=False, strict=True)
     min_count: int | None = Field(default=None, strict=True, ge=1, le=1000)
     max_count: int | None = Field(default=None, strict=True, ge=1, le=1000)

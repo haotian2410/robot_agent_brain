@@ -105,7 +105,8 @@ def test_web_layout_bootstrap_uses_browser_compatible_template(tmp_path):
     scene, spec, _ = setup(.12)
     template = tmp_path / "ols-scene.json"
     raw = scene.raw_document()
-    raw["scene_name_Chinese"] = "空场景"
+    raw.update({"scene_name_Chinese": "空场景", "scene_name_zh-CN": "空场景",
+                "scene_name_en-US": "Empty Worktable"})
     template.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     turn = BrainTurn(status="accepted", turn_kind="scene_layout",
                     instruction="两行三列苹果", arrangement_spec=spec)
@@ -118,7 +119,7 @@ def test_web_layout_bootstrap_uses_browser_compatible_template(tmp_path):
         report = service.app.handle(turn.instruction, session_id="web-layout")
         assert report.run_status == "success", report.error
         committed = service.app.get_session("web-layout").scene.raw_document()
-        assert "scene_name_Chinese" not in committed
+        assert not {"scene_name_Chinese", "scene_name_zh-CN", "scene_name_en-US"} & committed.keys()
         assert committed["scene_name"] == raw["scene_name"]
         assert len(committed["objects"]) == 7
         assert platform.loads == 1

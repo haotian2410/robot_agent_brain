@@ -1,10 +1,4 @@
-"""The decomposition stage: one utterance to an ordered list of ordinary turns.
-
-Deliberately narrow.  It never carries entity, asset or geometry data, because
-each step is re-understood by the existing route as if the user had said it
-alone.  Anything this stage cannot express must fall back to the single-turn
-path rather than be squeezed into a step.
-"""
+"""Wire contract, source coverage and execution segments for semantic decomposition."""
 from __future__ import annotations
 
 import re
@@ -12,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..contracts.decomposition import MAX_SUBTASKS, SubtaskKind, TaskDecomposition
+from ..contracts.decomposition import SubtaskKind, TaskDecomposition
 
 KINDS = [kind.value for kind in SubtaskKind]
 
@@ -35,62 +29,15 @@ def execution_segments(steps):
             sources.append([step.instruction])
     return grouped, sources
 
-# The words that make a second model round worth its latency.  A false positive
-# costs one small completion; a false negative only ever costs the user the
-# clarification they would have got from the single-turn path anyway.
-SEQUENCING_MARKERS = ("然后", "接着", "之后", "最后", "先", "再", "顺便", "并且", "同时",
-                      # “并把/并将/并让” are the compact Chinese form of a
-                      # second imperative clause.  Plain “并” is deliberately
-                      # not included: expressions such as “并不存在” are not
-                      # composite tasks.
-                      "并把", "并将", "并让",
-                      "then", "after that", "finally")
-
-
-def worth_splitting(instruction: str) -> bool:
-    """Whether this utterance reads as more than one task.
-
-    Two finished sentences are a sequence even without a connective, which is
-    why the period count joins the marker test.
-    """
-    text = instruction.strip()
-    return (any(marker in text for marker in SEQUENCING_MARKERS)
-            or sum(text.count(char) for char in "。；;") >= 2)
-
-
-def preserve_explicit_pronoun_step(instruction: str, value: TaskDecomposition) -> TaskDecomposition:
-    """Keep an explicit pronoun from the user's second clause.
-
-    The decomposition model is not allowed to resolve dialogue references.  A
-    common failure is rewriting ``并把他...`` as ``把苹果...`` while otherwise
-    returning a valid two-step document.  For the unambiguous two-clause form,
-    use the user's own clause verbatim; this is not asset or object guessing.
-    More complex sentences are left untouched and are handled by the normal
-    dialogue/clarification path.
-    """
-    if len(value.steps) != 2:
-        return value
-    match = re.search(r"并(?P<clause>(?:把|将|让)[^。；;]*)", instruction)
-    if match is None:
-        return value
-    clause = match.group("clause").strip()
-    if not re.search(r"(?<!其)(?:它|他|她)(?!们)", clause):
-        return value
-    if re.search(r"(?<!其)(?:它|他|她)(?!们)", value.steps[1].instruction):
-        return value
-    steps = list(value.steps)
-    steps[1] = steps[1].model_copy(update={"instruction": clause})
-    return value.model_copy(update={"steps": steps})
-
-
 class TaskDecompositionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1)
+    original_instruction: str | None = None
     scene_context: dict[str, Any] = Field(default_factory=dict)
 
 
-def task_decomposition_wire_schema() -> dict[str, Any]:
-    return {
+def task_decomposition_wire_schema(page_limit: int | None = None) -> dict[str, Any]:
+    plan = {
         "type": "object",
         "additionalProperties": False,
         "required": ["steps"],
@@ -98,7 +45,7 @@ def task_decomposition_wire_schema() -> dict[str, Any]:
             "steps": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": MAX_SUBTASKS,
+                **({"maxItems": page_limit} if page_limit is not None else {}),
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -111,6 +58,36 @@ def task_decomposition_wire_schema() -> dict[str, Any]:
             }
         },
     }
+
+    question = {"type": "object", "additionalProperties": False, "required": ["question"],
+                "properties": {"question": {"type": "string", "minLength": 1}}}
+    return {"anyOf": [plan, question]}
+
+
+class DecompositionClarification(Exception):
+    """The order or intended goals cannot be established from the utterance."""
+
+
+# Separators may be omitted between quoted clauses. They never trigger splitting.
+_separator = re.compile(r"(?:[\s，,。.;；、：:!?！？]|然后|之后|随后|接着|最后|并且|同时|并|再|先|"
+                        r"\b(?:and|then|first|next|finally|after that)\b)*", re.I)
+_trailing = re.compile(r"[\s，,。.;；、!?！？]*")
+
+
+def source_spans(instruction, steps, cursor):
+    spans = []
+    for step in steps:
+        start = instruction.find(step.instruction, cursor)
+        if start < 0 or not _separator.fullmatch(instruction[cursor:start]):
+            raise ValueError(f"decomposition_source_mismatch: offset={cursor} quote={step.instruction!r}")
+        end = start + len(step.instruction)
+        spans.append((start, end))
+        cursor = end
+    return spans
+
+
+def source_complete(instruction, cursor):
+    return bool(_trailing.fullmatch(instruction[cursor:]))
 
 
 def parse_decomposition(value: Any) -> TaskDecomposition:

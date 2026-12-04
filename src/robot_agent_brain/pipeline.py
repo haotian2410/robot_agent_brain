@@ -121,7 +121,8 @@ def _check_action_route(turn, instruction, route_hint):
             and route_hint and turn.status == "accepted"
             and turn.turn_kind in {"scene_edit", "scene_layout", "robot_task"} and turn.turn_kind != route_hint):
         action = ("机器人搬运" if route_hint == "robot_task" else
-                  "场景布局" if route_hint == "scene_layout" else "场景编辑")
+                  "场景布局" if route_hint == "scene_layout" else
+                  "场景查询" if route_hint == "scene_query" else "场景编辑")
         return BrainTurn(status="clarification_required", turn_kind=route_hint,
                          instruction=instruction,
                          clarification_question=f"这条指令要求{action}，但模型解析成了另一种操作，本轮未执行。请明确操作方式。")
@@ -396,7 +397,7 @@ class BrainPipeline:
         )
 
     def understand_turn(self, instruction: str, *, scene: SceneConfig | None = None,
-                        dialogue=None, arrangement_index=None, original_context=None, mode_context=None) -> BrainTurn:
+                        dialogue=None, arrangement_index=None, original_context=None, mode_context=None, step_kind=None) -> BrainTurn:
         """Call understanding once; keep injected context out of the user text."""
         import re
         if re.search(r"(?:交换|互换).*(?:位置|坐标)|(?:位置|坐标).*互换", instruction):
@@ -437,7 +438,7 @@ class BrainPipeline:
         # Resolve only the product's unambiguous action default, before U.
         # This is context for parsing, never a conversion of an edit payload
         # into executable robot commands. Mixed requests remain with U/D.
-        route_hint = _action_route_hint(instruction)
+        route_hint = _action_route_hint(instruction) or step_kind
         from .semantics.layout_membership import operation_hint, ordering_evidence
         order_hint, order_only = ordering_evidence(instruction)
         request = TaskUnderstandingRequest(instruction=provider_instruction,
@@ -506,29 +507,16 @@ class BrainPipeline:
             turn = turn.model_copy(update={"task_intent": normalize_motion_language(turn.task_intent)})
         return turn
 
-    def decompose(self, instruction: str, *, scene: SceneConfig | None = None):
-        """Split a multi-task utterance, or report that there is nothing to split.
+    def decompose(self, instruction: str, *, scene: SceneConfig | None = None, original_instruction=None):
+        """Run semantic decomposition once per external task; replay providers may omit D."""
+        from .models.task_decomposition import TaskDecompositionRequest
 
-        ``None`` means "run this utterance the way every deployment always has"
-        -- no provider for the stage, an utterance with no sequencing in it, a
-        model that declined to split, or an answer that violates the contract.
-        The asymmetry is deliberate: a missed split only costs the user the
-        clarification they would have got anyway, while a invented split would
-        run actions nobody asked for.
-        """
-        from .models.task_decomposition import (TaskDecompositionRequest, preserve_explicit_pronoun_step,
-                                                 worth_splitting)
-
-        if not hasattr(self.understanding, "decompose") or not worth_splitting(instruction):
+        if not hasattr(self.understanding, "decompose"):
             return None
-        try:
-            value = self.understanding.decompose(TaskDecompositionRequest(
-                instruction=instruction, scene_context=self._understanding_scene_context(scene)))
-        except Exception:
-            return None
-        if value is None or not value.composite:
-            return None
-        return preserve_explicit_pronoun_step(instruction, value)
+        value = self.understanding.decompose(TaskDecompositionRequest(
+            instruction=instruction, original_instruction=original_instruction,
+            scene_context=self._understanding_scene_context(scene)))
+        return value if value is not None and value.composite else None
 
     def _refresh_understanding_catalog(self):
         """Pin both U entry points to the same validated, current OLS snapshot."""
@@ -543,13 +531,15 @@ class BrainPipeline:
             if hasattr(self.understanding, "set_asset_catalog"):
                 self.understanding.set_asset_catalog(current_catalog)
 
-    def understand_composite(self, instruction, *, scene, arrangement_index=None, original_context=None, mode_context=None):
+    def understand_composite(self, instruction, *, scene, ordered_steps=None, arrangement_index=None, original_context=None, mode_context=None):
         from .models.task_understanding import TaskUnderstandingRequest
         from .contracts.composite_turn import CompositeTask
         if not hasattr(self.understanding, "understand_composite"):
             raise ValueError("composite_understanding_unavailable")
         self._refresh_understanding_catalog()
         context = self._understanding_scene_context(scene, arrangement_index)
+        if ordered_steps is not None:
+            context["ordered_steps"] = ordered_steps
         if mode_context is not None:
             context["robot_mode"] = mode_context
         if original_context is not None:
@@ -601,24 +591,31 @@ class BrainPipeline:
                                deleted_object_ids=edited.deleted_object_ids,
                                assumptions=edited.assumptions)
         if turn.turn_kind == TurnKind.SCENE_LAYOUT:
-            from .planning.layout_planner import plan_arrangement
+            from .planning.layout_planner import expanded_count
+            from .planning.layout_centers import resolve_layout_candidate, uses_center_planner
             from .planning.layout_constraints import validate_explicit_layout_constraints
             validate_explicit_layout_constraints(turn.instruction, turn.arrangement_spec)
             spec = turn.arrangement_spec
-            model_draft = False
-            if spec.pattern.kind == "custom" and not spec.pattern.path:
-                from .models.layout_planning import LayoutPlanningRequest, LayoutPatternDraft
-                if not hasattr(self.understanding, "plan_layout"):
-                    raise ValueError("scene_layout_custom_planner_unavailable")
-                draft = LayoutPatternDraft.model_validate(self.understanding.plan_layout(
-                    LayoutPlanningRequest(description=spec.pattern.description,
-                                          requested_count=spec.items.requested_count)))
-                pattern = spec.pattern.model_copy(update={"path": draft.points()})
-                spec = spec.model_copy(update={"pattern": pattern})
-                model_draft = True
-            layout_plan = plan_arrangement(spec, font_registry=self.layout_fonts)
-            if model_draft:
-                layout_plan = layout_plan.model_copy(update={"planner_source": "qwen_draft"})
+            from .semantics.layout_selection import selection_evidence
+            evidence = selection_evidence(turn.instruction, self.asset_catalog)
+            if evidence.get("single_asset"):
+                if {asset.alias for asset in spec.items.assets} != {evidence["single_asset"]}:
+                    raise ValueError("scene_layout_requested_asset_mismatch")
+            if evidence.get("exact_count") and (spec.items.count_mode != "exact"
+                                                or spec.items.requested_count != evidence["exact_count"]):
+                raise ValueError("scene_layout_count_conflict")
+            if evidence.get("automatic_quantity") and "exact_count" not in evidence and spec.operation in {"create", "append"}:
+                if not spec.items.auto_count or spec.items.requested_count < 2:
+                    raise ValueError("scene_layout_auto_quantity_invalid")
+            if bounds := evidence.get("count_range"):
+                if [spec.items.min_count, spec.items.max_count] != bounds:
+                    raise ValueError("scene_layout_count_bounds_mismatch")
+            elif evidence.get("automatic_quantity") and spec.items.min_count is not None:
+                raise ValueError("scene_layout_count_bounds_not_authorized")
+            for field in ("category", "min_distinct"):
+                if field in evidence and getattr(spec.items, field) != evidence[field]:
+                    raise ValueError("scene_layout_selection_constraint_lost: " + field)
+            direct = uses_center_planner(spec, turn.instruction, live=turn.asset_catalog_revision is not None)
             if spec.operation in {"append", "rearrange", "replace"}:
                 if (arrangement_record is None or arrangement_record.scene_id != scene.scene_id
                         or arrangement_record.arrangement_id != spec.arrangement_id):
@@ -626,25 +623,6 @@ class BrainPipeline:
                 existing_ids = {o.object_id_in_scene for o in scene.objects}
                 if not set(arrangement_record.slot_bindings.values()) <= existing_ids:
                     raise ValueError("scene_layout_arrangement_members_missing")
-            if spec.operation in {"rearrange", "replace"}:
-                names = list(arrangement_record.slot_bindings)
-                if len(names) != len(layout_plan.slots):
-                    raise ValueError("scene_layout_instance_count_mismatch")
-                layout_plan = layout_plan.model_copy(update={"slots": [
-                    slot.model_copy(update={"slot_id": name}) for slot, name in zip(layout_plan.slots, names)]})
-            if spec.operation == "append":
-                # New slots have their own explicit pattern/region. Keep every
-                # old slot and instance stable rather than re-packing them.
-                used = set(arrangement_record.slot_bindings)
-                next_slot = 0
-                slots = []
-                for slot in layout_plan.slots:
-                    while f"s{next_slot}" in used:
-                        next_slot += 1
-                    name = f"s{next_slot}"
-                    used.add(name)
-                    slots.append(slot.model_copy(update={"slot_id": name}))
-                layout_plan = layout_plan.model_copy(update={"slots": slots})
             if spec.region.kind in {"around", "near", "relative"} and not spec.region.anchor_ref:
                 raise ValueError("scene_layout_anchor_missing")
             if spec.region.kind not in {"surface_region", "around", "near", "relative"}:
@@ -666,34 +644,18 @@ class BrainPipeline:
                               max((obj.object_id_in_scene for obj in scene.objects), default=-1) + 1)
                 reservation_size = (spec.items.max_count if spec.items.count_mode == "auto"
                                     and spec.items.max_count is not None and spec.operation in {"create", "append"}
-                                    else len(layout_plan.slots))
+                                    else expanded_count(spec))
                 next_scene_object_id = reserve_layout_ids(reservation_size, minimum)
             from .planning.layout_quantity import quantity_candidates
             requested_spec = spec
             last_geometry_error = None
             for quantity_attempt, candidate_spec in enumerate(quantity_candidates(requested_spec), 1):
-                if candidate_spec != requested_spec:
-                    layout_plan = plan_arrangement(candidate_spec, font_registry=self.layout_fonts)
-                    if model_draft:
-                        layout_plan = layout_plan.model_copy(update={"planner_source": "qwen_draft"})
-                    if spec.operation == "append":
-                        used = set(arrangement_record.slot_bindings)
-                        next_slot, slots = 0, []
-                        for slot in layout_plan.slots:
-                            while f"s{next_slot}" in used:
-                                next_slot += 1
-                            name = f"s{next_slot}"
-                            used.add(name)
-                            slots.append(slot.model_copy(update={"slot_id": name}))
-                        layout_plan = layout_plan.model_copy(update={"slots": slots})
                 try:
-                    edited = self.scene_editor.layout_result(candidate_spec, layout_plan, scene, defaults=edit_defaults,
-                                                    seen_scene_object_ids=seen_scene_object_ids,
-                                                    next_scene_object_id=next_scene_object_id,
-                                                    instance_ids=(list(arrangement_record.slot_bindings.values())
-                                                                  if spec.operation in {"rearrange", "replace"} else None))
+                    layout_plan, edited = resolve_layout_candidate(
+                        self, candidate_spec, scene, edit_defaults, arrangement_record, direct=direct,
+                        seen_ids=seen_scene_object_ids, next_id=next_scene_object_id)
                 except ValueError as error:
-                    if str(error) not in {"scene_layout_collision", "scene_layout_capacity_exceeded",
+                    if str(error) not in {"scene_layout_collision", "scene_layout_candidate_outside_region", "scene_layout_capacity_exceeded",
                                           "scene_layout_workspace_exceeded"}:
                         raise
                     last_geometry_error = error

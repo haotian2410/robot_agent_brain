@@ -19,7 +19,7 @@ def provider_for(payload, requests):
 @pytest.mark.parametrize("description", ["水平细线", "心形", "S型", "不规则自定义轮廓"])
 def test_custom_draft_uses_recorded_schema_request_and_samples_to_scene(description):
     requests = []
-    provider = provider_for({"path": [{"u": .2, "v": .5}, {"u": .8, "v": .5}]}, requests)
+    provider = provider_for({"centers": [[u, v] for u in (.2, .5, .8) for v in (.3, .7)]}, requests)
     scene, spec, editor = setup()
     spec = spec.model_copy(update={"pattern": spec.pattern.model_validate({"kind": "custom", "description": description})})
     pipeline = BrainPipeline(provider, editor.assets, scene_editor=editor)

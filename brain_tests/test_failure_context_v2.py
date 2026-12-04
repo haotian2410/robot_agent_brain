@@ -337,3 +337,10 @@ def test_ambiguity_policy_never_overrides_explicit_id():
         [11, 17], session_id="s", logical_task_id="task", step_id="step-1",
         role="apple", revision=1, scene_digest="scene", explicit=17)
     assert decision.chosen_ids == [17]
+
+
+def test_old_query_checkpoint_requires_child_evidence_to_count_as_completed():
+    step = StepLedgerEntry(step_id="q", original_step_index=1, instruction="有几个苹果", status="not_run")
+    assert step.completed_outcome is None
+    verified = step.model_copy(update={"request_ids": ["query-child"], "attempts": [{"outcome": "answered"}]})
+    assert verified.completed_outcome == "answered"
