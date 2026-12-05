@@ -51,6 +51,8 @@ class ExecutionOutcome:
     error_code: str | None = None
     detail: str | None = None
 
+    timing: dict = field(default_factory=dict)
+
     @property
     def summary(self) -> dict:
         return {"ok": self.ok,

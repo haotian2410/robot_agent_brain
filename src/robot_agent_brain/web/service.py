@@ -104,6 +104,7 @@ class AgentService:
                 self.app.bootstrapper.template_scene = parse_scene_document(document).view
         self.queue = asyncio.Queue()
         self.perf_pending = {}
+        self.task_timing = {}
         self.mutex = asyncio.Lock()
         self.worker = None
         self.execution_port = None
@@ -382,6 +383,12 @@ class AgentService:
 
     @timed("web.execute", component="brain.web")
     def execute(self, identifier):
+        started = time.perf_counter()
+        timing = self.task_timing.setdefault(identifier, {})
+        timing["_started"] = started
+        queued = timing.pop("enqueued", None)
+        if queued is not None:
+            timing["queue_s"] = started - queued
         record = self.tasks.get(identifier)
         request = StartTask.model_validate(record["payload"])
         if request.change_kind == "platform_rebind":
@@ -420,8 +427,12 @@ class AgentService:
             platform.capabilities()
             if self.config.asset_library_root:
                 with httpx.Client(timeout=10, trust_env=False) as client:
+                    check_started = time.perf_counter()
                     check_ols(client, self.ols_url, self.config.asset_library_root)
+                    timing["ols_check_s"] = time.perf_counter() - check_started
+            lease_started = time.perf_counter()
             platform.acquire_lease(identifier, scene)
+            timing["acquire_lease_s"] = time.perf_counter() - lease_started
             if scene.objects:
                 manifest = session.platform_object_ids if session.scene is not None else self._initial_platform(scene)[1]
                 self.app.accept_browser_scene(request.sessionID, scene, platform_object_ids=manifest,
@@ -538,6 +549,9 @@ class AgentService:
         if result is None:
             result = {"outcome": "failed", "executed": False,
                       "error": {"code": "task_result_missing", "message": "Task produced no result"}}
+        timing.pop("_started", None)
+        timing["agent_through_release_s"] = time.perf_counter() - started
+        result.setdefault("metrics", {})["task_timing"] = timing
         if decomposition_pages:
             result.setdefault("metrics", {})["decomposition_pages"] = decomposition_pages
         result.setdefault("taskID", identifier)
@@ -1103,8 +1117,11 @@ class AgentService:
         """
         from .camera_policy import choose_camera
         prepared_kwargs = {"prepared_turn": prepared_turn} if prepared_turn is not None else {}
+        turn_started = time.perf_counter()
         report = self.app.handle(instruction, session_id=request.sessionID, origin="internal_step",
                                  expected_turn_kind=expected_turn_kind, **prepared_kwargs)
+        timing = self.task_timing.setdefault(identifier, {})
+        timing["understand_plan_s"] = timing.get("understand_plan_s", 0) + time.perf_counter() - turn_started
         camera_reason = None
         # Original derivation remaps the frozen original IDs, not the previous
         # branch's camera ID. Revalidate semantic binding on the confirmed scene.
@@ -1518,6 +1535,9 @@ class AgentService:
             session.dispatched_requests.discard(commands.request_id)
             raise
         control_started = False
+        task_timing = self.task_timing.setdefault(identifier, {})
+        if "_started" in task_timing and "before_first_dispatch_s" not in task_timing:
+            task_timing["before_first_dispatch_s"] = time.perf_counter() - task_timing["_started"]
         try:
             # Ensure an OLS-specific RobotModelRef (including approved
             # collision decomposition hints) is present even for sessions
@@ -1538,6 +1558,8 @@ class AgentService:
             # the dispatch would stay pending for every later task.
             outcome = ExecutionOutcome(ok=False, error_code="execution_dispatch_failed",
                                        detail=f"{type(exc).__name__}: {exc}", no_effect_verified=not control_started)
+        feedback_started = time.perf_counter()
+        self.task_timing.setdefault(identifier, {}).setdefault("control_runs", []).append(outcome.timing)
         reported = {step.command_id for step in outcome.steps}
         success = (outcome.ok and reported == {command.command_id for command in commands.commands}
                    and all(step.status == "success" for step in outcome.steps))
@@ -1576,6 +1598,7 @@ class AgentService:
             session.arm_states = prior_arm_states
             session.holding_object = prior_holding
             result['scene_commit_status'] = 'unchanged'
+        outcome.timing["apply_feedback_and_commit_s"] = time.perf_counter() - feedback_started
         if candidate is not None:
             # Feedback returns only after the platform commit and snapshot
             # verification. Replace the pre-execution planning report's status;
@@ -2011,6 +2034,7 @@ class AgentService:
             finally:
                 if trace is not None:
                     trace.flush()
+                self.task_timing.pop(identifier, None)
                 self.progress.pop(identifier, None)
                 self.queue.task_done()
 
@@ -2107,6 +2131,7 @@ def create_http_app(service):
                 if trace is not None:
                     trace.deferred = True
                     service.perf_pending[record["id"]] = (trace, stamp())
+                service.task_timing[record["id"]] = {"enqueued": time.perf_counter()}
                 await service.queue.put(record["id"])
             current = service.tasks.get(record["id"])
             return web.json_response({"taskID":record["id"],"state":current["state"],

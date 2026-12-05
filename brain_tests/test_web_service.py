@@ -112,6 +112,9 @@ def test_http_lifecycle_results_and_artifact_whitelist(tmp_path):
             assert result["outcome"]=="scene_updated", result
             assert result["executed"] is False and "_artifact_paths" not in result
             assert result["commitReceipts"]
+            timing = result["metrics"]["task_timing"]
+            assert 0 <= timing["acquire_lease_s"] <= timing["agent_through_release_s"]
+            assert 0 <= timing["understand_plan_s"] <= timing["agent_through_release_s"]
             response=await client.get(next(a["url"] for a in result["artifacts"] if a["name"] == "scene_config"))
             assert response.status==200 and (await response.json())["scene_version"]==1
             response=await client.get(f'/tasks/{identifier}/artifacts/session_state')

@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+from time import perf_counter
 from collections import Counter
 from pathlib import Path
 
@@ -145,6 +146,46 @@ def restore_final_scene_names(path: Path, name_mapping: list[dict]) -> None:
     path.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def control_timing(report):
+    """Only expose measured durations and search counters, never scene or joint arrays."""
+    timing = dict(report.get("timing_s") or {})
+    for key in ("global_perception", "global_perception_home"):
+        value = (report.get(key) or {}).get("elapsed_s")
+        if value is not None:
+            timing[key] = value
+    commands = []
+    for row in report.get("steps", []):
+        command = {key: row[key] for key in ("command_id", "skill_name", "success", "wall_s",
+                   "verification_s", "vlm_request_s", "vlm_request_count", "target_preparation_s",
+                   "target_resolution_timing_s") if key in row}
+        motions = []
+        for motion in row.get("substeps") or [row]:
+            if not isinstance(motion, dict) or not motion.get("timing"):
+                continue
+            diag = (motion.get("trajectory") or {}).get("diagnostics") or {}
+            planner = {key: diag[key] for key in ("stage_timing", "planning_stages_s",
+                       "gpu_collision_validation", "backend") if key in diag}
+            if motion.get("error"):
+                error = motion["error"]
+                planner["error_code"] = error.get("error_code")
+                while isinstance(error, dict):
+                    if "stage_timing" in error:
+                        planner["stage_timing"] = error["stage_timing"]
+                        break
+                    error = error.get("details")
+            if "planner_reused" in (diag.get("curobo") or {}):
+                planner["planner_reused"] = diag["curobo"]["planner_reused"]
+            for key in ("pose_target_batch", "linear_branch_search", "linear_target_batch"):
+                if isinstance(diag.get(key), dict):
+                    planner[key] = {k: v for k, v in diag[key].items()
+                                    if isinstance(v, (bool, int, float))}
+            motions.append({"phase": motion.get("phase"), "timing_s": motion["timing"],
+                            "planner": planner})
+        command["motions"] = motions
+        commands.append(command)
+    return {"stages_s": timing, "commands": commands}
+
+
 class SubprocessExecutionAdapter:
     def __init__(self, *, python: str, control_root: str, library: str, asset_root: str,
                  object_library_url: str, workspace_root: str, link_root: str | None = None,
@@ -186,6 +227,7 @@ class SubprocessExecutionAdapter:
                              f"场景文档写 {header.get('scene_id')}/{header.get('scene_version')}")
         source_header = header
         header = unique_named_document(header)
+        build_started = perf_counter()
         with span("control.workspace_build", component="bridge", source="adapters/subprocess_execution.py:SubprocessExecutionAdapter.run"):
             ws, commands_path, _ = workspace.build(
                 self.workspace_root, scene_document=header, task=task, asset_root=self.asset_root,
@@ -200,6 +242,7 @@ class SubprocessExecutionAdapter:
         # The control's error_messages module owns the wording of a control failure;
         # the Brain reads it from the checkout it was pointed at and copies nothing.
         describe = error_descriptions.describe_for(self.control_root)
+        child_started = perf_counter()
         with span("control.child_run", component="control", source="adapters/subprocess_execution.py:SubprocessExecutionAdapter.run", wait_kind="child_process"):
             result = runner.run(ws, commands_path=commands_path, catalog_path=ws.catalog_path,
                             python=self.python, control_root=self.control_root, library=self.library,
@@ -215,6 +258,7 @@ class SubprocessExecutionAdapter:
         # The reduction reads poses back by object name, and only the scene
         # document carries those names: ``workspace.build`` returns the stamped
         # task document, which would reduce every moved object to nothing.
+        feedback_started = perf_counter()
         with span("control.feedback_parse", component="bridge", source="adapters/subprocess_execution.py:SubprocessExecutionAdapter.run"):
             # ``header`` is the unique ASCII transport document handed to the
             # control process.  Feedback reduction must therefore use those
@@ -241,7 +285,12 @@ class SubprocessExecutionAdapter:
         if summary["ok"] and not summary.get("state_verified"):
             summary.update(ok=False, error_code="execution_final_state_incomplete",
                            detail="控制端报告命令完成，但没有完整可恢复的最终关节、物体或持物状态；请核验后继续。")
-        return self.outcome(summary, result)
+        outcome = self.outcome(summary, result)
+        outcome.timing = control_timing(result.report)
+        outcome.timing["request_id"] = commands.request_id
+        outcome.timing["stages_s"].update(workspace=child_started - build_started,
+            child_process=feedback_started - child_started, feedback=perf_counter() - feedback_started)
+        return outcome
 
     @staticmethod
     def outcome(summary: dict, result) -> ExecutionOutcome:
