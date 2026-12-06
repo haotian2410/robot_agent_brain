@@ -29,6 +29,7 @@ class BrainSession:
         self.layout_request_receipts = {}
         self.layout_id_reservations = {}
         self.persist_identity_reservation = None
+        self.response_language = "zh-CN"
         self.conversation_memory = ConversationMemory()
         # Durable pre-dispatch ledger for composite tasks.  It is checkpointed
         # before each child turn so a process loss cannot erase which step may
@@ -272,6 +273,8 @@ class BrainSession:
             # carry a browser-supplied all-object manifest forward.
             self.platform_object_ids = set(manifest_ids)
         if changed:
+            if any(i not in known for i in self.dialogue.last_entity_ids):
+                self.dialogue.incomplete_focus_set = True
             self.dialogue.last_entity_ids = [i for i in self.dialogue.last_entity_ids if i in known]
             if self.dialogue.last_entity_id not in known:
                 self.dialogue.last_entity_id = None
@@ -536,7 +539,13 @@ class BrainSession:
         return self.process_turn(request_id, turn)
 
     def mode_context(self):
-        return {"locked": bool(self.robot_mode_lock and self.robot_mode_lock.locked),
+        confirmed = {}
+        if self.sync_state == "synchronized" and self.pending_execution_request is None:
+            if self.arm_states:
+                confirmed = {side: arm.holding_object for side, arm in self.arm_states.arms.items() if arm.state_known}
+            elif self.holding_object is not None:
+                confirmed["single"] = self.holding_object
+        return {"confirmed_holding": confirmed, "locked": bool(self.robot_mode_lock and self.robot_mode_lock.locked),
                 **({"arm_states": self.arm_states.model_dump(mode="json")["arms"]}
                    if self.robot_setup and self.robot_setup.mode == "dual" and self.arm_states else {}),
                 "decision": self.robot_mode_lock.model_dump(mode="json") if self.robot_mode_lock else None,
@@ -730,7 +739,7 @@ class BrainSession:
         return results
 
     def run_composite_task(self, request_id, instruction, *, edit_defaults=None):
-        task = self.pipeline.understand_composite(instruction, scene=self.require_scene(),
+        task = self.pipeline.understand_composite(instruction, scene=self.require_scene(), dialogue=self.dialogue,
                                                 arrangement_index=self.arrangement_index, mode_context=self.mode_context())
         return self.process_composite_turn(request_id, task, edit_defaults=edit_defaults)
 
@@ -970,6 +979,8 @@ class BrainSession:
         self.robot_setup = prepared.setup
         surviving = {obj.object_id_in_scene for obj in prepared.scene.objects}
         focus = self.dialogue.last_entity_ids or ([self.dialogue.last_entity_id] if self.dialogue.last_entity_id is not None else [])
+        if any(identifier not in surviving for identifier in focus):
+            self.dialogue.incomplete_focus_set = True
         self.dialogue.last_entity_ids = [identifier for identifier in focus if identifier in surviving]
         self.dialogue.last_entity_id = self.dialogue.last_entity_ids[0] if len(self.dialogue.last_entity_ids) == 1 else None
         self.robot_setup_revision = revision
@@ -1338,7 +1349,7 @@ class BrainSession:
                     "locked": self.robot_mode_lock.locked,
                     "first_robot_mode_turn_id": self.first_robot_mode_turn_id,
                 }}})
-        self.dialogue.observe(result)
+        self.dialogue.remember(result, self.scene, request_id, self.conversation_memory.max_recent_turns)
         return result
 
     def prepare_sequence_execution_envelope(self, commands, skill_contract, *, session_id):

@@ -229,3 +229,36 @@ def test_runtime_hold_does_not_override_operation_arm_or_default():
     explicit = resolve_arms(grounded, session.robot_profiles.profiles["fixture_only"], runtime=session.arm_states)
     assert explicit.operations[0].arm == "left"
     assert session.arm_states.arms["right"].holding_object == 7
+
+
+@pytest.mark.parametrize("distance_supported", [True, False])
+def test_negotiated_direct_put_consumes_native_offset_or_refuses(distance_supported, tmp_path):
+    from types import SimpleNamespace
+    from robot_agent_brain.contracts.grounded_task import GroundedTask
+    from robot_agent_brain.planning.dual_v4_planner import plan_v4
+    from test_cooperative_task_recipes import examples, session_for
+    case = examples.read("PutTransmit")
+    session = session_for(case, tmp_path)
+    caps = examples.read("control_contract")
+    caps["operation_semantics"] = {"pick_and_place":{"required_skill_sequence":["pick","put"]}}
+    if not distance_supported:
+        del caps["skills"]["put"]["parameters_schema"]["properties"]["distance_m"]
+    op = dict(operation_id="op-1", task_type="pick_and_place", arm="right", source="a", destination="b",
+        placement_target={"kind":"relative_object","reference":"b","relation":"left_of","offset":{"measurement":{
+            "operation_id":"op-1","field":"placement_offset","clause":"put a 5 cm left of b","phrase":"5 cm","value":5,"unit":"cm"}}})
+    task = GroundedTask(scene_id=1,scene_version=1,instruction="put a 5 cm left of b",
+        entities=[dict(entity_id=k,semantic_name=n,category="object",scene_object_id=i)
+                  for k,n,i in [("a","bottle",10),("b","destination_tray",13)]],operations=[op])
+    def planner(request):
+        assert request.operations[0].placement_target["offset"]["measurement"]["value"] == 5
+        return {"operations":[{"operation_id":"op-1","steps":[{"skill_name":"pick","parameters":{"target":10}},
+                           {"skill_name":"put","parameters":{"target":13}}]}]}
+    kwargs = dict(request_id="native",task=task,scene=session.scene,profile=session.robot_profiles.resolve_scene(session.scene),
+                  revision=session.robot_setup_revision,runtime=session.arm_states,skill_contract=caps,provider=None,
+                  recipe=planner,trace=SimpleNamespace(used_planner="recipe"))
+    if distance_supported:
+        commands = plan_v4(**kwargs)
+        assert commands.commands[-1].parameters == {"target":13,"relation":"behind","distance_m":.05}
+    else:
+        with pytest.raises(ValueError,match="semantics_unexpressible"):
+            plan_v4(**kwargs)

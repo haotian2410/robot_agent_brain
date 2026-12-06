@@ -510,14 +510,22 @@ class BrainApplication:
         return None
 
     def handle(self, instruction, *, session_id=None, scene_path=None, origin="external", expected_turn_kind=None,
-               prepared_turn=None):
+               prepared_turn=None, response_language=None):
+        from .response_language import responding_in
         if prepared_turn is not None and origin != "internal_step":
             raise ValueError("prepared_turn_internal_only")
         session_id = session_id or uuid.uuid4().hex
         report = None
         try:
             with self.store.lock(session_id):
-                report = self._handle(instruction, session_id=session_id, scene_path=scene_path,
+                session = self.get_session(session_id)
+                if response_language:
+                    if response_language not in {"zh-CN","en-US"}:
+                        raise ValueError("response_language_invalid")
+                    session.response_language = response_language
+                locale = response_language or (session.response_language if origin == "external" else None)
+                with responding_in(locale):
+                    report = self._handle(instruction, session_id=session_id, scene_path=scene_path,
                                       expected_turn_kind=expected_turn_kind, prepared_turn=prepared_turn)
                 if origin == "external":
                     self._record_cli_turn(session_id, instruction, report)
@@ -1114,6 +1122,13 @@ class BrainApplication:
         previous_config = getattr(session, "restored_config_fingerprint", None)
         if previous_config and previous_config != self.config_fingerprint:
             report.assumptions.append("configuration_changed_since_restore: confirmed scene retained; review deployment metadata")
+        from .response_language import english_reply, language, query_reply
+        report.response_language = language()
+        if language() == "en-US":
+            report.reply = (query_reply(result.scene_query_result) if result and result.scene_query_result
+                            else english_reply(report.model_dump(mode="json")))
+            if report.clarification_question:
+                report.clarification_question = report.reply
         record = {"instruction":instruction, "provider":self.config.provider,
                   "turn_kind":report.turn_kind, "turn_status":report.turn_status,
                   "config":self.config_summary, "config_fingerprint":self.config_fingerprint,

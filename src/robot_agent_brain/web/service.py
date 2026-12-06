@@ -1,4 +1,5 @@
 """Loopback-only persistent Agent service. One worker, no Control dispatch."""
+from ..session.brain_session import BrainSession
 import asyncio
 from ..perf_trace import timed, trace_scope, current_trace, attached_trace, interval, stamp, span
 import hashlib
@@ -385,14 +386,19 @@ class AgentService:
 
     @timed("web.execute", component="brain.web")
     def execute(self, identifier):
+        from ..response_language import responding_in
+        record = self.tasks.get(identifier)
+        with responding_in(record["response_language"]):
+            return self._execute_task(identifier, record)
+
+    def _execute_task(self, identifier, record):
         started = time.perf_counter()
         timing = self.task_timing.setdefault(identifier, {})
         timing["_started"] = started
         queued = timing.pop("enqueued", None)
         if queued is not None:
             timing["queue_s"] = started - queued
-        record = self.tasks.get(identifier)
-        request = StartTask.model_validate(record["payload"])
+        request = StartTask.model_validate({**record["payload"], "language":record["response_language"]})
         if request.change_kind == "platform_rebind":
             self.config.release_policy.deny_dynamic_platform()
         self.tasks.update(identifier, "进行中")
@@ -562,6 +568,8 @@ class AgentService:
         outcome = result.get("outcome")
         state = ("任务完成" if outcome in delivered
                  else "等待澄清" if outcome == "clarification_required" else "任务失败")
+        from ..response_language import localize_public
+        localize_public(result, request.language)
         conversation = self._record_conversation_turn(
             request, identifier, result, scene_before_digest, uncertain,
             raw_user_command=raw_user_command)
@@ -1062,6 +1070,7 @@ class AgentService:
         initial_robot, command = split_initial_robot(request.command)
         try:
             value = session.pipeline.decompose(command or request.command, scene=session.scene,
+                                               **({"dialogue": session.dialogue, "mode_context":session.mode_context()} if isinstance(session, BrainSession) else {}),
                                                original_instruction=request.command if initial_robot else None)
         except DecompositionClarification as exc:
             raise _RecoveryReply({"outcome": "clarification_required", "executed": False,
@@ -1096,7 +1105,7 @@ class AgentService:
                 or len(kinds[first_robot:]) != 1:
             return None, None
         calls_start = len(getattr(provider, "calls", []))
-        task = session.pipeline.understand_composite(request.command, scene=session.scene,
+        task = session.pipeline.understand_composite(request.command, scene=session.scene, dialogue=session.dialogue,
                                                     ordered_steps=[s.model_dump(mode="json") for s in steps],
                                                     arrangement_index=session.arrangement_index,
                                                     original_context=session.original_understanding_context(), mode_context=getattr(session, "mode_context", lambda: None)())
@@ -2161,7 +2170,8 @@ def create_http_app(service):
 
     async def state(request):
         record = service.tasks.get(task_id(request))
-        return web.json_response({"taskID":record["id"],"state":record["state"],"terminal":record["terminal"],
+        from ..response_language import state_text
+        return web.json_response({"taskID":record["id"], **state_text(record["state"], record["response_language"]), "state":record["state"],"terminal":record["terminal"],
                                   "state_detail":service.progress.get(record["id"])})
 
     async def failure(request):
@@ -2176,6 +2186,9 @@ def create_http_app(service):
         value = record["result"]
         if value:
             value = dict(value)
+            if "response_language" not in value:
+                from ..response_language import localize_public
+                localize_public(value, record["response_language"])
             # Auditable upgrade for the old worker: its HTTPStatusError at acquireSceneLease
             # occurs before all writes. A lost grant is still possible; Gateway must fence and
             # inspect its own lease before recovery. Never infer a commit outcome this way.

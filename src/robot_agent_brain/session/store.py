@@ -68,6 +68,7 @@ class SessionState(BaseModel):
     last_feedback_source: Literal["external", "simulated"] | None = None
     recovery_context: ExecutionRecoveryContext | None = None
     conversation_memory: ConversationMemory = Field(default_factory=ConversationMemory)
+    response_language: str = "zh-CN"
     prefer_auto_resolve: bool = False
     pending_step_ledger: list[StepLedgerEntry] = Field(default_factory=list)
     arrangement_records: list[dict] = Field(default_factory=list)
@@ -317,6 +318,7 @@ class SessionStore:
             pending_commands=session.pending_commands, pending_execution_request=session.pending_execution_request,
             last_feedback_source=getattr(session, "last_feedback_source", None), recovery_context=session.recovery_context)
         state.conversation_memory = session.conversation_memory.model_copy(deep=True)
+        state.response_language = session.response_language
         state.prefer_auto_resolve = bool(getattr(session, "prefer_auto_resolve", False))
         state.pending_step_ledger = [item.model_copy(deep=True) for item in getattr(session, "pending_step_ledger", [])]
         state.arrangement_records = session.arrangement_index.snapshot()
@@ -372,7 +374,7 @@ class SessionStore:
         else:
             session.seen_scene_object_ids = set(state.seen_scene_object_ids)
             session.next_scene_object_id = state.next_scene_object_id
-        for name in ("dialogue", "session_action", "sync_state", "session_phase", "camera_id", "holding_object", "execution_checkpoint", "execution_reconciliation",
+        for name in ("response_language", "dialogue", "session_action", "sync_state", "session_phase", "camera_id", "holding_object", "execution_checkpoint", "execution_reconciliation",
                      "platform_rebind_revision", "robot_asset", "gripper_asset", "camera_asset", "execution_capability", "last_exported_request",
                      "exported_commands", "dispatched_requests", "pending_commands", "pending_execution_request",
                      "stale_commands",

@@ -48,9 +48,7 @@ REGION_LATERAL_RELATIONS = {"left_half": "left", "right_half": "right",
 # 「最高/最低」 rank candidate objects, and the control has no command that means
 # "release at the top of the world".
 UNSUPPORTED_PLACEMENT_RELATIONS = frozenset({"highest", "lowest"})
-# The task vocabulary says which side, never how far: the semantic contract has no
-# distance for an arm placement, so the Brain fixes one clearance and the planning
-# round is not asked to invent it.
+# Historical fallback for a side constraint without an explicit distance.
 PLACEMENT_EDGE_OFFSET_M = 0.1
 # Control projects the *destination's own box* and releases one side of it, so the
 # landing of a ``put`` side request is always outside that box.  For a container that
@@ -73,6 +71,9 @@ SURFACE_CARRY_RETRACT_M = 0.10
 
 
 class AtomicPlanValidator:
+    def __init__(self, assets=None):
+        self.assets = assets
+
     @timed("planning.atomic.validate", component="brain.planning")
     def validate(self, commands: AtomicCommandsFile, task: GroundedTask, scene: SceneConfig | None = None,
                  *, held_object=None) -> AtomicCommandsFile:
@@ -182,6 +183,15 @@ class AtomicPlanValidator:
                 placement = placement_for_operation.get(position)
                 self._check_placement_relation(placement)
                 side = self._placement_direction(placement)
+                explicit = placement is not None and placement.offset is not None
+                exact = None
+                if explicit:
+                    if scene is None:
+                        self.fail("placement_offset_scene_missing", "Explicit placement requires a bound scene")
+                    if category.casefold() in SURFACE_CATEGORIES and side in PUT_LATERAL_DIRECTIONS:
+                        self.fail("atomic_placement_endpoint_unsupported", "A relative hand motion cannot certify this endpoint")
+                    from ..scene.placement_offset import control_landing
+                    exact = control_landing(placement, scene, self.assets, held, target)
                 if (side in PUT_LATERAL_DIRECTIONS
                         and category.casefold() in SURFACE_CATEGORIES):
                     # A horizontal side onto a surface has no ``put`` in this dialect;
@@ -190,7 +200,7 @@ class AtomicPlanValidator:
                     # offsets the surface's own box along Z and releases in the air.
                     expanded[index] = self._surface_carry(command.command_id, side, held)
                 else:
-                    replacement = self._pin_placement(command, placement)
+                    replacement = self._pin_placement(command, placement, exact)
                     if replacement is not None:
                         pinned[index] = replacement
                 open_interaction[target] = skill
@@ -202,7 +212,7 @@ class AtomicPlanValidator:
                     self.fail("atomic_plan_release_without_grasp",
                               f"第 {index + 1} 条 release 之前夹爪握住的是 {held}，不是 {target}")
                 held = None
-                actions[position].add("put")
+                actions[position].add("release")
             elif skill is AtomicSkillName.RETREAT:
                 action = open_interaction.pop(target, None)
                 if action is None:
@@ -228,10 +238,15 @@ class AtomicPlanValidator:
         if missing:
             self.fail("atomic_plan_operation_coverage_mismatch",
                       "以下 operation 没有任何对应命令: " + ",".join(sorted(missing)))
-        required_actions = {"pick_and_place": "put", "grasp": "pick", "release": "put",
+        required_actions = {"pick_and_place": "put", "grasp": "pick", "release": "release",
                             "open": "pull", "close": "push"}
         for position, operation in enumerate(operations):
             required = required_actions.get(operation.task_type)
+            if operation.task_type == "release" and (
+                    position in destination_for_operation or "put" in actions[position]):
+                required = "put"
+            if operation.task_type == "grasp" and actions[position].intersection({"release", "put"}):
+                self.fail("atomic_plan_operation_incomplete", f"{operation.operation_id} 未保持抓取")
             # A grasp of the already-held object is an idempotent semantic action.
             already_held = (operation.task_type == "grasp" and held_object is not None
                             and bindings.get(operation.target or operation.source) == [held_object])
@@ -331,18 +346,18 @@ class AtomicPlanValidator:
                          f"控制端 put 无法表达 {declared} 方向的落点")
 
     @classmethod
-    def _pin_placement(cls, command, placement):
+    def _pin_placement(cls, command, placement, exact=None):
         """Make the ``put`` offset say exactly what the task asked for.
 
         Control reads a lateral relation as an instruction -- it projects the
         destination box and releases that one side out -- so an offset the task
         never requested has to go, and one it did request has to survive even when
         the planning round leaves it out.  The distance is never the model's call:
-        the task vocabulary has no distance for a placement.
+        explicit measurements come from the grounded operation.
         """
         current = command.parameters
         declared = cls._placement_direction(placement)
-        expected = (None, None) if declared is None else (declared, PLACEMENT_EDGE_OFFSET_M)
+        expected = exact or ((None, None) if declared is None else (declared, PLACEMENT_EDGE_OFFSET_M))
         if (current.relation, current.distance_m) == expected:
             return None
         return command.model_copy(update={"parameters":

@@ -11,6 +11,7 @@ from .scene_edit_rules import (
     LAYOUT_OPERATIONS, PROPERTY_OPERATIONS, FRAME_OPERATIONS, DISTANCE_FIELDS, REQUIRED, RELATION_PAIR,
 )
 from .arrangement import ArrangementSpec
+from .measured_length import MeasuredLength, PlacementOffset
 
 class TurnStatus(StrEnum):
     ACCEPTED = "accepted"
@@ -55,6 +56,7 @@ class PlacementGoal(BaseModel):
     ]
     reference: str = Field(min_length=1)
     region: str | None = None
+    offset: PlacementOffset | None = None
 
 
 _SCENE_LAYOUT_RELATION_ALIASES = {
@@ -81,10 +83,12 @@ class SceneEditIntent(BaseModel):
     placement_region: TabletopRegion | None = None
     target: str = Field(min_length=1)
     placement_goal: PlacementGoal | None = None
+    placement_offset: PlacementOffset | None = None
     relation: SceneLayoutRelation | None = None
     reference: str | None = None
     properties: dict[str, str | float | bool] = Field(default_factory=dict)
     direction: Direction | None = None
+    measurement: MeasuredLength | None = None
     distance_m: float | None = Field(default=None, gt=0, le=2)
     motion_scale: MotionScale | None = None
     coordinate_frame: Literal["world", "object_local"] = "world"
@@ -193,6 +197,11 @@ class SceneEditIntent(BaseModel):
             raise ValueError("scene_edit_placement_goal_conflict")
         if reference is not None and reference != goal.get("reference"):
             raise ValueError("scene_edit_placement_goal_conflict")
+        if goal.get("offset") is not None:
+            if (values.get("placement_offset") is not None and
+                    PlacementOffset.model_validate(values["placement_offset"]) != PlacementOffset.model_validate(goal["offset"])):
+                raise ValueError("scene_edit_placement_goal_conflict")
+            values["placement_offset"] = goal["offset"]
         values["relation"] = goal.get("relation")
         values["reference"] = goal.get("reference")
         if goal.get("region") is not None:
@@ -214,6 +223,10 @@ class SceneEditIntent(BaseModel):
     @model_validator(mode="after")
     def paired_relation(self):
         import math
+        if self.placement_offset and (self.operation not in {"add", "move_relative", "update"}
+                or self.relation not in {"left_of","right_of","front_of","behind","above","below"}
+                or self.placement_region or not self.reference):
+            raise ValueError("placement_offset_direction_required")
         required = REQUIRED.get(self.operation, ())
         if ("posture" in required) != (self.posture is not None):
             raise ValueError("scene_edit_posture_required_or_forbidden")

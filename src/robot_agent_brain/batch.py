@@ -22,6 +22,7 @@ class BatchCase(BaseModel):
     instruction: str
     scene: str | None = None
     expected: Expected = Field(default_factory=Expected)
+    response_language: Literal["zh-CN","en-US"] | None = None
     continue_after_failure: bool = False
 
 
@@ -30,6 +31,7 @@ class BatchSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = None
     scene: str | None = None
+    response_language: Literal["zh-CN","en-US"] | None = None
     instructions: list[str] = Field(min_length=1)
     # Optional matrix metadata is authored by the test designer, not needed
     # to execute a session.  Keeping it outside the required input contract
@@ -120,33 +122,47 @@ def load_batch_input(path):
             names.add(name)
             normalized.append(session.model_copy(update={"name": name}))
         return {"kind": "sessions", "path": path, "sessions": normalized}
+    if path.suffix.lower() == ".jsonl" and isinstance(document, dict):
+        return {"kind": "legacy", "path": path, "cases": [BatchCase.model_validate(document)]}
     if isinstance(document, list):
         cases = [BatchCase.model_validate(item) for item in document]
         return {"kind": "legacy", "path": path, "cases": cases}
     raise ValueError("batch_input_requires_sessions_or_jsonl")
 
 
-def run_batch(app, path):
+def run_batch(app, path, *, expectations=None, response_language=None):
+    from .batch_expectations import load_expectations, semantic_stats
+    from .batch_oracle import evaluate_turn
     loaded = load_batch_input(path)
+    sidecar = load_expectations(expectations, loaded)
+    turn_counts = {}
     path = loaded["path"]
     if loaded["kind"] == "sessions":
         cases = []
         for session in loaded["sessions"]:
             for turn, instruction in enumerate(session.instructions, 1):
                 cases.append(BatchCase(case_id=f"{session.name}-{turn:04d}", session_group=session.name,
-                                       instruction=instruction, scene=session.scene if turn == 1 else None))
+                                       response_language=session.response_language, instruction=instruction, scene=session.scene if turn == 1 else None))
     else:
         cases = loaded["cases"]
     if len({case.case_id for case in cases}) != len(cases):
         raise ValueError("batch_duplicate_case_id")
     sessions, failed_groups, results = {}, set(), []
     for case in cases:
+        turn_counts[case.session_group] = turn_counts.get(case.session_group, 0) + 1
+        item = sidecar.get((case.session_group, turn_counts[case.session_group]))
         if case.session_group in failed_groups and not case.continue_after_failure:
-            results.append({"case_id":case.case_id,"status":"skipped","reason":"session dependency failed"})
+            results.append({"case_id":item.case_id if item else case.case_id, **({"pair_id":item.pair_id} if item else {}),"status":"skipped","reason":"session dependency failed"})
             continue
         session_id = sessions.setdefault(case.session_group, uuid.uuid4().hex)
         scene_path = (path.parent / case.scene).resolve() if case.scene else None
-        report = app.handle(case.instruction, session_id=session_id, scene_path=scene_path)
+        locale = (item.response_language if item else None) or case.response_language or response_language
+        before = None
+        if item:
+            from .adapters.scene_file_codec import SceneFileCodec
+            before = SceneFileCodec().load(scene_path) if scene_path else app.get_session(session_id).scene
+        report = app.handle(case.instruction, session_id=session_id, scene_path=scene_path,
+                            **({"response_language":locale} if locale else {}))
         failures = []
         expected = case.expected
         for field in ("turn_kind", "run_status"):
@@ -165,12 +181,26 @@ def run_batch(app, path):
                 actual = actual.get(component) if isinstance(actual, dict) else None
             if actual != wanted:
                 failures.append(dotted)
-        if report.run_status != "success" or failures:
-            failed_groups.add(case.session_group)
+        oracle = None
+        if item:
+            outcome = ("clarification_required" if report.turn_status == "clarification_required" else
+                       {"commands_exported":"plan_ready"}.get(report.delivery_status, report.delivery_status))
+            oracle = evaluate_turn(expected={**item.assertions, "require_route_evidence": True}, expected_outcome=item.expected_outcome, before_scene=before,
+                after_scene=app.get_session(session_id).scene, result={**values, "outcome":outcome}, role_mapping=item.roles)
+            if locale:
+                oracle["checks"].append({"name": "response_locale", "passed": values.get("response_language") == locale})
+            failures.extend(oracle["errors"])
+            if item.expected_outcome != outcome or locale and values.get("response_language") != locale:
+                failures.append("unexpected_outcome_or_language")
         passed = not failures and (report.run_status == "success" or expected.run_status == report.run_status)
-        results.append({"case_id":case.case_id,"status":"passed" if passed else "failed",
+        if item:
+            passed = not failures
+        if failures or (not item and report.run_status != "success"):
+            failed_groups.add(case.session_group)
+        results.append({"case_id":item.case_id if item else case.case_id, **({"pair_id":item.pair_id,"oracle":oracle} if item else {}),
+                        "status":"passed" if passed else "failed",
                         "failures":failures,"report":values})
-    summary = {"provider":app.config.provider,"cases":results,
+    summary = {"semantic_statistics":semantic_stats(results), "provider":app.config.provider,"cases":results,
                "totals":{name:sum(r["status"] == name for r in results) for name in ("passed","failed","skipped")}}
     directory = Path(app.config.output_dir).resolve() / ("batch-" + uuid.uuid4().hex)
     directory.mkdir(parents=True)

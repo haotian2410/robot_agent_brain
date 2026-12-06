@@ -160,7 +160,10 @@ def build_atomic_skill_reference_tables() -> str:
 # migration/reference material, but are deliberately not concatenated here:
 # fragment order previously made duplicate rules compete and caused Qwen to
 # emit a legacy scene_edit envelope.
-TASK_UNDERSTANDING_PROMPT = _load_prompt("task_understanding_clean_v3.txt") + build_spatial_reference_tables()
+from ..contracts.measured_length import unit_table
+
+TASK_UNDERSTANDING_PROMPT = (_load_prompt("task_understanding_clean_v3.txt")
+                             + "\n" + unit_table() + "\n" + build_spatial_reference_tables())
 LAYOUT_CENTERS_PROMPT = _load_prompt("layout_centers_v2.txt")
 LAYOUT_PLANNING_PROMPT = _load_prompt("layout_planning_v1.txt")
 ARM_ASSIGNMENT_PROMPT = _load_prompt("arm_assignment_v1.txt")

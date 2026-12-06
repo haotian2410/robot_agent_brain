@@ -122,7 +122,7 @@ def _expand(name, arm, other, args, graphs, path):
             yield side, {"skill_name": call.skill, "parameters": parameters}, child_path
 
 
-def _placement(op, bindings, contract, rows, destination):
+def _placement(op, bindings, contract, rows, destination, geometry=None):
     """Retain the terminal placement semantics even when a transfer is inserted."""
     if op.placement_target is None:
         return
@@ -135,11 +135,20 @@ def _placement(op, bindings, contract, rows, destination):
         from .atomic_plan_validator import AtomicPlanValidator, PLACEMENT_EDGE_OFFSET_M
         AtomicPlanValidator._check_placement_relation(op.placement_target)
         side = AtomicPlanValidator._placement_direction(op.placement_target)
-        landing = next((step for _, step, _ in reversed(rows) if step["skill_name"] == "put"), None)
+        final = next(((side, step) for side, step, _ in reversed(rows) if step["skill_name"] == "put"), None)
+        landing = final[1] if final else None
         if landing is None or landing["parameters"].get("target") != destination:
             raise ValueError("task_recipe_destination_mismatch")
         if side is not None:
-            landing["parameters"].update(relation=side, distance_m=PLACEMENT_EDGE_OFFSET_M)
+            length = PLACEMENT_EDGE_OFFSET_M
+            if op.placement_target.offset:
+                from ..scene.placement_offset import control_landing
+                scene, profile, assets = geometry
+                side, length = control_landing(op.placement_target, scene, assets, bindings[op.source],
+                    destination, profile.setup.arms[final[0]].robot_object_id)
+                if "distance_m" not in contract.skills["put"].parameters_schema.get("properties", {}):
+                    raise ValueError("control_operation_semantics_unexpressible: put.distance_m")
+            landing["parameters"].update(relation=side, distance_m=length)
         return
     rule = contract.operation_semantics.get("pick_and_place")
     if rule is None:
@@ -155,6 +164,9 @@ def _placement(op, bindings, contract, rows, destination):
                    if role == "destination_object_id"):
             raise ValueError("task_recipe_destination_mismatch")
         for key, path in rule.parameter_bindings.get(step["skill_name"], {}).items():
+            if (op.placement_target.offset and path in {"placement_target", "placement_target.offset"}
+                    and not contract.supports_offset_payload(step["skill_name"], key, path)):
+                raise ValueError("control_operation_semantics_unexpressible: placement_target.offset")
             if path == "placement_target":
                 step["parameters"][key] = placement
                 covered.update(placement)
@@ -188,7 +200,7 @@ def _apply_effect(held, side, step, contract, *, receiving_handoff=False):
         held[side] = None
 
 
-def _compile_parent(op, names, args, primary, contract, graphs, facts, held, dependencies, out, bindings, scene_ids):
+def _compile_parent(op, names, args, primary, contract, graphs, facts, held, dependencies, out, bindings, scene_ids, geometry=None):
     other = "right" if primary == "left" else "left"
     obj = args["object"]
     count = 0
@@ -210,7 +222,7 @@ def _compile_parent(op, names, args, primary, contract, graphs, facts, held, dep
             raise ValueError("task_recipe_common_site_is_final_destination")
         rows = list(_expand(name, primary, other, args, graphs, [name]))
         if name in {"PlaceOn", "PutTransmit"}:
-            _placement(op, bindings, contract, rows, args["destination"])
+            _placement(op, bindings, contract, rows, args["destination"], geometry)
         poured = False
         deposits = []
         for side, step, path in rows:
@@ -325,7 +337,7 @@ def plan_dual_turn(*, task, scene, profile, revision, runtime, contract, request
     trace = planner.last_trace = PlanningTrace(planner.mode, used_planner=mode)
     if not cooperative:
         commands = plan_v4(request_id=request_id, task=task, scene=scene, profile=profile, revision=revision,
-                           runtime=runtime, skill_contract=contract, provider=planner.provider, recipe=recipe, trace=trace)
+                           runtime=runtime, skill_contract=contract, provider=planner.provider, recipe=recipe, trace=trace, assets=getattr(planner, "assets", None))
         return task, commands, trace, audit
 
     if (task.scene_id, task.scene_version) != (scene.scene_id, scene.scene_version):
@@ -374,7 +386,8 @@ def plan_dual_turn(*, task, scene, profile, revision, runtime, contract, request
                 trace.model_calls += 1
                 if choice.recipes != names:
                     raise ValueError("task_recipe_selection_invalid: " + op.operation_id)
-            _compile_parent(op, names, args, primary, contract, graphs, facts, held, dependencies, out, bindings, scene_ids)
+            _compile_parent(op, names, args, primary, contract, graphs, facts, held, dependencies, out, bindings, scene_ids,
+                            (scene, profile, getattr(planner, "assets", None)))
             selections.append({"operation_id": op.operation_id, "recipes": names, "bindings": args,
                                "reachability": [row.model_dump() for row in transfers.values()]})
             audit.append({"operation_id": op.operation_id, "primary": primary,
@@ -389,7 +402,7 @@ def plan_dual_turn(*, task, scene, profile, revision, runtime, contract, request
             subtrace = PlanningTrace(planner.mode, used_planner=ordinary_mode)
             fragment = plan_v4(request_id=request_id, task=standalone, scene=scene, profile=profile, revision=revision,
                                runtime=projected, skill_contract=contract, provider=planner.provider, recipe=recipe,
-                               trace=subtrace)
+                               trace=subtrace, assets=getattr(planner, "assets", None))
             trace.model_calls += subtrace.model_calls
             steps = [c.model_dump(include={"skill_name", "parameters"}) for c in fragment.commands]
             for step in steps:

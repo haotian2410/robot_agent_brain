@@ -1,0 +1,325 @@
+{
+  "source_sha256": "419d8f9faeae61fcf3caa6b35221c05fe3da6440323803a63884e66ccd404709",
+  "turns": [
+    {
+      "assertions": {
+        "count": 1,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r21-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "增加一个苹果",
+      "pair_id": "r21-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0021",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "direction": "right",
+        "distance_m": 0.05,
+        "operation": "translate",
+        "preserve_instance": true,
+        "preserve_orientation": true,
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r21-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把苹果向右移动5厘米",
+      "pair_id": "r21-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0021",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "count": 1,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r24-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "增加一个苹果",
+      "pair_id": "r24-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0024",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r24-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把它改成蓝色",
+      "pair_id": "r24-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0024",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "count": 2,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r26-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "增加两个苹果",
+      "pair_id": "r26-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0026",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "all_instances": true,
+        "count": 2,
+        "direction": "right",
+        "distance_m": 0.05,
+        "operation": "translate",
+        "preserve_instance": true,
+        "preserve_orientation": true,
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r26-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把它们向右移动5厘米",
+      "pair_id": "r26-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0026",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "count": 3,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r30-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "增加三个苹果",
+      "pair_id": "r30-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0030",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "selection": "leftmost",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r30-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把最左边的苹果改成蓝色",
+      "pair_id": "r30-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0030",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "count": 1,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "basket"
+      },
+      "case_id": "zh-r31-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "在桌面左前角加一个篮子",
+      "pair_id": "r31-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "basket": {
+          "semantic_name": "basket",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0031",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "count": 2,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r31-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "在桌面左后角和右后角各加一个苹果",
+      "pair_id": "r31-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0031",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "reference_role": "basket",
+        "route": "scene_edit",
+        "selection": "nearest",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r31-t3",
+      "expected_outcome": "scene_updated",
+      "instruction": "把离篮子最近的苹果改成蓝色",
+      "pair_id": "r31-t3",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        },
+        "basket": {
+          "semantic_name": "basket",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0031",
+      "turn": 3
+    },
+    {
+      "assertions": {
+        "count": 1,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "basket"
+      },
+      "case_id": "zh-r32-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "在桌面左前角加一个篮子",
+      "pair_id": "r32-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "basket": {
+          "semantic_name": "basket",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0032",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "count": 2,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r32-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "在桌面左后角和右后角各加一个苹果",
+      "pair_id": "r32-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0032",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "reference_role": "basket",
+        "route": "scene_edit",
+        "selection": "farthest",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r32-t3",
+      "expected_outcome": "scene_updated",
+      "instruction": "把离篮子最远的苹果改成蓝色",
+      "pair_id": "r32-t3",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        },
+        "basket": {
+          "semantic_name": "basket",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0032",
+      "turn": 3
+    }
+  ],
+  "version": 1
+}

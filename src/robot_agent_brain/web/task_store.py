@@ -38,6 +38,12 @@ class TaskStore:
         if "terminal" not in columns:
             self.db.execute("ALTER TABLE tasks ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0")
         session_columns = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
+        if "response_language" not in session_columns:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN response_language TEXT NOT NULL DEFAULT 'zh-CN'")
+        if "response_language" not in columns:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN response_language TEXT NOT NULL DEFAULT 'zh-CN'")
+        if "request_format" not in columns:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN request_format INTEGER NOT NULL DEFAULT 0")
         if "prefer_auto_resolve" not in session_columns:
             self.db.execute("ALTER TABLE sessions ADD COLUMN prefer_auto_resolve INTEGER NOT NULL DEFAULT 0")
         with self.lock, self.db:
@@ -107,6 +113,8 @@ class TaskStore:
     @staticmethod
     def _payload(task):
         value = task.model_dump(mode="json")
+        if "language" not in task.model_fields_set:
+            value.pop("language", None)
         # Keep the submitted Scene document lossless. Pydantic materializes the optional
         # scene_sub_version=0 when serializing a nested SceneConfig, which changes the JCS digest
         # before the worker re-reads the durable task and makes a valid browser snapshot look
@@ -119,11 +127,14 @@ class TaskStore:
         """Read a prior request without queueing it or adopting its old Scene."""
         fingerprint = digest(self._payload(task))
         with self.lock:
-            existing = self.db.execute("SELECT id,fingerprint FROM tasks WHERE session=? AND request_key=?",
+            existing = self.db.execute("SELECT id,fingerprint,request_format FROM tasks WHERE session=? AND request_key=?",
                                       (task.sessionID, task.clientRequestID)).fetchone()
             if existing is None:
                 return None
-            if existing["fingerprint"] != fingerprint:
+            accepted = {fingerprint}
+            if existing["request_format"] == 0 and "language" not in task.model_fields_set:
+                accepted.add(digest({**self._payload(task), "language": task.language}))
+            if existing["fingerprint"] not in accepted:
                 raise ValueError("idempotency_conflict")
             return self.get(existing["id"])
 
@@ -148,8 +159,11 @@ class TaskStore:
             if same_session_busy:
                 raise ValueError("task_busy")
             now = time.time()
-            cursor = self.db.execute("INSERT INTO tasks(session,request_key,fingerprint,payload,state,created,updated) VALUES (?,?,?,?,?,?,?)",
-                (task.sessionID,task.clientRequestID,fingerprint,json.dumps(value,ensure_ascii=False),"已创建",now,now))
+            locale = value.get("language") or binding["response_language"]
+            if "language" in value:
+                self.db.execute("UPDATE sessions SET response_language=? WHERE id=?", (locale, task.sessionID))
+            cursor = self.db.execute("INSERT INTO tasks(session,request_key,fingerprint,payload,state,created,updated,response_language,request_format) VALUES (?,?,?,?,?,?,?,?,1)",
+                (task.sessionID,task.clientRequestID,fingerprint,json.dumps(value,ensure_ascii=False),"已创建",now,now,locale))
             return self.get(cursor.lastrowid), True
 
     def get(self, identifier):

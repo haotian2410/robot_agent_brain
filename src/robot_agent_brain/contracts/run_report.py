@@ -26,6 +26,7 @@ class BrainRunReport(BaseModel):
     scene_commit_status: Literal["unchanged", "committed", "unknown"] = "unchanged"
     executed: bool = False
     execution: dict = Field(default_factory=dict)
+    response_language: Literal["zh-CN", "en-US"] = "zh-CN"
     reply: str = ""
     clarification_question: str | None = None
     provider: str

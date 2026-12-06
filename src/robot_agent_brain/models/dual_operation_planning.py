@@ -29,7 +29,9 @@ class DualOperationPlanningRequest(BaseModel):
         bindings = {entity.entity_id: entity.scene_object_id for entity in self.grounded_task.entities}
         for operation in self.operations:
             semantic = expected[operation.operation_id]
-            if (operation.kind != semantic.task_type.value or operation.arm != semantic.arm
+            if (operation.placement_target != (semantic.placement_target.model_dump(mode="json", exclude_none=True)
+                    if semantic.placement_target and semantic.placement_target.offset else None)
+                    or operation.kind != semantic.task_type.value or operation.arm != semantic.arm
                     or operation.depends_on != semantic.depends_on
                     or operation.source_object_id != bindings.get(semantic.source or semantic.target)
                     or operation.destination_object_id != bindings.get(semantic.destination_entity)

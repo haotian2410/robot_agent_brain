@@ -334,8 +334,12 @@ def test_a_release_needs_the_grip_on_that_very_object():
 def test_a_carry_and_release_closes_the_interaction_it_started():
     carry = ("move_to", {"target": "end_effector", "relation": "left", "distance_m": 0.1,
                          "planning_method": "linear", "keep_end_effector_orientation": True})
-    assert len(check([approach(), pick(), LIFT, carry, ("release", {"target": SOURCE}),
-                      retreat()]).commands) == 6
+    items = [approach(), pick(), LIFT, carry, ("release", {"target": SOURCE}), retreat()]
+    release_task = task([Operation(operation_id="op-1", task_type="release", target="a")])
+    assert len(check(items, release_task).commands) == 6
+    # An unreferenced displacement of the hand doesn't establish a landing in B.
+    with pytest.raises(BrainError, match="atomic_plan_operation_incomplete"):
+        check(items, placement_task())
 
 
 def scene_with_table(category):
@@ -367,3 +371,23 @@ def test_grasp_closes_at_current_grasp_pose():
     check([("move_to", {"target": SOURCE}), grasp], job)
     with pytest.raises(BrainError, match="atomic_plan_grasp_pose_missing"):
         check([approach(), grasp], job)
+
+
+def test_explicit_put_projects_table_side_to_rotated_robot_base():
+    from math import sqrt
+    from robot_agent_brain.contracts.measured_length import PlacementOffset
+    from robot_agent_brain.scene.placement_offset import control_landing
+    from test_query_scene_continuity import set_transform
+    scene = scene_with_table("container")
+    # The test supplies the registered arm ID to isolate its frame from the referent.
+    set_transform(scene, SOURCE, quaternion_xyzw=(0,0,sqrt(.5),sqrt(.5)))
+    placement = placement_task("left","relative_object").operations[0].placement_target
+    placement.offset = PlacementOffset(measurement=dict(operation_id="op-1",field="placement_offset",
+        clause="5 cm left of the tray",phrase="5 cm",value=5,unit="cm"))
+    assert control_landing(placement,scene,None,SOURCE,DESTINATION,SOURCE) == ("left",.05)
+    placement.offset = placement.offset.model_copy(update={"basis":"center_to_center"})
+    with pytest.raises(ValueError, match="geometry_missing"):
+        control_landing(placement,scene,None,SOURCE,DESTINATION,SOURCE)
+    placement.offset = placement.offset.model_copy(update={"basis":"edge_to_edge"})
+    with pytest.raises(ValueError, match="anchor_unsupported"):
+        control_landing(placement,scene,None,SOURCE,DESTINATION,SOURCE)

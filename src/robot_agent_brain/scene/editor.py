@@ -36,6 +36,9 @@ class SceneEditResult:
     adjusted_layout_spacing_m: float | None = None
 
 
+from .placement_offset import base_pose, edit_landing
+
+
 class SceneEditor:
     def __init__(self, assets, layout=None, *, seed=0, aliases=None, category_aliases=None,
                  scale_policy=None, scale_defaults=None, table_metadata_ref=None, layout_interiors=None,
@@ -478,7 +481,9 @@ class SceneEditor:
         group_pose = WorldTransform(tuple(center), ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
         ref_pose = world_transform(scene, reference.object_id_in_scene)
         ref_asset = facts.asset(reference, scene)
-        candidates = (self.layout.near_candidates(ref_pose, ref_asset, group, group_pose)
+        candidates = ([edit_landing(edit.relation, edit.placement_offset, ref_asset, ref_pose, group, group_pose,
+                        base_pose(scene) if edit.placement_offset.frame == "robot_base" else None)]
+                      if edit.placement_offset else self.layout.near_candidates(ref_pose, ref_asset, group, group_pose)
                       if edit.relation == "near" else
                       self.layout.relative_candidates(edit.relation, ref_pose, ref_asset, group, group_pose))
         for candidate in candidates:
@@ -502,6 +507,8 @@ class SceneEditor:
                     raise
                 continue
             return operations
+        if edit.placement_offset:
+            raise ValueError("scene_edit_layout_collision")
         return self._pack_relative_members(edit, matches, reference, scene)
 
     def _pack_relative_members(self, edit, matches, reference, scene):
@@ -581,7 +588,10 @@ class SceneEditor:
         facts, index = self._facts(), SceneIndex(scene)
         reference_world = world_transform(scene, reference.object_id_in_scene)
         reference_model, object_model = facts.asset(reference, scene), facts.asset(obj, scene)
-        if relation in {"left_of", "right_of", "front_of", "behind", "above", "below", "near"}:
+        if edit.placement_offset:
+            candidates = [edit_landing(relation, edit.placement_offset, reference_model, reference_world,
+                          object_model, current_world, base_pose(scene) if edit.placement_offset.frame == "robot_base" else None)]
+        elif relation in {"left_of", "right_of", "front_of", "behind", "above", "below", "near"}:
             if relation in {"left_of", "right_of", "front_of", "behind"} and facts.is_surface(reference, scene):
                 region = {"left_of": "left_half", "right_of": "right_half", "front_of": "front_half", "behind": "back_half"}[relation]
                 edit_workspace = self._scene_edit_workspace(scene, reference.object_id_in_scene, self.scale_defaults)
@@ -791,7 +801,10 @@ class SceneEditor:
         if reference is not None:
             reference_world = world_transform(scene, reference.object_id_in_scene)
             reference_model = facts.asset(reference, scene)
-            if relation in {"left_of", "right_of", "front_of", "behind"} and facts.is_surface(reference, scene):
+            if edit.placement_offset:
+                relation_candidates = [edit_landing(relation, edit.placement_offset, reference_model, reference_world,
+                    model, world, base_pose(scene) if edit.placement_offset.frame == "robot_base" else None)]
+            elif relation in {"left_of", "right_of", "front_of", "behind"} and facts.is_surface(reference, scene):
                 region = {"left_of": "left_half", "right_of": "right_half", "front_of": "front_half", "behind": "back_half"}[relation]
                 relation_candidates = self.layout.surface_candidates(reference_world, reference_model, model, world,
                     region=region, center_only=False,
@@ -817,7 +830,7 @@ class SceneEditor:
         rng = random.Random(f"{self.seed}:{identifier}")
         limit = defaults.max_attempts if defaults else max(2 * len(scene.objects) + 5, len(relation_candidates or ()))
         entry = None
-        for attempt in range(limit):
+        for attempt in range(1 if edit.placement_offset else limit):
             if reference is None:
                 # Bare scene additions are still tabletop edits: use the
                 # verified support AABB (or explicit scene-edit envelope),
@@ -869,14 +882,14 @@ class SceneEditor:
             ignored = {reference.object_id_in_scene} if relation in {"on", "inside"} and reference is not None else set()
             # Relative candidates are generated using this same policy gap.
             # Bootstrap's default packing gap must not veto every candidate.
-            overlap_clearance = 0 if relation == "on" else layout_gap
+            overlap_clearance = 0 if relation == "on" or edit.placement_offset else layout_gap
             if not self._overlaps(obj, candidate, clearance=overlap_clearance, ignore_ids=ignored):
                 return position
         # A valid geometric candidate existed before the editing envelope was
         # applied, but every one lay outside that envelope.  Preserve this
         # distinction for the Web/UI and batch oracle instead of reporting a
         # generic collision.
-        if reference is not None and relation in {"on", "left_of", "right_of", "front_of", "behind"}:
+        if not edit.placement_offset and reference is not None and relation in {"on", "left_of", "right_of", "front_of", "behind"}:
             unbounded = self.layout.surface_candidates(
                 reference_world, reference_model, model, world,
                 region=edit.placement_region if relation == "on" else (

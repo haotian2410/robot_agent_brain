@@ -330,7 +330,7 @@ def _check_new_object(expected: dict, before: dict[str, dict], after: dict[str, 
         target_by_role["__all__"] = list(added)
 
     for role_name, target_added in target_by_role.items():
-        expected_count = counts.get(role_name) if role_name != "__all__" else expected.get("count")
+        expected_count = counts.get(role_name, expected.get("count") if role_name == role else None) if role_name != "__all__" else expected.get("count")
         if expected_count is not None:
             ok = len(target_added) == int(expected_count)
             _append(checks, "added_object_count", ok, role=None if role_name == "__all__" else role_name,
@@ -476,6 +476,18 @@ def _check_transform_operation(expected: dict, before: dict[str, dict], after: d
     # pool (for example "最左边的苹果" among three apples).  The old oracle
     # treated the pool cardinality as the result cardinality and rejected a
     # valid single-instance patch before inspecting which object changed.
+    if expected.get("all_instances"):
+        count = expected.get("count")
+        candidates = dict(before_matches)
+        if not candidates or len(candidates) != count or set(candidates) != set(dict(after_matches)):
+            errors.append("target_set_mismatch")
+            return
+        single = {**expected, "all_instances": False}
+        for oid in candidates:
+            _check_transform_operation(single, {oid: before[oid]}, {oid: after[oid]}, role_mapping, checks, errors)
+        if any(before.get(oid) != after.get(oid) for oid in (before.keys() | after.keys()) - candidates.keys()):
+            errors.append("non_target_changed")
+        return
     selection = expected.get("selection")
     if selection and len(before_matches) == len(after_matches) and len(before_matches) > 1:
         before_by_id = dict(before_matches)
@@ -483,63 +495,28 @@ def _check_transform_operation(expected: dict, before: dict[str, dict], after: d
         common = set(before_by_id) & set(after_by_id)
         changed = [oid for oid in common
                    if _object_digest(before_by_id[oid]) != _object_digest(after_by_id[oid])]
-        if len(changed) == 1:
-            before_id = after_id = changed[0]
-            _append(checks, "selected_target_instance", True, role=role,
-                    selection=selection, candidate_count=len(before_matches), object_id=after_id)
-        elif not changed and expected.get("operation") == "update_properties":
-            # An idempotent color edit can legitimately commit a new scene
-            # version while leaving object JSON unchanged (for example the
-            # nearest apple is already red).  Prove the selected instance
-            # from the pre-scene geometry instead of reporting that no target
-            # changed.  Ties remain unprovable and are still rejected.
-            reference_matches = _find_by_role(before, expected.get("reference_role"), role_mapping)
-            positions = {oid: _vec(_transform(obj).get("position"))
-                         for oid, obj in before_matches}
-            reference_position = None
-            if reference_matches and len(reference_matches) == 1:
-                reference_position = _vec(_transform(reference_matches[0][1]).get("position"))
-            selected_id = None
-            if selection in {"leftmost", "rightmost", "frontmost", "backmost"}:
-                axis, choose = {"leftmost": (0, min), "rightmost": (0, max),
-                                "frontmost": (1, max), "backmost": (1, min)}[selection]
-                values = {oid: pos[axis] for oid, pos in positions.items() if pos is not None}
-                if values:
-                    extreme = choose(values.values())
-                    matches = [oid for oid, value in values.items() if _close(value, extreme, 1e-9)]
-                    if len(matches) == 1:
-                        selected_id = matches[0]
-            elif selection in {"nearest", "farthest"} and reference_position is not None:
-                values = {oid: math.dist(pos[:2], reference_position[:2])
-                          for oid, pos in positions.items() if pos is not None}
-                if values:
-                    choose = min if selection == "nearest" else max
-                    extreme = choose(values.values())
-                    matches = [oid for oid, value in values.items() if _close(value, extreme, 1e-9)]
-                    if len(matches) == 1:
-                        selected_id = matches[0]
-            requested = str(expected.get("color") or "").upper()
-            color_aliases = {"BLUE": "#0000FF", "GREEN": "#00FF00", "RED": "#FF0000"}
-            requested = color_aliases.get(requested, requested)
-            if selected_id is not None:
-                actual = _component(after_by_id[selected_id], "MeshRenderer") or {}
-                if str(actual.get("forceOverrideColor", "")).upper() == requested:
-                    before_id = after_id = selected_id
-                    _append(checks, "selected_target_instance", True, role=role,
-                            selection=selection, candidate_count=len(before_matches),
-                            object_id=selected_id, idempotent=True)
-                else:
-                    selected_id = None
-            if selected_id is None:
-                _append(checks, "selected_target_instance", False, role=role,
-                        selection=selection, candidate_count=len(before_matches), changed_ids=changed)
-                errors.append("selected_target_instance")
-                return
-        else:
-            _append(checks, "selected_target_instance", False, role=role,
-                    selection=selection, candidate_count=len(before_matches), changed_ids=changed)
+        positions = {oid: _vec(_transform(obj).get("position")) for oid, obj in before_matches}
+        axes = {"leftmost": (0, min), "rightmost": (0, max), "frontmost": (1, max), "backmost": (1, min)}
+        values = {}
+        if selection in axes and all(positions.values()):
+            axis, choose = axes[selection]
+            values = {oid: point[axis] for oid, point in positions.items()}
+        elif selection in {"nearest", "farthest"} and all(positions.values()):
+            refs = _find_by_role(before, expected.get("reference_role"), role_mapping)
+            point = _vec(_transform(refs[0][1]).get("position")) if len(refs) == 1 else None
+            if point is not None:
+                choose = min if selection == "nearest" else max
+                values = {oid: math.dist(pos[:2], point[:2]) for oid, pos in positions.items()}
+        selected = [oid for oid, value in values.items() if _close(value, choose(values.values()), 1e-9)]
+        ok = (len(selected) == 1 and selected[0] in common and set(before_by_id) == set(after_by_id)
+              and (changed == selected or not changed and expected.get("operation") == "update_properties"))
+        _append(checks, "selected_target_instance", ok, role=role, selection=selection,
+                candidate_count=len(before_matches), changed_ids=changed, selected_ids=selected,
+                object_id=selected[0] if ok else None, idempotent=not changed)
+        if not ok:
             errors.append("selected_target_instance")
             return
+        before_id = after_id = selected[0]
     elif len(before_matches) == 1 and len(after_matches) == 1:
         before_id, before_obj = before_matches[0]
         after_id, after_obj = after_matches[0]
@@ -608,7 +585,9 @@ def _check_transform_operation(expected: dict, before: dict[str, dict], after: d
         pose_ok = before_pose.get("position") == after_pose.get("position") and before_pose.get("quaternion_xyzw") == after_pose.get("quaternion_xyzw")
         color = _component(after_obj, "MeshRenderer") or {}
         requested = expected.get("color")
-        color_ok = str(color.get("forceOverrideColor", "")).upper() == str(requested or "").upper() or (requested in {"blue", "green", "red"} and str(color.get("forceOverrideColor", "")).upper() in {"#0000FF", "#00FF00", "#FF0000"})
+        aliases = {"BLUE": "#0000FF", "GREEN": "#00FF00", "RED": "#FF0000", "YELLOW": "#FFFF00"}
+        value = str(requested or "").upper()
+        color_ok = bool(value) and str(color.get("forceOverrideColor", "")).upper() == aliases.get(value, value)
         _append(checks, "color_override", color_ok, expected_color=requested, actual_color=color.get("forceOverrideColor"))
         _append(checks, "pose_preserved", pose_ok)
         if not color_ok:
@@ -759,7 +738,13 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
         if not ok:
             errors.append("scene_changed_when_unchanged_expected")
     elif expected_outcome in {"scene_updated", "plan_ready", "robot_setup_updated", "semantic_accepted"}:
-        if expected_outcome != "semantic_accepted":
+        if expected_outcome == "plan_ready":
+            initial = bool(result.get("scene_created") and not before)
+            ok = (changed and bool(after)) if initial else (before_scene is not None and after_scene is not None and not changed)
+            _append(checks, "initial_scene_created" if initial else "plan_scene_unchanged", ok)
+            if not ok:
+                errors.append("plan_scene_identity_mismatch")
+        elif expected_outcome != "semantic_accepted":
             ok = changed
             _append(checks, "scene_changed", ok, actual_outcome=actual)
             if not ok:
@@ -769,6 +754,8 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
         if result.get("executed", False) is not False:
             errors.append("executed_not_false")
 
+    if expected.get("route") and (result.get("turn_kind") is not None or expected.get("require_route_evidence")) and expected["route"] != result["turn_kind"]:
+        errors.append("unexpected_route")
     allowed = expected.get("allowed_error_codes") or expected.get("error_codes") or []
     if allowed:
         code = _expected_error(result)
@@ -807,7 +794,29 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
         _check_robot_setup(expected, result, before_scene, after_scene, checks, errors)
 
     if expected_outcome == "plan_ready":
-        ok = isinstance(result.get("plan") or result.get("commands"), dict) or bool(result.get("artifacts"))
+        from .batch_expectations import plan_document
+        try:
+            plan = plan_document(result)
+            ok = result.get("executed") is False and actual == "plan_ready"
+            for constraint in expected.get("commands", []):
+                target = constraint.get("target_role")
+                matches = _find_by_role(before or after, target, role_mapping) if target else []
+                params = dict(constraint.get("parameters", {}))
+                if target and len(matches) != 1:
+                    errors.append("plan_target_role_ambiguous")
+                    continue
+                if target:
+                    params["target"] = int(matches[0][0])
+                found = any(row.get("skill_name") == constraint["skill_name"]
+                    and (not constraint.get("arm") or row.get("arm") == constraint["arm"])
+                    and all(row.get("parameters", {}).get(k) == v for k,v in params.items())
+                    for row in plan["commands"])
+                _append(checks, "plan_command", found, skill=constraint["skill_name"], target_role=target, parameters=params)
+                if not found:
+                    errors.append("plan_command_mismatch")
+        except (ValueError, OSError, TypeError) as exc:
+            ok = False
+            errors.append(str(exc).splitlines()[0])
         _append(checks, "plan_artifact_present", ok)
         if not ok:
             errors.append("plan_artifact_present")

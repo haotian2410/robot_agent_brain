@@ -67,6 +67,51 @@ def wire(report):
     return json.loads(Path(report.artifacts["commands"]).read_text(encoding="utf-8"))
 
 
+def release_at_source(content):
+    source = content["operations"][0]["role_object_ids"]["source"]
+    return {"commands": [
+        {"command_id": str(index), "skill_name": skill, "parameters": {"target": source}}
+        for index, skill in enumerate(("approach", "pick", "release", "retreat"), 1)
+    ]}
+
+
+def duplicate_retreat(content):
+    plan = answer_for(content)
+    plan["commands"].append({**plan["commands"][-1], "command_id": "8"})
+    return plan
+
+
+def test_source_release_cannot_deliver_a_destination(tmp_path):
+    app, _, _ = app_with_responses(tmp_path, [UNDERSTANDING, release_at_source, release_at_source])
+    report = app.handle("把苹果放进篮子", session_id="wrong_landing")
+    assert report.error and report.error.code == "atomic_plan_operation_incomplete"
+    assert "commands" not in report.artifacts and not report.executed
+
+
+def test_recipe_fallback_exports_a_single_valid_document(tmp_path):
+    app, _, requests = app_with_responses(tmp_path, [UNDERSTANDING, duplicate_retreat, duplicate_retreat])
+    report = app.handle("把苹果放进篮子", session_id="fallback")
+    assert report.run_status == "success", report.error
+    assert report.metrics["planner_used"] == "recipe" and not report.executed
+    assert [c["parameters"]["target"] for c in wire(report)["commands"] if c["skill_name"] == "put"] == [
+        payload_content(requests[1])["operations"][0]["role_object_ids"]["destination"]]
+    validation = json.loads((Path(report.artifacts["debug"]) / "skill_plan_validation.json").read_text())
+    assert validation["attempted_planner"] == "qwen"
+    assert validation["model_attempts"] == len(requests) - 1
+    assert "retreat_without_interaction" in validation["fallback_reason"]
+
+
+def test_failed_recipe_retains_both_diagnostics(tmp_path, monkeypatch):
+    from robot_agent_brain.planning import atomic_planner
+    monkeypatch.setattr(atomic_planner, "expand_atomic_plan", lambda *_: [])
+    app, _, _ = app_with_responses(tmp_path, [UNDERSTANDING, duplicate_retreat, duplicate_retreat])
+    report = app.handle("把苹果放进篮子", session_id="fallback_failure")
+    assert report.error and "commands" not in report.artifacts
+    validation = json.loads((Path(report.artifacts["debug"]) / "skill_plan_validation.json").read_text())
+    assert "retreat_without_interaction" in validation["fallback_reason"]
+    assert not validation["valid"] and validation["error"]
+
+
 @pytest.mark.parametrize("mode,count,used", [("recipe", 1, "recipe"), ("auto", 1, "recipe"), ("qwen", 2, "qwen")])
 def test_http_two_stage_integration_and_commands_schema(tmp_path, mode, count, used):
     app, provider, requests = app_with_responses(tmp_path, [UNDERSTANDING, answer_for], mode=mode)

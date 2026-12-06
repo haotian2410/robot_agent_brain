@@ -82,7 +82,7 @@ def compact_edit(entity):
 
 
 def test_live_schema_cannot_emit_untrusted_exclusions_or_reference_flags():
-    schema=reference_schema(compact_schema(),'把这些苹果改色 [dialogue_ref_set=apple]',compact=True)
+    schema=reference_schema(compact_schema(),'把这些苹果改色',compact=True, markers={'dialogue_ref_set':['apple']})
     for entity in [wire_entity(exclude_scene_object_ids=[8]),
                    wire_entity(semantic_name='banana',dialogue_ref=True),
                    wire_entity(semantic_name='banana',dialogue_ref_set=True)]:
@@ -320,3 +320,32 @@ def test_counts_cannot_authorize_model_generated_member_ids():
         Draft202012Validator(schema).validate(compact_edit(wire_entity(scene_object_ids=[8,9])))
     permitted=reference_schema(compact_schema(),'把编号8的苹果改色',compact=True)
     Draft202012Validator(permitted).validate(compact_edit(wire_entity(scene_object_ids=[8])))
+
+
+def test_focus_handles_are_scoped_to_origin_turn_and_world_version():
+    from robot_agent_brain.models.request_schema import validate_reference_authority, explicit_scene_ids
+    from robot_agent_brain.models.qwen_http import QwenProviderError
+    from robot_agent_brain.session.dialogue_state import FocusTurn
+    scene = mixed_scene()
+    focus = DialogueState(last_entity_id=1, last_entity_ids=[1],
+        recent_focus=[FocusTurn(turn_id="first", scene_id=scene.scene_id, roles={"source":[1]})])
+    published = focus.published_focus(scene)
+    handle, = published
+    entity = {"entity_id":"a","semantic_name":published[handle]["names"][0],"focus_handle":handle}
+    value = {"entities":[entity]}
+    assert validate_reference_authority(value, "Pick it up", focus=published)["entities"][0]["scene_object_ids"] == [1]
+    assert "scene_object_ids" not in entity
+    independent = DialogueState(recent_focus=focus.recent_focus)
+    with pytest.raises(QwenProviderError):
+        validate_reference_authority(value, "Pick it up", focus=independent.published_focus(scene))
+    restored = DialogueState.model_validate_json(focus.model_dump_json())
+    assert restored.published_focus(scene) == published
+    new_scene = scene.model_copy(update={"scene_sub_version":scene.scene_sub_version+1})
+    with pytest.raises(QwenProviderError):
+        validate_reference_authority(value, "Pick it up", focus=focus.published_focus(new_scene))
+    with pytest.raises(QwenProviderError):
+        validate_reference_authority(value, "Pick up an apple", focus=published)
+    assert not explicit_scene_ids("Move it right 5 cm")
+    focus.incomplete_focus_set = True
+    with pytest.raises(ValueError, match="dialogue_reference_missing"):
+        focus.contextualize("Make them blue",scene)

@@ -10,6 +10,7 @@ class AtomicOperationIR(BaseModel):
     source_object_id: int | None = Field(default=None, ge=0)
     destination_object_id: int | None = Field(default=None, ge=0)
     reference_object_id: int | None = Field(default=None, ge=0)
+    placement_target: dict | None = None
     relation: str | None = None
     arm: Literal["left", "right"] | None = None
     depends_on: list[str] = Field(default_factory=list)

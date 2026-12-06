@@ -36,7 +36,8 @@ class SkillPlanningResult:
 
 
 class SkillPlannerRouter:
-    def __init__(self, *, mode, recipe_planner, model_provider, registry):
+    def __init__(self, *, mode, recipe_planner, model_provider, registry, assets=None):
+        self.assets = assets
         if mode not in {"recipe", "qwen", "auto"}:
             raise ValueError("planner_mode_invalid")
         self.mode, self.recipe, self.provider, self.registry = mode, recipe_planner, model_provider, registry
@@ -45,7 +46,7 @@ class SkillPlannerRouter:
     def plan_atomic(self, request_id, task, scene, *, held_object=None):
         """Route to the control atomic dialect; the semantic plan stays legacy-only."""
         from .atomic_planner import AtomicPlanner
-        planner = AtomicPlanner(mode=self.mode, provider=self.provider)
+        planner = AtomicPlanner(mode=self.mode, provider=self.provider, assets=self.assets)
         try:
             return planner.plan(request_id, task, scene, held_object=held_object)
         finally:

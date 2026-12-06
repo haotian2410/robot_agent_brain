@@ -22,6 +22,8 @@ FIELDS = dict(zip(
     strict=True,
 ))
 FIELDS.update({
+    "basis_source": "bz", "placement_offset": "pe", "offset": "of", "frame": "fr",
+    "measurement": "me", "field": "fd", "clause": "cs", "phrase": "qp", "focus_handle": "fh", "unit": "un", "value": "vl",
     "members": "mb", "selection_relations": "ls",
     "same_arm_group": "sg",
     "min_distinct": "nd", "min_count": "ql", "max_count": "qu",

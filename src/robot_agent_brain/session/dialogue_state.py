@@ -1,29 +1,95 @@
+import hashlib
+import uuid
 import re
 from typing import ClassVar
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..contracts.scene import SceneId
 from ..scene.component_access import SceneIndex
 from ..asset_name_normalization import canonical_name, asset_name_for_object
+
+class FocusTurn(BaseModel):
+    turn_id: str
+    scene_id: int
+    roles: dict[str, list[SceneId]]
+
 
 class DialogueState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     last_entity_id: SceneId | None = None
     last_entity_ids: list[SceneId] = Field(default_factory=list)
 
+    incomplete_focus_set: bool = False
+    focus_scope: str | None = None
+    recent_focus: list[FocusTurn] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def scope_restored_focus(self):
+        if self.recent_focus and not self.focus_scope:
+            self.focus_scope = uuid.uuid4().hex
+        return self
+
+    def published_focus(self, scene, *, aliases=None, assets=None):
+        if scene is None:
+            return {}
+        index = SceneIndex(scene)
+        known = {obj.object_id_in_scene: obj for obj in scene.objects}
+        entries = {}
+        for turn in reversed(self.recent_focus):
+            if turn.scene_id != scene.scene_id:
+                continue
+            for role, ids in turn.roles.items():
+                if not ids or len(ids) > 32 or not all(i in known for i in ids):
+                    continue
+                key = tuple(ids)
+                if key in entries:
+                    continue
+                names = [asset_name_for_object(known[i], index, assets, aliases) for i in ids]
+                entries[key] = dict(role=role, turn_id=turn.turn_id, ids=ids, names=names)
+        published = {}
+        for item in entries.values():
+            identity = (self.focus_scope, scene.scene_id, scene.scene_version, scene.scene_sub_version,
+                        item["turn_id"], item["role"], tuple(item["ids"]))
+            handle = "f" + hashlib.sha256(repr(identity).encode()).hexdigest()[:20]
+            published[handle] = item
+        return published
+
+    def remember(self, result, scene, turn_id, limit):
+        self.observe(result)
+        if scene is None or result.status != "accepted":
+            return
+        roles = {}
+        if result.focus_object_ids:
+            roles["focus"] = list(result.focus_object_ids)
+        if result.grounded_task:
+            task = result.grounded_task
+            entities = {e.entity_id: e.scene_object_ids for e in task.entities}
+            for role in ("source", "destination", "reference", "target"):
+                ids = [i for op in task.operations for i in entities.get(getattr(op, role, None), [])]
+                if ids:
+                    roles[role] = list(dict.fromkeys(ids))
+        if not roles:
+            return
+        if self.focus_scope is None:
+            self.focus_scope = uuid.uuid4().hex
+        if result.focus_object_ids:
+            self.incomplete_focus_set = False
+        self.recent_focus = [*self.recent_focus, FocusTurn(
+            turn_id=turn_id, scene_id=scene.scene_id, roles=roles)][-limit:]
+
     # What 「它」 refers to is settled by the previous turn, not by the scene, so the
     # pronouns are matched here rather than left to the model.  他/她 count as 它 because
     # that typo is what people actually type (and what the five-clause sentence used), and
     # the lookbehind keeps 其他/其它 -- "the others" -- out of the match.
-    PRONOUN_PLURAL: ClassVar[re.Pattern] = re.compile(r"它们|他们|她们|这些|那些")
-    PRONOUN_SINGULAR: ClassVar[re.Pattern] = re.compile(r"(?<!其)(?:它|他|她)(?!们)|刚才那个|这个物体|上一个物体")
+    PRONOUN_PLURAL: ClassVar[re.Pattern] = re.compile(r"它们|他们|她们|这些|那些|\b(?:them|these|those)\b", re.I)
+    PRONOUN_SINGULAR: ClassVar[re.Pattern] = re.compile(r"(?<!其)(?:它|他|她)(?!们)|刚才那个|这个物体|上一个物体|\bit\b|\bthe one (?:you |we )?just added\b|\b(?:this|that)(?: (?:one|object)\b|(?=\s*[.!?]?$))", re.I)
 
     @staticmethod
     def _exclusion_info(instruction):
-        for match in re.finditer(r"另一个|其他|其余|剩下", instruction):
+        for match in re.finditer(r"另一个|其他|其余|剩下|\bthe other\b|\bthe remaining(?: ones)?\b", instruction, re.I):
             suffix = re.split(r"[，。；;]", instruction[match.end():], maxsplit=1)[0]
             if re.search(r"不动|别动|不变|不修改|不要动|保持原样", suffix):
                 continue
-            return ("single" if match.group() == "另一个" else "all"), suffix
+            return ("single" if match.group() == "另一个" or match.group().lower() == "the other" and not re.match(r"\s+\w+s\b", suffix, re.I) else "all"), suffix
         return None, ""
 
     def contextualize(self, instruction, scene, *, aliases=None, assets=None):
@@ -31,6 +97,8 @@ class DialogueState(BaseModel):
         ids = self.last_entity_ids or ([self.last_entity_id] if self.last_entity_id is not None else [])
         plural = bool(self.PRONOUN_PLURAL.search(instruction))
         exclusion_kind, _ = self._exclusion_info(instruction)
+        if (plural or exclusion_kind == "all") and self.incomplete_focus_set:
+            raise ValueError("dialogue_reference_missing")
         if exclusion_kind:
             excluded = ([self.last_entity_id] if exclusion_kind == "single" else ids)
             if not excluded or any(i is None or i not in by_id for i in excluded):
@@ -44,7 +112,7 @@ class DialogueState(BaseModel):
         if not ids or any(i not in by_id for i in ids):
             # Demonstratives on the first turn may describe the visible
             # current scene; only a singular pronoun requires a prior binding.
-            if plural:
+            if plural and not ids and not re.search(r"\bthem\b", instruction, re.I):
                 return instruction
             raise ValueError("dialogue_reference_missing")
         if not plural and len(ids) != 1:
@@ -150,9 +218,22 @@ class DialogueState(BaseModel):
             subjects = {payload.target}
         else:
             subjects = {entity.entity_id for entity in entities}
+        # If the pronoun supplies the destination, only that slot may inherit focus.
+        destination_pronoun = re.search(
+            r"(?:beside|inside|onto|into|next to|on top of|(?:left|right|front) of|behind|on)\s+(?:it|them)\b"
+            r"|(?:放进|放入|放到|移到|挪到)(?:它|他|她)", turn.instruction, re.I)
+        if destination_pronoun:
+            if field in {"scene_edit", "task_intent"}:
+                subjects = {getattr(o, "destination", None) or getattr(o, "reference", None)
+                            for o in payload.operations}
+            elif field == "scene_query":
+                subjects = {payload.reference}
         changed = []
         for entity in entities:
             name = canonical_name(entity.semantic_name, aliases)
+            if entity.scene_object_ids:
+                changed.append(entity)
+                continue
             if entity.entity_id in subjects and name in plural:
                 entity = type(entity).model_validate({**entity.model_dump(), 'dialogue_ref': False,
                     'dialogue_ref_set': True, 'all_available': True, 'quantity_mode': 'all'})
@@ -174,6 +255,11 @@ class DialogueState(BaseModel):
                 continue
             if not ids or any(i not in known for i in ids):
                 raise ValueError("dialogue_reference_missing")
+            if entity.dialogue_ref and entity.semantic_name:
+                index = SceneIndex(scene)
+                name = asset_name_for_object(index.object(ids[0]), index, assets, aliases)
+                if canonical_name(entity.semantic_name, aliases) != name:
+                    raise ValueError("dialogue_reference_missing")
             # A plural focus can contain several asset kinds. An explicit
             # noun selects its subset; the destination is not that subset.
             if entity.dialogue_ref_set and entity.semantic_name:
@@ -202,10 +288,13 @@ class DialogueState(BaseModel):
             return
         deleted = set(result.deleted_object_ids)
         if deleted:
+            if deleted.intersection(self.last_entity_ids):
+                self.incomplete_focus_set = True
             ids = [i for i in (self.last_entity_ids or ([self.last_entity_id] if self.last_entity_id is not None else [])) if i not in deleted]
             self.last_entity_ids = ids
             self.last_entity_id = ids[0] if len(ids) == 1 else None
         if result.focus_object_ids is not None:
+            self.incomplete_focus_set = False
             ids = list(dict.fromkeys(i for i in result.focus_object_ids if i not in deleted))
             self.last_entity_ids = ids
             self.last_entity_id = ids[0] if len(ids) == 1 else None

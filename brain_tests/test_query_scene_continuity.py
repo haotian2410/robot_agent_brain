@@ -262,3 +262,29 @@ def test_default_support_fallback_is_explicit_and_geometry_checked():
     identifier = final.objects[-1].object_id_in_scene
     assert world_transform(final, identifier).position[2] == pytest.approx(.025)
     assert SceneIndex(final).semantic(identifier).support == 0
+
+
+@pytest.mark.parametrize("operation", ["add","move_relative"])
+def test_explicit_metric_endpoint_survives_edit_and_fails_atomically_outside_table(operation):
+    from robot_agent_brain.contracts.measured_length import PlacementOffset
+    assets = BrainConfig().load_assets()
+    scene = supported_scene()
+    source, ref = "apple", "banana"
+    def endpoint(cm):
+        phrase = f"{cm} cm"
+        return PlacementOffset(measurement=dict(operation_id="op-1",field="placement_offset",
+              clause=f"{phrase} left of the banana",phrase=phrase,value=cm,unit="cm"))
+    def run(cm):
+        return SceneEditor(assets).edit(edit_plan(operation,source,ref,relation="left_of",placement_offset=endpoint(cm)),scene)
+    before = scene.model_dump()
+    patch = run(5)
+    final = SceneManager(scene).apply_patch(patch)
+    oid = max(o.object_id_in_scene for o in final.objects) if operation == "add" else 1
+    facts = SpatialFactResolver(assets)
+    index = SceneIndex(final)
+    box = lambda i: world_bounds(facts.asset(index.object(i),final),world_transform(final,i))
+    low, high = box(oid)
+    assert (low[0]+high[0])/2 == pytest.approx(box(2)[0][0]-.05)
+    with pytest.raises(ValueError):
+        run(200)
+    assert scene.model_dump() == before

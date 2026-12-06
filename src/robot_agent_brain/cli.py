@@ -16,9 +16,11 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     for name in ("run", "chat", "batch"):
         cmd = commands.add_parser(name)
+        cmd.add_argument("--response-language", choices=["zh-CN", "en-US"])
         if name == "run":
             cmd.add_argument("instruction")
         if name == "batch":
+            cmd.add_argument("--expectations", help="Versioned per-turn expectations JSON")
             cmd.add_argument("--cases", required=True, help="测试矩阵 .xlsx、会话 .json 或旧版 .jsonl 路径")
             cmd.add_argument("--transport", choices=["direct", "service"], default="direct")
             cmd.add_argument("--agent-url", default="http://127.0.0.1:8500")
@@ -147,7 +149,7 @@ def main(argv=None):
                                         browser_id=args.browser_id, task_timeout=args.task_timeout,
                                         screenshot_required=not args.allow_missing_screenshots,
                                         output_dir=args.output_dir or "var/batch-runs")
-            summary, directory = runner.run(args.cases)
+            summary, directory = runner.run(args.cases, expectations=args.expectations, response_language=args.response_language)
             print(json.dumps({**summary, "output_dir": str(directory)}, ensure_ascii=False)
                   if args.json else f"{summary['totals']}\n{directory}")
             return 5 if summary["totals"]["blocked"] else (4 if summary["totals"]["failed"] else (2 if summary["totals"]["skipped"] else 0))
@@ -169,12 +171,12 @@ def main(argv=None):
         app = BrainApplication(config, provider=provider)
         if args.command == "batch":
             from .batch import run_batch
-            summary, path = run_batch(app, args.cases)
+            summary, path = run_batch(app, args.cases, expectations=args.expectations, response_language=args.response_language)
             print(json.dumps({**summary, "summary_path":str(path)}, ensure_ascii=False) if args.json
                   else f"Provider: {config.provider}\n{summary['totals']}\n{path}")
             return 4 if summary["totals"]["failed"] else (2 if summary["totals"]["skipped"] else 0)
         if args.command == "run":
-            report = app.handle(args.instruction, session_id=args.session, scene_path=args.scene)
+            report = app.handle(args.instruction, session_id=args.session, scene_path=args.scene, response_language=args.response_language)
             print(report.model_dump_json() if args.json else format_report(report))
             return exit_code(report)
         session_id = args.session or uuid.uuid4().hex
@@ -204,7 +206,7 @@ def main(argv=None):
                     app.load_scene(session_id, line[6:].strip())
                     print("场景已加载", file=sys.stderr)
                     continue
-                report = app.handle(line, session_id=session_id)
+                report = app.handle(line, session_id=session_id, response_language=args.response_language)
                 print(report.model_dump_json() if args.json else format_report(report))
             except (ValueError, OSError) as exc:
                 print(str(exc), file=sys.stderr)

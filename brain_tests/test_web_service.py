@@ -378,3 +378,35 @@ def test_empty_scene_bootstrap_is_only_allowed_before_session_initialization(tmp
     with pytest.raises(ValueError, match="browser_scene_identity_invalid"):
         service.validate_scene(empty, session)
     service.tasks.close()
+
+
+def test_effective_locale_pinned_per_queued_task_including_legacy_retry(tmp_path):
+    from robot_agent_brain.web.task_store import TaskStore
+    from robot_agent_brain.response_language import localize_public
+    store = TaskStore(tmp_path / "locale.sqlite")
+    scene = {}
+    def req(session, rid, **fields):
+        return StartTask(command="Pick it up", scene=scene, sceneDigest=digest(scene),
+                         browserID="browser",sessionID=session,clientRequestID=rid,**fields)
+    try:
+        sid = store.activate("browser")
+        first, _ = store.submit(req(sid,"old"))
+        assert first["response_language"] == "zh-CN"
+        store.update(first["id"], "任务完成", terminal=True)
+        second, _ = store.submit(req(sid,"en",language="en-US"))
+        store.update(second["id"], "任务完成", terminal=True)
+        third, _ = store.submit(req(sid,"inherit"))
+        assert second["response_language"] == third["response_language"] == "en-US"
+        assert store.get(first["id"])["response_language"] == "zh-CN"
+        with pytest.raises(ValueError,match="idempotency_conflict"):
+            store.matching_request(req(sid,"inherit",language="en-US"))
+        old = req(sid,"old")
+        store.db.execute("UPDATE tasks SET request_format=0, fingerprint=? WHERE id=?",
+                         (digest(dict(store._payload(old),language="en-US")), first["id"]))
+        assert store.matching_request(old)["id"] == first["id"]
+        for fields,word in [({"outcome":"plan_ready"},"No robot motion"),({"handoff_status":"prepared"},"4.1"),
+                            ({"execution_status":"unknown"},"unknown"),({"executed":True},"executed")]:
+            reply = localize_public(dict(fields), "en-US")
+            assert word in reply["reply"]
+    finally:
+        store.close()

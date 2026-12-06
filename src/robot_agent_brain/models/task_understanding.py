@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from ..semantics.motion_evidence import _extract_motion_spans, resolve_motion_evidence
+from ..semantics.motion_evidence import motion_bindings
+from ..contracts.measured_length import MeasuredLength
 from typing import Any, Protocol, Literal
 from ..contracts.robot_setup import RobotSetupRequest, RobotAssetSwitchRequest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -113,6 +114,7 @@ class ParseOperation(BaseModel):
     target: str | None = None
     reference: str | None = None
     motion_direction: Direction | None = None
+    measurement: MeasuredLength | None = None
     distance_m: float | None = Field(default=None, gt=0, le=2)
     motion_scale: MotionScale | None = None
     placement_target: PlacementTarget | None = None
@@ -136,6 +138,8 @@ class TaskEntityWire(TaskEntity):
     the wire boundary only; the canonical parser and every downstream stage
     see ``entity_id``/``semantic_name``.  No other legacy fields are accepted.
     """
+
+    focus_handle: str | None = Field(default=None, exclude=True)
 
     @model_validator(mode="before")
     @classmethod
@@ -173,6 +177,7 @@ class RobotOperationWire(BaseModel):
     target: str | None = None
     reference: str | None = None
     motion_direction: Direction | None = None
+    measurement: MeasuredLength | None = None
     distance_m: float | None = Field(default=None, gt=0, le=2)
     motion_scale: MotionScale | None = None
     placement_target: PlacementTarget | None = None
@@ -318,10 +323,8 @@ class TaskParseOutput(BaseModel):
         both = any(token in text for token in ("两只手各", "两臂分别", "用双臂分别", "both hands", "both arms must"))
         if both and self.arm_usage != "both_required" and {op.arm for op in self.operations} != {"left", "right"}:
             raise ValueError("task_semantic_invalid: arm_usage_required")
-        moves = [o for o in self.operations if o.type == TaskType.MOVE]
-        spans = resolve_motion_evidence(instruction, len(moves)) if moves else []
+        updates = motion_bindings(instruction, self.operations, "type")
         operation_values = []
-        span_index = 0
         for item in self.operations:
             values = item.model_dump(exclude={"type"})
             entity_counts = {entity.id: entity.count for entity in self.entities}
@@ -329,10 +332,7 @@ class TaskParseOutput(BaseModel):
             role_counts = [entity_counts.get(role, 1) for role in (item.source, item.target, item.destination, item.reference) if role]
             if values.get("assignment_mode") == "broadcast" and pairwise_clause and sum(count > 1 for count in role_counts) >= 2:
                 values["assignment_mode"] = "pairwise"
-            if item.type == TaskType.MOVE and spans:
-                span = spans[span_index]
-                span_index += 1
-                values.update(motion_direction=span.direction, distance_m=span.distance_m, motion_scale=span.motion_scale)
+            values.update(updates.get(len(operation_values), {}))
             operation_values.append(Operation(operation_id=f"op-{len(operation_values)+1}", task_type=item.type, **values))
         entity_ids = {item.id for item in self.entities}
         relations = [SpatialRelation(
@@ -463,10 +463,8 @@ class TaskParseWireOutput(BaseModel):
         both = any(token in text for token in ("两只手各", "两臂分别", "用双臂分别", "both hands", "both arms must"))
         if both and self.arm_usage != "both_required" and {op.arm for op in self.operations} != {"left", "right"}:
             raise ValueError("task_semantic_invalid: arm_usage_required")
-        moves = [o for o in self.operations if o.operation == TaskType.MOVE]
-        spans = resolve_motion_evidence(instruction, len(moves)) if moves else []
+        updates = motion_bindings(instruction, self.operations, "operation")
         operation_values = []
-        span_index = 0
         entity_counts = {entity.entity_id: entity.count for entity in self.entities}
         pairwise_clause = ("分别" in instruction or "一一对应" in instruction)
         for item in self.operations:
@@ -475,11 +473,7 @@ class TaskParseWireOutput(BaseModel):
                            (item.source, item.target, item.destination, item.reference) if role]
             if values.get("assignment_mode") == "broadcast" and pairwise_clause and sum(count > 1 for count in role_counts) >= 2:
                 values["assignment_mode"] = "pairwise"
-            if item.operation == TaskType.MOVE and spans:
-                span = spans[span_index]
-                span_index += 1
-                values.update(motion_direction=span.direction, distance_m=span.distance_m,
-                              motion_scale=span.motion_scale)
+            values.update(updates.get(len(operation_values), {}))
             operation_index = len(operation_values)
             try:
                 operation_values.append(Operation(operation_id=f"op-{operation_index+1}",
@@ -686,6 +680,9 @@ def _normalize_scene_edit_layout_output(value: dict[str, Any], instruction: str)
             operations.append(raw)
             continue
         item = dict(raw)
+        if item.get("placement_offset") or (item.get("placement_goal") or {}).get("offset"):
+            operations.append(raw)
+            continue
         # Explicit single-clause tabletop wording takes precedence over a
         # contradictory provider region. Multi-clause plans stay untouched.
         if item.get("placement_region") is not None and not (
@@ -782,6 +779,12 @@ def _missing_scene_edit_reference_question(value: dict[str, Any], instruction: s
     for raw in payload.get("operations") or []:
         if not isinstance(raw, dict) or raw.get("operation") != "add":
             continue
+        if len(payload.get("operations") or []) == 1 and not has_table and any(
+                phrase in text for phrase in ("in front of", "next to", "beside", "on top of", "behind")):
+            goal = raw.get("placement_goal") or {}
+            if not (raw.get("reference") or goal.get("reference")) or (
+                    raw.get("reference") or goal.get("reference")) in spatial_phrases.TABLE_REFERENCE_TOKENS:
+                return "请说明相对放置的参照物。"
         if raw.get("relation") not in directional or raw.get("reference"):
             continue
         if has_table:
@@ -1021,6 +1024,16 @@ def _open_close_reference_missing(value, error):
 
 
 def parse_qwen_turn(value, instruction: str) -> BrainTurn:
+    turn = _parse_qwen_turn(value, instruction)
+    from ..semantics.motion_evidence import validate_landings
+    validate_landings(turn, instruction)
+    if turn.scene_edit and any(op.measurement is not None for op in turn.scene_edit.operations):
+        from ..semantics.motion_evidence import normalize_scene_motion
+        turn = turn.model_copy(update={"scene_edit":normalize_scene_motion(instruction, turn.scene_edit)})
+    return turn
+
+
+def _parse_qwen_turn(value, instruction: str) -> BrainTurn:
     if isinstance(value, dict) and value.get('initial_robot_asset') is not None:
         payload = dict(value)
         name = payload.pop('initial_robot_asset')
@@ -1225,24 +1238,9 @@ def parse_qwen_turn(value, instruction: str) -> BrainTurn:
 
 
 def normalize_motion_language(intent: TaskIntent) -> TaskIntent:
-    """Make the user's explicit distance authoritative over model scale output."""
-    operations = []
-    move_count = sum(operation.task_type.value == "move" for operation in intent.operations)
-    spans = resolve_motion_evidence(intent.instruction, move_count) if move_count else []
-    if not spans:
+    updates = motion_bindings(intent.instruction, intent.operations, "task_type")
+    if not updates:
         return intent
-    span_index = 0
-    for operation in intent.operations:
-        if operation.task_type.value != "move":
-            operations.append(operation)
-            continue
-        span = spans[span_index]
-        span_index += 1
-        if span.distance_m is None and span.motion_scale is None and operation.distance_m is None and operation.motion_scale is None:
-            raise ValueError("motion_distance_evidence_missing")
-        values = operation.model_dump()
-        values["motion_direction"] = span.direction
-        if span.distance_m is not None or span.motion_scale is not None:
-            values.update(distance_m=span.distance_m, motion_scale=span.motion_scale)
-        operations.append(Operation.model_validate(values))
+    operations = [Operation.model_validate({**op.model_dump(), **updates[index]})
+                  if index in updates else op for index, op in enumerate(intent.operations)]
     return intent.model_copy(update={"operations": operations})

@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .spatial import (PLACEMENT_TARGET_KINDS, SpatialRelation, TabletopRegion)
 from .scene import SceneId
+from .measured_length import MeasuredLength, PlacementOffset
 
 
 class StrictModel(BaseModel):
@@ -56,6 +57,7 @@ class QuantityMode(StrEnum):
 
 
 class PlacementTarget(StrictModel):
+    offset: PlacementOffset | None = None
     kind: str = Field(pattern=r"^(" + "|".join(PLACEMENT_TARGET_KINDS) + r")$")
     reference: str | None = None
     relation: str | None = None
@@ -65,6 +67,9 @@ class PlacementTarget(StrictModel):
 
     @model_validator(mode="after")
     def validate_semantics(self):
+        if self.offset and (not self.reference or self.region or self.relation not in {
+                "left", "right", "front", "back", "left_of", "right_of", "front_of", "behind", "up", "down", "above", "below"}):
+            raise ValueError("placement_offset_direction_required")
         if self.kind == "relative_object" and (not self.reference or not self.relation):
             raise ValueError("relative_object placement requires reference and relation")
         if self.kind == "container_interior" and self.relation not in {None, "inside"}:
@@ -100,12 +105,24 @@ class Operation(StrictModel):
     target: str | None = None
     reference: str | None = None
     motion_direction: Direction | None = None
+    measurement: MeasuredLength | None = None
     distance_m: float | None = Field(default=None, gt=0, le=2)
     motion_scale: MotionScale | None = None
     placement_target: PlacementTarget | None = None
     depends_on: list[str] = Field(default_factory=list)
     arm: Literal["left", "right", "single"] | None = None
     assignment_mode: str = Field(default="broadcast", pattern=r"^(broadcast|pairwise|repeat_all|relation_matched)$")
+
+    @model_validator(mode="before")
+    @classmethod
+    def metric_move(cls, value):
+        if isinstance(value, dict) and value.get("task_type") == "move" and value.get("measurement"):
+            quantity = MeasuredLength.model_validate(value["measurement"])
+            if quantity.field != "distance_m":
+                raise ValueError("measurement_binding_mismatch")
+            if value.get("distance_m") is None:
+                return {**value, "distance_m": quantity.metres, "motion_scale": None}
+        return value
 
     @property
     def destination_entity(self):

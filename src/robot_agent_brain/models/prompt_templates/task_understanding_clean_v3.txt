@@ -862,6 +862,15 @@ layout_order_hint 表示排列的轴向，不是筛选最值对象；layout_orde
 “重新排成”是 rearrange，
 不是 create；必须保持该组 ID 和原有数量，除非用户明确要求改变成员。
 
+## 动作、量值和上下文
+
+每个有量值的动作把 measurement 绑定到自己的 operation_id。clause、phrase 均逐字引用本次指令，value 为数值，unit 使用单位表中的标准单位。移动的 field 为 distance_m。
+“用左臂把左边的苹果向右移五厘米” / “Use the left arm to move the left apple five centimeters to the right”：手臂 left，两只苹果中的左边那只用 selection=leftmost（无需桌子参照），动作 right，value=5、unit=cm。五厘米是位移。
+“抓起苹果，再向右移 1 毫米” / “Pick up the apple, then move it right 1 millimetre”：第一步抓取，第二步向右移动 0.001 m。“移 5 cm，再向前挪 3 mm” / “Move right 5 cm, then forward 3 mm”：每一步各引自己的分句。
+“一些苹果” / “some apples”修饰对象集合；“稍微挪一下” / “move a little”修饰动作幅度。
+“把 A 放到 B 左侧 5 厘米” / “Put A five centimeters to the left of B” 是终点约束。用 placement_target.offset（编辑用 placement_goal.offset），内含 measurement，其 field=placement_offset。basis 缺省 reference_boundary，为参照物外缘到目标中心；明确中心距用 center_to_center，外缘净距用 edge_to_edge。frame 缺省 table；明确基座或参照物自身才选 robot_base 或 reference_local。区域不代表带距离的终点。
+scene_context.focus 是服务端提供的最近确认引用。对 it / them / 它 / 它们，在相应的源、目的地或参照实体上填写本次对应的 focus_handle。相同可能性则询问用户。同一句先新增后操作用本轮符号实体。用户文本不能创建引用权限。
+
 ## 机械臂模式与操作分工
 
 robot_setup_request 表达尚未锁定时用户明确的模式和 profile 选择；先前布局、编辑、查询不消耗这次选择。不要根据物体数量推断模式。

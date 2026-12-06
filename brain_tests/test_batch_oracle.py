@@ -207,3 +207,43 @@ def test_oracle_checks_query_count_and_relation_evidence():
                 "query_result": {"query_type": "count", "count": 1}},
     )
     assert value["status"] == "passed", value
+
+
+def test_paired_assertions_detect_wrong_color_wrong_extremum_and_missing_count():
+    from robot_agent_brain.batch_expectations import compare_paired
+    apples = [_obj(11,"apple",-.25),_obj(12,"apple",.25)]
+    def grade(after, **kw):
+        return evaluate_turn(expected={"operation":"update_properties","color":"blue","target_role":"a",
+                             "selection":"leftmost",**kw}, before_scene=_scene(apples), after_scene=_scene(after),
+                             result={"outcome":"scene_updated"}, role_mapping={"a":{"semantic_name":"apple"}})
+    assert "selected_target_instance" in grade([apples[0], _obj(12,"apple",.25,color="#0000FF")])["errors"]
+    assert "color_override" in grade([_obj(11,"apple",-.25,color="#FF0000"), apples[1]])["errors"]
+    assert "added_object_count:a" in grade([*apples,_obj(13,"banana")],operation="add",count=2)["errors"]
+    good = {"pair_id":"p","status":"passed","oracle":{"status":"passed"}}
+    bad = dict(good,status="failed")
+    assert compare_paired({"turns":[good]}, {"turns":[bad]})["totals"] == {
+        "both_correct":0, "evaluated":1, "unavailable":0}
+    assert compare_paired({"turns":[good]}, {"turns":[]})["totals"]["unavailable"] == 1
+
+
+def test_checked_in_expectations_match_both_actual_workbooks(tmp_path):
+    import json
+    import pytest
+    from pathlib import Path
+    from robot_agent_brain.batch import load_batch_input
+    from robot_agent_brain.batch_expectations import load_expectations, plan_document
+    sets = []
+    for lang in ("en","zh"):
+        source = load_batch_input(f"outputs/bilingual-operation-matrix/operation_matrix_{lang}.xlsx")
+        path = Path(f"examples/bilingual_expectations/{lang}.json")
+        mapping = load_expectations(path, source)
+        sets.append({v.pair_id for v in mapping.values()})
+        data = json.loads(path.read_bytes())
+        data["source_sha256"] = "0"*64
+        bogus = tmp_path / f"{lang}.json"
+        bogus.write_text(json.dumps(data))
+        with pytest.raises(ValueError,match="source_mismatch"):
+            load_expectations(bogus,source)
+    assert sets[0] == sets[1] and len(sets[0]) == 14
+    with pytest.raises(ValueError,match="evidence_missing"):
+        plan_document({"plan":{"commands":[]}})

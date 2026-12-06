@@ -412,3 +412,21 @@ def test_reviewed_drawer_handoff_waits_for_same_arm_and_cross_arm_success(tmp_pa
         with pytest.raises(ValueError, match="dependency_failed"):
             feedback.validate_against(envelope)
         feedback.commands[i].status = "not_run"
+
+
+@pytest.mark.parametrize("instruction,phrase", [
+    ("左臂将瓶子放到公共点，再由右臂放在终点托盘左侧5厘米", "5厘米"),
+    ("Transfer the bottle via the shared site, then put it 5 cm to the left of the final tray", "5 cm"),
+])
+def test_handoff_metric_landing_only_on_final_recipient(tmp_path, instruction, phrase):
+    case = examples.read("PutTransmit")
+    case["instruction"] = instruction
+    case["understanding"]["operations"][0]["placement_target"] = {
+        "kind": "relative_object", "reference": "destination_tray", "relation": "left_of",
+        "offset": {"measurement": {"operation_id": "op-1", "field": "placement_offset",
+                                    "clause": instruction, "phrase": phrase, "value": 5, "unit": "cm"}}}
+    result = plan(case, session_for(case, tmp_path))
+    puts = [c for c in result.commands.commands if c.skill_name == "put"]
+    assert [(c.arm, c.parameters) for c in puts] == [
+        ("left", {"target": 12}), ("right", {"target": 13, "relation": "behind", "distance_m": .05})]
+    assert len(result.commands.commands) == len(case["commands"]["commands"])

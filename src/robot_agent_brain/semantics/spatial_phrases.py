@@ -8,10 +8,10 @@ otherwise the prompt can ask for a token Python refuses to infer.
 
 # Ordered by precedence: an explicit corner wins over a half/compass phrase.
 TABLETOP_REGION_PHRASES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("左上角", "左上方", "左前角", "左前方"), "left_front"),
-    (("右上角", "右上方", "右前角", "右前方"), "right_front"),
-    (("左下角", "左下方", "左后角", "左后方"), "left_back"),
-    (("右下角", "右下方", "右后角", "右后方"), "right_back"),
+    (("top-left", "top left", "front-left", "front left", "左上角", "左上方", "左前角", "左前方"), "left_front"),
+    (("top-right", "top right", "front-right", "front right", "右上角", "右上方", "右前角", "右前方"), "right_front"),
+    (("bottom-left", "bottom left", "back-left", "back left", "左下角", "左下方", "左后角", "左后方"), "left_back"),
+    (("bottom-right", "bottom right", "back-right", "back right", "右下角", "右下方", "右后角", "右后方"), "right_back"),
     (("东北角", "东北方", "右上"), "right_front"),
     (("西北角", "西北方", "左上"), "left_front"),
     (("东南角", "东南方", "右下"), "right_back"),
@@ -25,7 +25,7 @@ TABLETOP_CENTER_PHRASES: tuple[str, ...] = ("中间", "正中央", "中心位置
 OBJECT_RELATIVE_PHRASES: tuple[str, ...] = (
     "旁边", "附近", "靠近", "最近", "最远", "左边", "右边", "左侧", "右侧",
     "前面", "后面", "前方", "后方", "上面", "下面", "里面", "内", "放进",
-    "near", "nearest", "farthest", "left of", "right of", "behind", "inside",
+    "next to", "in front of", "beside", "on top of", "near", "nearest", "farthest", "left of", "right of", "behind", "inside",
 )
 TABLE_PHRASES: tuple[str, ...] = ("桌", "桌面", "台面", "table", "desktop", "work table")
 TABLE_REFERENCE_TOKENS = frozenset({

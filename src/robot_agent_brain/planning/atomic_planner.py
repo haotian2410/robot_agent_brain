@@ -90,7 +90,8 @@ def expand_atomic_plan(task: GroundedTask, held_object=None) -> list[AtomicComma
 class AtomicPlanner:
     """Route a grounded task to the control dialect, deterministically or via Qwen."""
 
-    def __init__(self, *, mode: str, provider=None):
+    def __init__(self, *, mode: str, provider=None, assets=None):
+        self.assets = assets
         if mode not in {"recipe", "qwen", "auto"}:
             raise ValueError("planner_mode_invalid")
         self.mode, self.provider = mode, provider
@@ -116,14 +117,14 @@ class AtomicPlanner:
                 commands = self._envelope(request_id, scene, expand_atomic_plan(task, held_object))
                 # The guard is the contract, not a model-output audit, and it is
                 # also what puts a requested side offset onto the export.
-                validator = AtomicPlanValidator()
+                validator = AtomicPlanValidator(self.assets)
                 commands = validator.validate(commands, task, scene, held_object=held_object)
                 trace.validation = {"command_operation_map": validator.command_operation_map}
             trace.normalized = commands
             trace.validation = {**(trace.validation or {}), "valid": True, "scope": "atomic_assembly"}
             return commands
         except Exception as exc:
-            trace.validation = {"valid": False, "error": f"{type(exc).__name__}: {exc}"}
+            trace.validation = {**(trace.validation or {}), "valid": False, "error": f"{type(exc).__name__}: {exc}"}
             if isinstance(exc, BrainError):
                 raise
             # A model-output failure keeps its precise code so the UI can point at
@@ -142,7 +143,7 @@ class AtomicPlanner:
                              "Provider has no atomic planning interface")
         trace.used_planner = "qwen"
         trace.context = build_planner_context(task, held_object)
-        validator = AtomicPlanValidator()
+        validator = AtomicPlanValidator(self.assets)
         calls = getattr(self.provider, "calls", [])
 
         def finalize(draft_commands):
@@ -165,6 +166,7 @@ class AtomicPlanner:
         try:
             draft = self.provider.plan_atomic(trace.context, validate=validate)
         except QwenProviderError as exc:
+            trace.model_calls = max(len(calls) - before, 1)
             # Qwen occasionally emits a structurally inconsistent graph for a
             # multi-object pick/place (most commonly a second retreat for the
             # source object after the destination put).  Do not edit that
@@ -176,16 +178,13 @@ class AtomicPlanner:
             if not (exc.code == "atomic_plan_retreat_without_interaction"
                     or "atomic_plan_retreat_without_interaction" in str(exc)):
                 raise
-            trace.used_planner = "qwen+recipe_fallback"
+            trace.validation = {"attempted_planner": "qwen", "model_attempts": trace.model_calls,
+                                "fallback": "recipe_after_atomic_plan_retreat_without_interaction",
+                                "fallback_reason": str(exc)}
             commands = self._envelope(request_id, scene, expand_atomic_plan(task, held_object))
             commands = validator.validate(commands, task, scene, held_object=held_object)
-            trace.validation = {
-                "valid": True,
-                "scope": "atomic_assembly",
-                "fallback": "recipe_after_atomic_plan_retreat_without_interaction",
-                "fallback_reason": str(exc),
-                "command_operation_map": validator.command_operation_map,
-            }
+            trace.used_planner = "recipe"
+            trace.validation["command_operation_map"] = validator.command_operation_map
             return commands
         trace.model_calls = max(len(calls) - before, 1)
         trace.raw_output = getattr(self.provider, "last_raw_values", {}).get(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -58,24 +59,31 @@ def _canonicalize_query_route(turn: BrainTurn, instruction: str) -> BrainTurn:
     if turn.status != TurnStatus.ACCEPTED:
         return turn
     text = (instruction or "").casefold()
-    if not any(marker in text for marker in _QUERY_MARKERS) or any(marker in text for marker in _EDIT_MARKERS):
+    is_query = any(marker in text for marker in _QUERY_MARKERS) or re.search(
+        r"\b(?:how many|are there|is there|where (?:is|are)|what colou?r|which (?:one|object|apple)|do (?:we|you) have|does .+ exist)\b", text)
+    is_edit = any(marker in text for marker in _EDIT_MARKERS) or re.search(
+        r"\b(?:add|delete|remove|place|move|rotate|resize|paint|recolor|replace|pick|put)\b", text)
+    if not is_query or is_edit:
         return turn
     if turn.turn_kind == TurnKind.SCENE_EDIT and turn.scene_edit is not None:
         entities = turn.scene_edit.entities
         relations = [relation for relation in turn.scene_edit.relations if relation.scope == "selection"]
-    elif (turn.turn_kind == TurnKind.ROBOT_TASK and turn.task_intent is not None
-          and not turn.task_intent.operations):
+    elif turn.turn_kind == TurnKind.ROBOT_TASK and turn.task_intent is not None:
         entities = turn.task_intent.entities
         relations = [relation for relation in turn.task_intent.spatial_relations if relation.scope == "selection"]
+    elif turn.turn_kind == TurnKind.SCENE_LAYOUT:
+        entities, relations = [], []
     else:
         return turn
-    if not entities:
+    if len(entities) != 1 or not any(marker in text for marker in (
+            "有几个", "多少个", "多少只", "多少件", "有没有", "是否存在", "是否有",
+            "how many", "are there", "is there", "do we have", "do you have", "exist")):
         return BrainTurn(protocol_version=turn.protocol_version,
                          status=TurnStatus.CLARIFICATION_REQUIRED,
                          turn_kind=TurnKind.SCENE_QUERY,
                          instruction=instruction,
                          clarification_question="请明确要查询哪些物体或属性。")
-    query_type = "count" if any(marker in text for marker in ("有几个", "多少个", "多少只", "多少件")) else "existence"
+    query_type = "count" if any(marker in text for marker in ("有几个", "多少个", "多少只", "多少件", "how many")) else "existence"
     # Preserve only query-compatible selection relations.  A layout relation
     # in a wrongly-routed edit is not evidence for a query and must not be
     # silently reinterpreted.
@@ -105,13 +113,15 @@ def _action_route_hint(instruction):
         return None
     if re.search(r"然后|接着|随后|并且|并把|再把|增加|新增|添加|生成|创建|查询|几个|是否", instruction):
         return None
-    if re.search(r"编辑场景|修改场景|直接修改", instruction):
+    if re.search(r"\b(?:then|afterwards|add|create|how many|are there|is there|query)\b", instruction, re.I):
+        return None
+    if re.search(r"编辑场景|修改场景|直接修改|\b(?:edit the scene|directly edit)\b", instruction, re.I):
         return "scene_edit"
     if re.search(r"摆放|排列|布置|排成|围成一圈|交替", instruction) and not re.search(r"机械臂|机器人|抓|搬运|释放", instruction):
         return "scene_layout"
-    if re.search(r"机械臂|机器人|放到|放进|放入", instruction):
+    if re.search(r"机械臂|机器人|[左右双]臂|放到|放进|放入|\b(?:left arm|right arm|both arms|robot|put|pick up)\b", instruction, re.I):
         return "robot_task"
-    if re.search(r"移动|挪到|移到", instruction):
+    if re.search(r"移动|挪到|移到|\bmove\b", instruction,re.I):
         return "scene_edit"
     return None
 
@@ -248,7 +258,7 @@ class BrainPipeline:
                                       table_metadata_ref=primary_table_metadata_ref)
         self.motion = MotionScaleResolver(assets)
         self.planner = RecipePlanner()
-        self.skill_planner = SkillPlannerRouter(mode=planner_mode, recipe_planner=self.planner,
+        self.skill_planner = SkillPlannerRouter(assets=assets, mode=planner_mode, recipe_planner=self.planner,
                                                model_provider=skill_planning_provider, registry=REGISTRY)
         self.expander = TaskExpander()
         self.scene_editor = scene_editor or SceneEditor(assets, aliases=self.aliases, category_aliases=self.category_aliases)
@@ -257,7 +267,7 @@ class BrainPipeline:
         self.vision_fallback = VisionFallbackGrounder()
         self.domain_policy = TaskDomainPolicy()
 
-    def _understanding_scene_context(self, scene, arrangement_index=None):
+    def _understanding_scene_context(self, scene, arrangement_index=None, *, dialogue=None):
         """Build the bounded, read-only scene context sent to Qwen.
 
         The first-stage model must receive more than an object count when a
@@ -345,6 +355,9 @@ class BrainPipeline:
             **({"task_recipes": sorted(self.task_graphs.graphs)} if self.control_skill_contract or
                len(index.arm_root_ids()) >= 2 else {}),
             "basis": "current",
+            "scene_identity": [scene.scene_id, scene.scene_version, scene.scene_sub_version],
+            "focus": dialogue.published_focus(scene, aliases=self.aliases, assets=self.assets)
+                     if hasattr(dialogue, "published_focus") else {},
             "arrangements": arrangement_index.understanding_context(scene) if arrangement_index is not None else [],
             "primary_table_available": len(table_ids) == 1,
             "primary_table_object_id": table_ids[0] if len(table_ids) == 1 else None,
@@ -413,7 +426,7 @@ class BrainPipeline:
         initial_robot, task_instruction = split_initial_robot(instruction)
         if initial_robot is not None:
             turn = self.understand_turn(task_instruction, scene=scene, dialogue=dialogue,
-                                       arrangement_index=arrangement_index, original_context=original_context)
+                                       arrangement_index=arrangement_index, original_context=original_context, mode_context=mode_context, step_kind=step_kind)
             return turn.model_copy(update={"initial_robot_asset": initial_robot, "instruction": instruction})
         # The OLS directory is a per-turn input, not a process-start constant.
         # Adapters backed by a read-only local index can cheaply return the same
@@ -421,6 +434,9 @@ class BrainPipeline:
         # Updating the provider prompt and the request together prevents a new
         # catalog from being used to interpret an old response (or vice versa).
         self._refresh_understanding_catalog()
+        # Bracketed markers are an internal hint in old prompt transcripts.
+        # Only annotations created for this call may grant reference authority.
+        instruction = re.sub(r"\s*\[dialogue_(?:ref_set|ref|exclude)=[^\]]*\]", "", instruction)
         deferred_reference_error = None
         try:
             original_requested = any(token in instruction.casefold() for token in ("原始场景", "初始场景", "最开始的场景", "original scene", "initial scene"))
@@ -434,7 +450,11 @@ class BrainPipeline:
             # introduced in this turn. Do not reject it before understanding.
             deferred_reference_error = exc
             provider_instruction = instruction
-        scene_context = self._understanding_scene_context(scene, arrangement_index)
+        scene_context = self._understanding_scene_context(scene, arrangement_index, dialogue=None if original_requested else dialogue)
+        markers = {m[1]: m[2].split(",") for m in re.finditer(
+            r"\[(dialogue_ref_set|dialogue_ref)=([^\]]+)\]", provider_instruction[len(instruction):])}
+        if markers:
+            scene_context["focus_markers"] = markers
         if mode_context is not None:
             scene_context["robot_mode"] = mode_context
         if original_context is not None:
@@ -497,7 +517,18 @@ class BrainPipeline:
                         reused.add(edit.target)
                     elif edit.target in by_id and (by_id[edit.target].dialogue_ref or by_id[edit.target].dialogue_ref_set):
                         valid_local = False
-            if not valid_local or not reused:
+            named_source = False
+            if turn.task_intent and len(turn.task_intent.operations) == 1:
+                op = turn.task_intent.operations[0]
+                source = next((e for e in turn.task_intent.entities if e.entity_id == (op.source or op.target)), None)
+                clauses = re.split(r"[,，;；]|然后|接着|\bthen\b", instruction, flags=re.I)
+                if source and len(clauses) > 1 and DialogueState.PRONOUN_SINGULAR.search(clauses[-1]):
+                    labels = {source.semantic_name, *source.aliases}
+                    labels.update(label for label, name in self.aliases.items() if name == source.semantic_name)
+                    named_source = any(label and (
+                        re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", clauses[0], re.I)
+                        if label.isascii() else label in clauses[0]) for label in labels)
+            if not named_source and (not valid_local or not reused):
                 raise deferred_reference_error
         if turn.task_intent is not None:
             turn = turn.model_copy(update={"task_intent": turn.task_intent.model_copy(update={"instruction": instruction})})
@@ -512,15 +543,18 @@ class BrainPipeline:
             turn = turn.model_copy(update={"task_intent": normalize_motion_language(turn.task_intent)})
         return turn
 
-    def decompose(self, instruction: str, *, scene: SceneConfig | None = None, original_instruction=None):
+    def decompose(self, instruction: str, *, scene: SceneConfig | None = None, original_instruction=None, dialogue=None, mode_context=None):
         """Run semantic decomposition once per external task; replay providers may omit D."""
         from .models.task_decomposition import TaskDecompositionRequest
 
         if not hasattr(self.understanding, "decompose"):
             return None
+        context = self._understanding_scene_context(scene, dialogue=dialogue)
+        if mode_context:
+            context["robot_mode"] = mode_context
         value = self.understanding.decompose(TaskDecompositionRequest(
             instruction=instruction, original_instruction=original_instruction,
-            scene_context=self._understanding_scene_context(scene)))
+            scene_context=context))
         return value if value is not None and value.composite else None
 
     def _refresh_understanding_catalog(self):
@@ -536,13 +570,13 @@ class BrainPipeline:
             if hasattr(self.understanding, "set_asset_catalog"):
                 self.understanding.set_asset_catalog(current_catalog)
 
-    def understand_composite(self, instruction, *, scene, ordered_steps=None, arrangement_index=None, original_context=None, mode_context=None):
+    def understand_composite(self, instruction, *, scene, ordered_steps=None, arrangement_index=None, original_context=None, mode_context=None, dialogue=None):
         from .models.task_understanding import TaskUnderstandingRequest
         from .contracts.composite_turn import CompositeTask
         if not hasattr(self.understanding, "understand_composite"):
             raise ValueError("composite_understanding_unavailable")
         self._refresh_understanding_catalog()
-        context = self._understanding_scene_context(scene, arrangement_index)
+        context = self._understanding_scene_context(scene, arrangement_index, dialogue=dialogue)
         if ordered_steps is not None:
             context["ordered_steps"] = ordered_steps
         if mode_context is not None:

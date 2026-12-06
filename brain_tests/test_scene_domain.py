@@ -40,7 +40,8 @@ def test_multiple_scene_moves_are_atomic_and_keep_transform_components():
 class NativeSceneUnderstanding:
     def understand_turn(self, request):
         return BrainTurn(status="accepted", turn_kind="scene_edit", instruction=request.instruction,
-                         scene_edit=SceneEditPlan(entities=[dict(entity_id="target", semantic_name='apple', category='fruit', count=1, quantity_mode='single')], operations=[SceneEditIntent(operation='translate', direction='right', distance_m=0.001, target="target")]))
+                         scene_edit=SceneEditPlan(entities=[dict(entity_id="target", semantic_name='apple', category='fruit', count=1, quantity_mode='single')], operations=[SceneEditIntent(operation='translate', direction='right', distance_m=None if "一点" in request.instruction else 0.001,
+                            motion_scale="small" if "一点" in request.instruction else None, target="target")]))
 
 
 def test_native_scene_edit_distance_is_replaced_by_text_evidence():

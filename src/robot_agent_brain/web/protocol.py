@@ -32,8 +32,7 @@ def loopback_url(url):
 class StartTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(min_length=1, max_length=20000)
-    # WebEditor forwards the active UI language with every task. Brain currently
-    # keeps task semantics language-neutral, but must accept the declared wire field.
+    # The store distinguishes explicit locale from an omitted legacy field via model_fields_set.
     language: Literal["zh-CN", "en-US"] = "en-US"
     scene: dict | SceneConfig
     scene_id: int | None = None

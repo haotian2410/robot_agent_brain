@@ -392,7 +392,9 @@ def _normalize_recovery_comparative_selection(value, instruction):
     cues = (("左边的", "leftmost"), ("左边那个", "leftmost"), ("左面的", "leftmost"),
             ("右边的", "rightmost"), ("右边那个", "rightmost"), ("右面的", "rightmost"),
             ("前面的", "frontmost"), ("前面那个", "frontmost"), ("后面的", "backmost"),
-            ("后面那个", "backmost"))
+            ("后面那个", "backmost"),
+            ("the left ", "leftmost"), ("the right ", "rightmost"),
+            ("the front ", "frontmost"), ("the back ", "backmost"))
     entities = value.get("entities") or []
     operations = value.get("operations") or []
     source_ids = {item.get("source") for item in operations if isinstance(item, dict) and item.get("source")}
@@ -401,9 +403,9 @@ def _normalize_recovery_comparative_selection(value, instruction):
         if cue not in text:
             continue
         # Bind the adjective to its noun, never blindly to the grasp source.
-        suffix = text.split(cue, 1)[1].lstrip()
+        suffixes = [text[m.end():].lstrip() for m in re.finditer(re.escape(cue), text)]
         matches = {e.get("entity_id") for e in entities if any(
-            suffix.startswith(str(name).casefold()) for name in
+            suffix.startswith(str(name).casefold()) for suffix in suffixes for name in
             [e.get("semantic_name"), e.get("entity_id"), *(e.get("aliases") or []), *(e.get("tags") or [])]
             if name)}
         if text.rstrip("。！？!? ") == cue and len(source_ids) == 1:
@@ -411,9 +413,9 @@ def _normalize_recovery_comparative_selection(value, instruction):
         if len(matches) != 1:
             continue
         subject = next(iter(matches))
-        matching = [r for r in relations if r.get("scope") == "selection" and r.get("subject") == subject]
+        matching = [r for r in relations if r.get("scope", "selection") == "selection" and r.get("subject") == subject]
         for relation in matching:
-            if relation.get("relation") in {"left", "right", "front", "back"} and relation.get("reference") in {None,"table","桌子","桌面"}:
+            if relation.get("relation") == selected.removesuffix("most") and relation.get("reference") in {None, "table", "桌子", "桌面"}:
                 relation.update(relation=selected, reference=None)
         if not matching:
             relations.append({"scope":"selection", "subject":subject,"relation":selected,"reference":None})
@@ -667,7 +669,8 @@ class QwenHTTPProvider:
         payload = self._understanding_payload(request)
         if request.asset_catalog is not None:
             from .request_schema import reference_schema
-            schema = reference_schema(schema, request.instruction, compact=compact)
+            schema = reference_schema(schema, request.instruction, compact=compact,
+                                      focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
             if evidence:
                 payload["layout_member_evidence"] = evidence
             if request.layout_operation_hint:
@@ -693,6 +696,9 @@ class QwenHTTPProvider:
             from .request_schema import cooperative_operation_schema
             schema = cooperative_operation_schema(schema, compact=compact)
             prompt += cooperative_understanding_rules(compact)
+        if request.asset_catalog is not None:
+            from .request_schema import require_robot_targets
+            require_robot_targets(schema, compact=compact, instruction=request.instruction)
         return QwenStageRequest(
             stage="task_understanding", prompt=prompt,
             content=prompt_payload(payload),
@@ -759,6 +765,10 @@ class QwenHTTPProvider:
     @timed("qwen.call", component="brain.models")
     def _call_request(self, request: QwenStageRequest, parse=None, *, retry_index=0, retry_reason=None):
         """Execute one already-built request and retain historical diagnostics."""
+        from ..response_language import language
+        if request.stage in {"task_understanding", "composite_understanding", "task_decomposition", "failure_context"}:
+            request = replace(request, prompt=request.prompt +
+                "\nWrite user-facing questions in " + language() + ". Keep protocol keys and enum values unchanged.")
         stage = request.stage
         prompt = request.prompt
         schema = request.schema
@@ -776,6 +786,8 @@ class QwenHTTPProvider:
         # full prompt or JSON schema.  This lets a C7 run prove which prompt
         # and contract were used while keeping local asset names/paths out of
         # the diagnostic record.
+        record["prompt_bytes"] = len(prompt.encode("utf-8"))
+        record["user_content_bytes"] = len(json.dumps(request.content, ensure_ascii=False).encode("utf-8")) if not isinstance(request.content, str) else len(request.content.encode("utf-8"))
         record["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         record["schema_sha256"] = hashlib.sha256(
             json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -946,6 +958,9 @@ class QwenHTTPProvider:
                 if self.understanding_wire_format == "compact_v1":
                     from .understanding_wire import decode
                     payload = decode(payload)
+                from .request_schema import validate_reference_authority
+                payload = validate_reference_authority(payload, phase["instruction"],
+                    focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
                 turn = parse_qwen_turn(payload, phase["instruction"])
                 from ..semantics.layout_membership import ordering_evidence, preserve_ordering
                 axis, order_only = ordering_evidence(phase["instruction"])
@@ -1024,12 +1039,13 @@ class QwenHTTPProvider:
                     value, request.instruction, request.scene_context, request.asset_catalog)
                 value = _normalize_recovery_comparative_selection(value, request.instruction)
                 value = _repair_drawer_push_synonym(value, request.instruction)
+            if request.asset_catalog is not None or request.scene_context.get("focus"):
+                from .request_schema import validate_reference_authority
+                value = validate_reference_authority(value, request.instruction,
+                    markers=request.scene_context.get("focus_markers"), focus=request.scene_context.get("focus"))
             turn = parse_qwen_turn(value, request.instruction)
             from ..semantics.layout_membership import preserve_ordering
             turn = preserve_ordering(turn, request)
-            if request.asset_catalog is not None:
-                from .request_schema import validate_reference_authority
-                validate_reference_authority(value, request.instruction)
             from ..semantics.attribute_evidence import preserve_edit_colors
             turn, color_evidence = preserve_edit_colors(turn, request)
             if color_evidence:
@@ -1047,6 +1063,22 @@ class QwenHTTPProvider:
             compact = self.understanding_wire_format == "compact_v1"
             operations = previous.get("o" if compact else "operations", []) if isinstance(previous, dict) else []
             from ..contracts.task_intent import TaskType
+            issue = getattr(exc.__cause__, "issue", None)
+            detail = [str(exc), *[err.get("msg", "") for err in
+                       ((issue.details or {}).get("errors", []) if issue else []) if isinstance(err, dict)]]
+            measurement_errors = " ".join(detail)
+            if request.asset_catalog is not None and any(key in measurement_errors for key in (
+                    "placement_offset_evidence_missing", "measurement_binding_mismatch",
+                    "measurement_source_mismatch", "measurement_normalization_mismatch", "placement_offset_basis_mismatch")):
+                self.last_raw_values["measurement_rejected"] = deepcopy(previous)
+                source = json.loads(stage_request.content)
+                source.update(previous_output=previous, validation_error=measurement_errors)
+                correction = ("Return the complete corrected response. Bind each explicit length to its own clause and operation. "
+                    "For a relative landing use pt.of.me (edit: pg.of.me) with oi, fd=placement_offset, cs, qp, vl, un."
+                    if compact else "Return the complete corrected response with placement_target.offset.measurement "
+                    "(edit: placement_goal.offset.measurement) for an explicit landing distance.")
+                return self._call_request(replace(stage_request, prompt=stage_request.prompt+"\n"+correction,
+                    content=prompt_payload(source)), parse, retry_index=1, retry_reason="measurement_binding_invalid")
             cooperative = {kind.value for kind in TaskType if kind.dual_recipe}
             if (request.scene_context.get("task_recipes") and exc.code == "semantic_protocol_error"
                     and any(isinstance(op, dict) and op.get("op" if compact else "operation") in cooperative

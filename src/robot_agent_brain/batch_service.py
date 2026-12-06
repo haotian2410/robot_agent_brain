@@ -201,7 +201,7 @@ def _independent_oracle(session_spec, before_scene: dict, after_scene: dict, res
         # Hand-written v1 sessions do not carry matrix expectations.  Infer
         # only the coarse route from the actual envelope; feature assertions
         # remain unproven and are never synthesized from the reply text.
-        expected_outcome = "answered" if result.get("outcome") in {"answered", "query_answered"} else "scene_updated"
+        expected_outcome = {"answered":"answered", "query_answered":"answered", "plan_ready":"plan_ready"}.get(result.get("outcome"), "scene_updated")
     return evaluate_turn(expected=expected,
                          expected_outcome=expected_outcome,
                          before_scene=before_scene, after_scene=after_scene,
@@ -576,6 +576,10 @@ class ServiceBatchRunner:
             "sceneDigest": digest(world), "sessionID": session_id,
             "clientRequestID": request_id, "browserID": browser_id,
         }
+        if getattr(self, "_turn_language", None):
+            payload["language"] = self._turn_language
+        if getattr(self, "_turn_root", None):
+            (self._turn_root / "start_task.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2))
         return request_id, self._request("POST", self.agent_url + "/startTask", json=payload).json()
 
     def _wait_task(self, task_id):
@@ -692,8 +696,10 @@ class ServiceBatchRunner:
         (turn_root / "debug_evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
         return evidence
 
-    def run(self, input_path):
+    def run(self, input_path, *, expectations=None, response_language=None):
+        from .batch_expectations import load_expectations, semantic_stats
         loaded = load_batch_input(input_path)
+        sidecar = load_expectations(expectations, loaded)
         if loaded["kind"] != "sessions":
             raise ValueError("service_batch_requires_sessions_json")
         revisions = {session.catalog_revision for session in loaded["sessions"]
@@ -828,7 +834,11 @@ class ServiceBatchRunner:
                 # but do not create a Gateway session or acquire a lease for
                 # invalid test data.  Other sessions in the same batch remain
                 # runnable.
-                for turn_index, instruction in enumerate(session_spec.instructions, 1):
+                base_spec = session_spec
+                for turn_index, instruction in enumerate(base_spec.instructions, 1):
+                    item = sidecar.get((base_spec.name, turn_index))
+                    session_spec = (base_spec.model_copy(update={"expected_outcome": item.expected_outcome,
+                        "expected_assertions": {**item.assertions, "require_route_evidence": True}, "asset_role_mapping": item.roles}) if item else base_spec)
                     turn_root = turns_root / f"{turn_index:04d}"
                     turn_root.mkdir()
                     (turn_root / "instruction.txt").write_text(instruction, encoding="utf-8")
@@ -838,7 +848,7 @@ class ServiceBatchRunner:
                               "failure_class": "fixture_invalid", "error": fixture_issue}
                     (turn_root / "task_result.json").write_text(
                         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-                    results.append({"session": name, "output_name": output_name,
+                    results.append({"session": name, **({"case_id":item.case_id,"pair_id":item.pair_id} if item else {}), "output_name": output_name,
                                     "difficulty": session_spec.difficulty,
                                     "category": session_spec.category, "turn": turn_index,
                                     "instruction": instruction, "status": "blocked",
@@ -881,7 +891,11 @@ class ServiceBatchRunner:
                          if session_spec.scene else self._load_empty(browser_id))
                 camera_id = activation.get("camera_id")
                 (session_root / "original_scene.json").write_text(json.dumps(world, ensure_ascii=False, indent=2), encoding="utf-8")
-                for turn_index, instruction in enumerate(session_spec.instructions, 1):
+                base_spec = session_spec
+                for turn_index, instruction in enumerate(base_spec.instructions, 1):
+                    item = sidecar.get((base_spec.name, turn_index))
+                    session_spec = (base_spec.model_copy(update={"expected_outcome": item.expected_outcome,
+                        "expected_assertions": {**item.assertions, "require_route_evidence": True}, "asset_role_mapping": item.roles}) if item else base_spec)
                     turn_root = turns_root / f"{turn_index:04d}"
                     turn_root.mkdir()
                     (turn_root / "instruction.txt").write_text(instruction, encoding="utf-8")
@@ -910,7 +924,7 @@ class ServiceBatchRunner:
                             (turn_root / "scene_identity.json").write_text(
                                 json.dumps({"status": "blocked", "reason": str(exc)}, ensure_ascii=False, indent=2),
                                 encoding="utf-8")
-                        results.append({"session": name, "output_name": output_name,
+                        results.append({"session": name, **({"case_id":item.case_id,"pair_id":item.pair_id} if item else {}), "output_name": output_name,
                                         "difficulty": session_spec.difficulty,
                                         "category": session_spec.category,
                                         "turn": turn_index, "classification": "not_run",
@@ -929,6 +943,8 @@ class ServiceBatchRunner:
                         (turn_root / "before_scene_identity.json").write_text(
                             json.dumps(before_identity, ensure_ascii=False, indent=2), encoding="utf-8")
                         world = before
+                        self._turn_root = turn_root
+                        self._turn_language = (item.response_language if item else None) or session_spec.response_language or response_language
                         request_id, started = self._start_task(session_id, browser_id, instruction, world)
                         state, result = self._wait_task(started["taskID"])
                         current = self._confirmed_world(browser_id, result)
@@ -968,6 +984,12 @@ class ServiceBatchRunner:
                         if saved_artifacts:
                             oracle_result["artifacts"] = dict(saved_artifacts)
                         oracle = _independent_oracle(session_spec, before, current, oracle_result)
+                        if self._turn_language:
+                            oracle.setdefault("checks", []).append({"name": "response_locale", "passed":
+                                result.get("response_language") == self._turn_language})
+                        if self._turn_language and result.get("response_language") != self._turn_language:
+                            oracle["status"] = "failed_assertion"
+                            oracle["errors"].append("response_language_mismatch")
                         oracle["debug_evidence"] = debug_evidence
                         (turn_root / "oracle.json").write_text(
                             json.dumps(oracle, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -998,7 +1020,7 @@ class ServiceBatchRunner:
                             screenshot_ok=screenshot_ok, ok=ok)
                         evidence_status = "captured" if screenshot_ok else "blocked"
                         row_status = "passed" if ok else ("blocked" if screenshot.get("status") != "captured" and self.screenshot_required else "failed")
-                        row = {"session": name, "difficulty": session_spec.difficulty,
+                        row = {"session": name, **({"case_id":item.case_id,"pair_id":item.pair_id} if item else {}), "difficulty": session_spec.difficulty,
                                "capabilities": list(session_spec.capabilities),
                                "category": session_spec.category, "parent_flow_id": session_spec.parent_flow_id,
                                "output_name": output_name,
@@ -1063,7 +1085,7 @@ class ServiceBatchRunner:
                     except Exception as exc:
                         row_status, row_outcome, row_error = _classify_batch_error(exc)
                         failed = failed or row_status == "failed"
-                        row = {"session": name, "turn": turn_index, "instruction": instruction,
+                        row = {"session": name, **({"case_id":item.case_id,"pair_id":item.pair_id} if item else {}), "turn": turn_index, "instruction": instruction,
                                "status": row_status, "outcome": row_outcome, "error": row_error,
                                "failure_class": row_error.get("failure_class"),
                                "classification": ("capability_unsupported" if row_error.get("failure_class") == "capability_unsupported"
@@ -1085,7 +1107,7 @@ class ServiceBatchRunner:
                         results.append(row)
             except Exception as exc:
                 failed = True
-                results.append({"session": name, "output_name": output_name,
+                results.append({"session": name, **({"case_id":item.case_id,"pair_id":item.pair_id} if item else {}), "output_name": output_name,
                                 "difficulty": session_spec.difficulty,
                                 "category": session_spec.category,
                                 "turn": 0, "status": "failed", "error": str(exc)})
@@ -1097,7 +1119,7 @@ class ServiceBatchRunner:
             write_session_summary(session_status)
             session_summaries.append({"session": name, "sessionID": session_record.get("sessionID"),
                                       "status": session_status})
-        summary = {"transport": "service", "browserID": browser_id, "health": health,
+        summary = {"semantic_statistics":semantic_stats(results), "transport": "service", "browserID": browser_id, "health": health,
                    "sessions": session_summaries, "turns": results,
                    "totals": {status: sum(item.get("status") == status for item in results)
                               for status in ("passed", "failed", "blocked", "skipped")},

@@ -83,7 +83,22 @@ class ControlSkillContract(BaseModel):
                 raise ValueError("control_operation_semantics_unregistered_skill")
         return self
 
-    def validate_operation(self, operation, steps, bindings=None):
+    def supports_offset_payload(self, skill_name, parameter, path):
+        """A legacy arbitrary object field is not a declared endpoint contract."""
+        schema = self.skills[skill_name].parameters_schema
+        node = schema.get("properties", {}).get(parameter, {})
+        def properties(value):
+            ref = value.get("$ref", "")
+            if ref.startswith("#/$defs/"):
+                value = schema.get("$defs", {}).get(ref[8:], {})
+            return value.get("properties", {})
+        if path == "placement_target":
+            node = properties(node).get("offset", {})
+        props = properties(node)
+        return {"basis", "frame", "measurement"} <= props.keys() and {
+            "value", "unit"} <= properties(props["measurement"]).keys()
+
+    def validate_operation(self, operation, steps, bindings=None, *, native_landing=None):
         kind = operation.task_type.value
         rule = self.operation_semantics.get(kind)
         if rule is None:
@@ -100,6 +115,8 @@ class ControlSkillContract(BaseModel):
         required_paths = {name for name in ("motion_direction", "distance_m") if data.get(name) is not None}
         required_paths.update("placement_target." + name for name, value in data.get("placement_target", {}).items() if value is not None)
         covered = set()
+        if native_landing is not None:
+            covered.update("placement_target." + name for name in ("kind", "relation", "reference", "offset"))
         for skill_name, bindings in rule.parameter_bindings.items():
             for parameter, path in bindings.items():
                 value = data
@@ -110,6 +127,14 @@ class ControlSkillContract(BaseModel):
                     value = value[part]
                 if value is None:
                     continue
+                if native_landing is not None and skill_name == "put" and parameter in native_landing:
+                    if steps[native_landing["index"]]["parameters"][parameter] != native_landing[parameter]:
+                        raise ValueError("control_operation_parameter_semantics_lost: " + path)
+                    continue
+                if (operation.placement_target and operation.placement_target.offset
+                        and path in {"placement_target", "placement_target.offset"}
+                        and not self.supports_offset_payload(skill_name, parameter, path)):
+                    raise ValueError("control_operation_semantics_unexpressible: placement_target.offset")
                 covered.add(path)
                 if path == "placement_target":
                     covered.update("placement_target." + name for name in value)

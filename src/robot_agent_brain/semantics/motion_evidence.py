@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import re
+from ..contracts.measured_length import ALIASES, LENGTH, MeasuredLength, number
 from dataclasses import dataclass
 from ..contracts.task_intent import Direction, MotionScale
 
@@ -27,25 +29,6 @@ _DIRECTION_PATTERNS = (
     (r"\b(?:up|upward|upwards)\b", Direction.UP),
     (r"\b(?:down|downward|downwards)\b", Direction.DOWN),
 )
-_DISTANCE = re.compile(r"(半|\d+(?:\.\d+)?|[零一二两三四五六七八九十百]+(?:点[零一二两三四五六七八九]+)?)\s*(毫米|mm|厘米|cm|米|m)", re.IGNORECASE)
-
-def _number(text):
-    if text == "半":
-        return 0.5
-    if "点" in text:
-        left, right = text.split("点", 1)
-        return _number(left) + sum((int(dict(zip("零一二两三四五六七八九", "01223456789"))[c]) * 10 ** -(i + 1)) for i, c in enumerate(right))
-    if re.fullmatch(r"\d+(?:\.\d+)?", text):
-        return float(text)
-    digits = dict(zip("零一二两三四五六七八九", [0,1,2,2,3,4,5,6,7,8,9]))
-    if "百" in text:
-        left, right = text.split("百", 1)
-        return (digits[left] if left else 1) * 100 + (_number(right) if right else 0)
-    if "十" in text:
-        left, right = text.split("十", 1)
-        return (digits[left] if left else 1) * 10 + (digits[right] if right else 0)
-    return digits[text]
-
 @dataclass(frozen=True)
 class ExplicitMotionSpan:
     direction: Direction
@@ -76,14 +59,11 @@ def _extract_motion_spans(instruction: str, *, allow_axes=False) -> list[Explici
         separator = re.search(r"[，,。；;]|然后|再把", instruction[end:window_end])
         if separator:
             window_end = end + separator.start()
-        distance_match = _DISTANCE.search(instruction, end, window_end)
+        distance_match = LENGTH.search(instruction, end, window_end)
         distance = None
         if distance_match:
-            distance = _number(distance_match.group(1))
-            if distance_match.group(2).casefold() in {"毫米", "mm"}:
-                distance /= 1000.0
-            elif distance_match.group(2).casefold() in {"厘米", "cm"}:
-                distance /= 100.0
+            from ..contracts.measured_length import UNITS
+            distance = number(distance_match["number"].lower()) * UNITS[ALIASES[distance_match["unit"].lower()]][0]
         phrase = instruction[max(0, start - 4):window_end].casefold()
         scale = None
         if distance is None and any(token in phrase for token in ("大幅", "很多", "很远", "a lot", "far")):
@@ -107,23 +87,130 @@ def resolve_motion_evidence(instruction, operation_count, *, allow_axes=False):
     return spans
 
 
+_CLAUSE_BREAK = re.compile(r"[,，;；。!?！？]|然后|接着|再把|\b(?:and\s+then|then|afterwards)\b", re.I)
+_AMPLITUDE = re.compile(r"一点|一些|稍微|轻微|一段|适中|很多|大幅|一下|"
+                        r"\b(a little|a bit|slightly|somewhat|moderately|a lot|far)\b|\bsome\s*$", re.I)
+
+
+def motion_bindings(instruction, operations, kind_field):
+    """Resolve lengths for the model's bound movements, preserving direction and roles.
+
+    Older payloads lack quotations. For those we accept one unambiguous measure
+    per movement clause, in order. An adjective on an entity is not an extra move.
+    """
+    moves = [(i, op) for i, op in enumerate(operations)
+             if getattr(op, kind_field) in {"move", "translate"}]
+    if not moves:
+        return {}
+    clauses = [s.strip() for s in _CLAUSE_BREAK.split(instruction) if s.strip()]
+    # When D/U supplies one clause per operation, lengths on other
+    # operations (for example a landing endpoint) belong to their own slots.
+    movement_clauses = [clauses[i] for i, _ in moves] if len(clauses) == len(operations) else clauses
+    measured = [c for c in movement_clauses if LENGTH.search(c) or _AMPLITUDE.search(c)]
+    result = {}
+    last_start = -1
+    used_clauses = set()
+    for idx, (i, op) in enumerate(moves):
+        operation_id = getattr(op, "operation_id", None) or f"op-{i+1}"
+        qty = op.measurement
+        if qty is not None:
+            qty.verify_binding(instruction, operation_id, "distance_m")
+            candidates = [clauses[i]] if len(clauses) == len(operations) else measured
+            matching = [c for c in candidates if qty.clause in c]
+            if len(matching) != 1:
+                raise ValueError("motion_clause_binding_ambiguous")
+            local = matching[0]
+            if op.distance_m is not None and not math.isclose(op.distance_m, qty.metres):
+                raise ValueError("measurement_normalization_mismatch")
+        else:
+            if not measured:
+                raise ValueError("motion_distance_evidence_missing")
+            if len(measured) != len(moves):
+                raise ValueError("motion_clause_binding_ambiguous")
+            local = measured[idx]
+            matches = list(LENGTH.finditer(local))
+            if len(matches) > 1:
+                raise ValueError("motion_clause_binding_ambiguous")
+            if matches:
+                m = matches[0]
+                qty = MeasuredLength(operation_id=operation_id, field="distance_m", clause=local,
+                                     phrase=m[0], value=number(m["number"].lower()), unit=ALIASES[m["unit"].lower()])
+        used_clauses.add(local)
+        if qty is not None:
+            start = instruction.find(qty.clause, last_start + 1)
+            if start < last_start or start < 0:
+                raise ValueError("measurement_binding_mismatch")
+            last_start = start
+            if qty.metres > 2:
+                raise ValueError("motion_distance_out_of_range")
+            result[i] = {"distance_m": qty.metres, "measurement": qty, "motion_scale": None}
+        elif op.motion_scale is None or not _AMPLITUDE.search(local):
+            raise ValueError("motion_distance_evidence_missing")
+    if any(c not in used_clauses and LENGTH.search(c) for c in measured):
+        raise ValueError("motion_clause_binding_ambiguous")
+    return result
+
+
 def normalize_scene_motion(instruction, edit):
     from ..contracts.turn import SceneEditIntent
-    operations = edit.operations
-    count = sum(op.operation == "translate" for op in operations)
-    if not count:
-        return edit
-    evidence = iter(resolve_motion_evidence(instruction, count, allow_axes=True))
-    result = []
-    for operation in operations:
-        if operation.operation != "translate":
-            result.append(operation)
+    updates = motion_bindings(instruction, edit.operations, "operation")
+    return edit.model_copy(update={"operations": [
+        SceneEditIntent.model_validate({**op.model_dump(), **updates[i]}) if i in updates else op
+        for i, op in enumerate(edit.operations)
+    ]})
+
+
+
+
+def landing_quantities(clause):
+    side = r"(?:left|right|front|behind|above|below|左侧?|右侧?|前方?|后方?|上方|下方)"
+    for q in LENGTH.finditer(clause):
+        before, after = clause[:q.start()], clause[q.end():]
+        if (re.search(side + r"(?:边|面|外|方|侧|边界|以外|\s)*$", before, re.I)
+                or re.match(r"\s*(?:(?:to|on|in)\s+(?:the\s+)?)?" + side, after, re.I)):
+            yield q
+
+
+def single_landing(instruction):
+    clauses = [c for c in _CLAUSE_BREAK.split(instruction) if c.strip()]
+    return len(clauses) == 1 and len(list(landing_quantities(instruction))) == 1
+
+
+def validate_landings(turn, instruction):
+    """Check endpoint evidence before any scene edit or plan is materialized."""
+    if turn.status != "accepted" or not (turn.scene_edit or turn.task_intent):
+        return
+    ops = (turn.scene_edit or turn.task_intent).operations
+    clauses = [c.strip() for c in _CLAUSE_BREAK.split(instruction) if c.strip()]
+    for i, op in enumerate(ops):
+        place = getattr(op, "placement_target", None)
+        offset = place.offset if place else getattr(op, "placement_offset", None)
+        if offset:
+            offset.measurement.verify_binding(instruction, op.operation_id or f"op-{i+1}", "placement_offset")
+        clause = clauses[i] if len(clauses) == len(ops) else instruction if len(ops) == 1 else ""
+        if not clause:
             continue
-        span = next(evidence, None)
-        values = operation.model_dump()
-        if span is not None:
-            values["direction"] = span.direction
-            if span.distance_m is not None or span.motion_scale is not None:
-                values.update(distance_m=span.distance_m, motion_scale=span.motion_scale)
-        result.append(SceneEditIntent.model_validate(values))
-    return edit.model_copy(update={"operations": result})
+        if offset:
+            basis = None
+            if re.search(r"cent(?:er|re)[ -]to[ -]cent(?:er|re)|(?:两|两个)?中心(?:之间|间|点)?(?:相距|距|距离)|中心到中心", clause, re.I):
+                basis = "center_to_center"
+            elif re.search(r"edge[ -]to[ -]edge|clear(?:ance| gap)|外缘净距|边缘净距|净间距|净距", clause, re.I):
+                basis = "edge_to_edge"
+            elif re.search(r"outside (?:the )?(?:edge|boundary)|from .{0,20}(?:outer )?(?:edge|boundary)|外边界|边界以外", clause, re.I):
+                basis = "reference_boundary"
+            if offset.basis != (basis or "reference_boundary"):
+                raise ValueError("placement_offset_basis_mismatch")
+            # Serializers and the structured model can materialize default
+            # fields. Their presence alone is not user-provided evidence.
+            offset.basis_source = "explicit" if basis else "product_default"
+        if offset and offset.measurement.clause not in clause:
+            raise ValueError("measurement_binding_mismatch")
+        kind = getattr(op, "operation", getattr(op, "task_type", None))
+        if kind not in {"add", "move_relative", "pick_and_place", "put_transmit"}:
+            continue
+        # Match the measure next to its spatial predicate, not an item's size.
+        for q in landing_quantities(clause):
+            if offset is None or offset.measurement.phrase != q[0]:
+                raise ValueError("placement_offset_evidence_missing")
+        if offset and getattr(op, "reference", None) and place and place.reference != op.reference:
+            raise ValueError("placement_offset_reference_conflict")

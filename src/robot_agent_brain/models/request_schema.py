@@ -15,21 +15,25 @@ def explicit_scene_ids(instruction):
     ids.update(int(value) for value in re.findall(r'(\d+)\s*号', instruction))
     # Bare numeric object references are distinct from counts and distances.
     ids.update(int(value) for value in re.findall(
-        r'(?:把|将|删除|移动|抓取|放到|放进|\bmove\b|\bdelete\b|\bto\b)\s*(\d+)(?!\d|\s*(?:个|只|件|厘米|毫米|cm|mm|度))', instruction, re.I))
+        r'(?:把|将|删除|移动|抓取|放到|放进|\bmove\b|\bdelete\b|\bto\b)\s*(\d+)(?=\s*(?:$|[，。；,;]|放|移|拿|抓|的|左|右|前|后))', instruction, re.I))
     return ids
 
 
-def reference_schema(schema, instruction, *, compact):
+def has_focus_language(instruction):
+    from ..session.dialogue_state import DialogueState
+    return (DialogueState.PRONOUN_SINGULAR.search(instruction)
+                     or DialogueState.PRONOUN_PLURAL.search(instruction)
+                     or re.search(r"刚才|之前|上一次|previous|earlier|last (?:one|object)", instruction, re.I))
+
+
+def reference_schema(schema, instruction, *, compact, focus=None, markers=None):
     """The model may describe candidates; Python owns context exclusion IDs.
 
     A dialogue flag is admitted only for names actually supplied by the
     trusted dialogue marker, never for an unrelated destination/reference.
     """
     schema = deepcopy(schema)
-    def marker(kind):
-        return sorted({name.strip() for match in re.finditer(r'\[' + kind + r'=([^\]]+)\]', instruction)
-                       for name in match[1].split(',') if name.strip()})
-    singular, plural = marker('dialogue_ref'), marker('dialogue_ref_set')
+    singular, plural = (markers or {}).get("dialogue_ref", []), (markers or {}).get("dialogue_ref_set", [])
     keys = {'name': 'n', 'singular': 'dr', 'plural': 'dz', 'exclude': 'ex', 'quantity': 'qm', 'all': 'aa', 'ids': 'si'} if compact else {
         'name': 'semantic_name', 'singular': 'dialogue_ref', 'plural': 'dialogue_ref_set',
         'exclude': 'exclude_scene_object_ids', 'quantity': 'quantity_mode', 'all': 'all_available', 'ids': 'scene_object_ids'}
@@ -44,6 +48,9 @@ def reference_schema(schema, instruction, *, compact):
         props[keys['exclude']]['maxItems'] = len(allowed_exclusions)
         if allowed_exclusions:
             props[keys['exclude']]['items'] = {'type': 'integer', 'enum': sorted(allowed_exclusions)}
+        handle_key = "fh" if compact else "focus_handle"
+        if handle_key in props:
+            props[handle_key] = {"enum": [None, *(focus or {})]} if has_focus_language(instruction) else {"type":"null"}
         allowed_ids = explicit_scene_ids(instruction)
         props[keys['ids']]['maxItems'] = len(allowed_ids)
         if allowed_ids:
@@ -69,24 +76,41 @@ def reference_schema(schema, instruction, *, compact):
     return schema
 
 
-def validate_reference_authority(value, instruction):
+def validate_reference_authority(value, instruction, *, markers=None, focus=None):
     """Validate full mode too, without tightening its historic null defaults."""
     from .qwen_http import QwenProviderError
-    def names(kind):
-        return {name.strip() for m in re.finditer(r'\[' + kind + r'=([^\]]+)\]', instruction)
-                for name in m[1].split(',')}
-    singular, plural = names('dialogue_ref'), names('dialogue_ref_set')
-    entities = list(value.get('entities') or [])
-    for key in ('scene_edit', 'scene_query'):
-        entities.extend((value.get(key) or {}).get('entities') or [])
-    entities.extend((value.get('arrangement_spec') or {}).get('members') or [])
+    singular, plural = (markers or {}).get("dialogue_ref", []), (markers or {}).get("dialogue_ref_set", [])
+    value = deepcopy(value)
+    entities = [*(value.get("entities") or []), *((value.get("scene_edit") or {}).get("entities") or []),
+                *((value.get("scene_query") or {}).get("entities") or []),
+                *((value.get("arrangement_spec") or {}).get("members") or [])]
+    edit_ops = (value.get("scene_edit") or {}).get("operations") or []
+    created = {op["target"] for op in edit_ops if op.get("operation") == "add"} | {
+        op.get("replacement_entity") for op in edit_ops if op.get("operation") == "replace"}
+    reference_cue = has_focus_language(instruction)
+    from ..session.dialogue_state import DialogueState
     for entity in entities:
+        handle = entity.pop("focus_handle", None)
+        if handle is not None:
+            entry = (focus or {}).get(handle)
+            if (not reference_cue or not entry or entity.get("entity_id") in created or entity.get("scene_object_ids")
+                    or entity.get("exclude_scene_object_ids") or entity.get("dialogue_ref")
+                    or entity.get("dialogue_ref_set") or entity.get("semantic_name") not in entry["names"]):
+                raise QwenProviderError("model_context_reference_unauthorized", code="provider_output_schema_invalid")
         if (not set(entity.get('exclude_scene_object_ids') or []) <= explicit_exclusion_ids(instruction)
                 or not set(entity.get('scene_object_ids') or []) <= explicit_scene_ids(instruction)
                 or entity.get('dialogue_ref') and entity.get('semantic_name') not in singular
                 or entity.get('dialogue_ref_set') and entity.get('semantic_name') not in plural):
             raise QwenProviderError('model_context_reference_unauthorized: ' + str(entity.get('entity_id')),
                                     code='provider_output_schema_invalid')
+        if handle is not None:
+            ids = [i for i, n in zip(entry["ids"], entry["names"], strict=True) if n == entity["semantic_name"]]
+            if (not ids or len(ids) != entity.get("count", 1) and not entity.get("all_available")
+                    or len(ids) > 1 and DialogueState.PRONOUN_SINGULAR.search(instruction)
+                    and not DialogueState.PRONOUN_PLURAL.search(instruction)):
+                raise QwenProviderError("dialogue_reference_count_mismatch", code="provider_output_schema_invalid")
+            entity["scene_object_ids"] = ids
+    return value
 
 
 def constrain_layout_count_bounds(schema, *, compact, layout_evidence=None):
@@ -149,3 +173,78 @@ def cooperative_operation_schema(schema, *, compact):
                          "required": [kind, key("depends_on"), *(key(role) for role in required)]})
     schema["$defs"]["RobotOperationWire"] = {"anyOf": branches}
     return schema
+
+
+def require_robot_targets(schema, *, compact, instruction=""):
+    """Use the operation's declared target roles in both live wire dialects."""
+    from .understanding_wire import FIELDS
+    from ..contracts.task_intent import TaskType
+    key = (lambda s: FIELDS[s]) if compact else (lambda s: s)
+    from ..contracts.measured_length import LENGTH
+    quantities = list(dict.fromkeys(m.group(0) for m in LENGTH.finditer(instruction)))
+    if quantities:
+        schema["$defs"]["MeasuredLength"]["properties"][key("phrase")] = {"type":"string","enum":quantities}
+    root = schema["$defs"]["RobotOperationWire"]
+    branches = []
+    explicit_arms = set()
+    if not re.search(r"[,，;；]|然后|接着|随后|\b(?:then|and then)\b", instruction, re.I):
+        for side, expression in (("left", r"用左臂|让左臂|^左臂|\b(?:use|using|with) (?:the )?left arm\b"),
+                                 ("right", r"用右臂|让右臂|^右臂|\b(?:use|using|with) (?:the )?right arm\b")):
+            if re.search(expression, instruction, re.I):
+                explicit_arms.add(side)
+    unary = {"grasp", "release", "press", "locate", "search", "open", "close"}
+    for original in root.get("anyOf", [root]):
+        props = original["properties"]
+        allowed = props[key("operation")]
+        if "const" in allowed:
+            branches.append(original)
+            continue
+        kinds = set(allowed.get("enum", [t.value for t in TaskType]))
+        for subset, roles in ((kinds & unary, ["target"]), (kinds & {"pick_and_place"}, ["source","destination","placement_target"]),
+                              (kinds & {"move"}, ["target", "motion_direction"]),
+                              (kinds-unary-{"pick_and_place", "move"}, [])):
+            if not subset:
+                continue
+            node = deepcopy(original)
+            node["properties"][key("operation")] = {"enum": sorted(subset)}
+            for role in roles:
+                field = key(role)
+                value = node["properties"][field]
+                node["properties"][field] = next((s for s in value.get("anyOf", []) if s.get("type") != "null"), value)
+                if field not in node.setdefault("required", []):
+                    node["required"].append(field)
+            if len(explicit_arms) == 1:
+                arm_key = key("arm")
+                node["properties"][arm_key] = {"type":"string", "const":next(iter(explicit_arms))}
+                node["required"] = list(dict.fromkeys([*node["required"], arm_key]))
+            if subset == {"move"}:
+                from ..semantics.motion_evidence import single_landing
+                if single_landing(instruction):
+                    name = key("measurement")
+                    field = node["properties"][name]
+                    node["properties"][name] = next((v for v in field.get("anyOf", [])
+                                                     if v.get("type") != "null"), field)
+                    node["required"] = list(dict.fromkeys([*node["required"], name]))
+            if subset == {"pick_and_place"}:
+                # The move measurement belongs only to MOVE. A placement has its
+                # own endpoint, so never let a number migrate to the wrong slot.
+                for field in ("measurement", "distance_m", "motion_scale", "motion_direction"):
+                    name = key(field)
+                    if name in node["properties"]:
+                        if compact:
+                            node["properties"].pop(name)
+                            if name in node["required"]:
+                                node["required"].remove(name)
+                        else:
+                            node["properties"][name] = {"type": "null"}
+                from ..semantics.motion_evidence import single_landing
+                if single_landing(instruction):
+                    placement = deepcopy(schema["$defs"]["PlacementTarget"])
+                    offset = key("offset")
+                    field = placement["properties"][offset]
+                    placement["properties"][offset] = next(
+                        (v for v in field.get("anyOf", []) if v.get("type") != "null"), field)
+                    placement["required"] = list(dict.fromkeys([*placement.get("required", []), offset]))
+                    node["properties"][key("placement_target")] = placement
+            branches.append(node)
+    schema["$defs"]["RobotOperationWire"] = {"anyOf":branches}

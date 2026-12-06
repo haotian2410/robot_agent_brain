@@ -31,7 +31,7 @@ def validate_operation_contract(operation):
             raise ValueError(prefix + "placement_target reference must match destination")
         if operation.source == operation.destination:
             raise ValueError(prefix + "source and destination must differ")
-    if operation.task_type != TaskType.MOVE and any(v is not None for v in (operation.motion_direction, operation.distance_m, operation.motion_scale)):
+    if operation.task_type != TaskType.MOVE and any(v is not None for v in (operation.motion_direction, operation.distance_m, operation.motion_scale, operation.measurement)):
         raise ValueError(prefix + "motion parameters require move operation")
     if operation.task_type in {TaskType.OPEN, TaskType.CLOSE}:
         # The control atomic skill addresses an articulated drawer by its
