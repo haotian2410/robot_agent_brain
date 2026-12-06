@@ -139,6 +139,8 @@ class ArrangementRegion(ArrangementStrictModel):
     def validate_anchor(self):
         if self.kind in ANCHOR_REGION_KINDS and not self.anchor_ref:
             raise ValueError("scene_layout_anchor_missing")
+        if self.anchor_ref and self.anchor_ref.strip().casefold() == self.surface_ref.strip().casefold():
+            raise ValueError("scene_layout_anchor_is_support")
         if self.kind not in ANCHOR_REGION_KINDS and self.anchor_ref is not None:
             raise ValueError("scene_layout_anchor_forbidden")
         if self.kind == "relative" and self.side in {"center", "any"}:

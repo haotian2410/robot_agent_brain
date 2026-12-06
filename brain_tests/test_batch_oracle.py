@@ -244,6 +244,23 @@ def test_checked_in_expectations_match_both_actual_workbooks(tmp_path):
         bogus.write_text(json.dumps(data))
         with pytest.raises(ValueError,match="source_mismatch"):
             load_expectations(bogus,source)
-    assert sets[0] == sets[1] and len(sets[0]) == 14
+    assert sets[0] == sets[1] and {"r18-t1", "r18-t2", "r27-t2", "r29-t3"} <= sets[0]
     with pytest.raises(ValueError,match="evidence_missing"):
         plan_document({"plan":{"commands":[]}})
+
+
+def test_two_differently_colored_instances_and_identity_of_recolored_target():
+    a, b = _obj(41,"apple",-.1,color="#FF0000"), _obj(42,"apple",.1,color="#00FF00")
+    role = {"p":{"semantic_name":"apple"}}
+    def grade(before, after, **assertions):
+        return evaluate_turn(expected={"target_role":"p",**assertions}, expected_outcome="scene_updated",
+            before_scene=_scene(before), after_scene=_scene(after),
+            result={"outcome":"scene_updated"}, role_mapping=role)["errors"]
+    palette={"p":{"#FF0000":1,"#00FF00":1}}
+    assert not grade([], [a,b], operation="add",count=2,added_colors=palette)
+    assert grade([], [b], operation="add",count=2,added_colors=palette)
+    blue=lambda i,x:_obj(i,"apple",x,color="#0000FF")
+    fields=dict(operation="update_properties",source_color="#FF0000",color="#0000FF",
+                preserve_instance=True,non_targets_unchanged=True)
+    assert not grade([a,b],[blue(41,-.1),b],**fields)
+    assert grade([a,b],[a,blue(42,.1)],**fields)

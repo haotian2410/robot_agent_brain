@@ -3,6 +3,57 @@
   "turns": [
     {
       "assertions": {
+        "added_colors": {
+          "apple": {
+            "#00FF00": 1,
+            "#FF0000": 1
+          }
+        },
+        "count": 2,
+        "operation": "add",
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r18-t1",
+      "expected_outcome": "scene_updated",
+      "instruction": "增加一个红色苹果和一个绿色苹果",
+      "pair_id": "r18-t1",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0018",
+      "turn": 1
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "non_targets_unchanged": true,
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "source_color": "#FF0000",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r18-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把红色的苹果改成蓝色",
+      "pair_id": "r18-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0018",
+      "turn": 2
+    },
+    {
+      "assertions": {
         "count": 1,
         "operation": "add",
         "route": "scene_edit",
@@ -135,6 +186,104 @@
       },
       "session": "excel-row-0026",
       "turn": 2
+    },
+    {
+      "assertions": {
+        "all_instances": true,
+        "color": "#0000FF",
+        "count": 2,
+        "non_targets_unchanged": true,
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r27-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把那些苹果改成蓝色",
+      "pair_id": "r27-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0027",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "non_targets_unchanged": true,
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "selection": "leftmost",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r28-t2",
+      "expected_outcome": "scene_updated",
+      "instruction": "把最左边的苹果改成蓝色",
+      "pair_id": "r28-t2",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0028",
+      "turn": 2
+    },
+    {
+      "assertions": {
+        "all_instances": true,
+        "color": "#00FF00",
+        "count": 2,
+        "exclude_source_color": "#0000FF",
+        "non_targets_unchanged": true,
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "target_role": "apple"
+      },
+      "case_id": "zh-r28-t3",
+      "expected_outcome": "scene_updated",
+      "instruction": "把其他苹果改成绿色",
+      "pair_id": "r28-t3",
+      "response_language": "zh-CN",
+      "roles": {
+        "apple": {
+          "semantic_name": "apple",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0028",
+      "turn": 3
+    },
+    {
+      "assertions": {
+        "color": "#0000FF",
+        "non_targets_unchanged": true,
+        "operation": "update_properties",
+        "preserve_instance": true,
+        "route": "scene_edit",
+        "target_role": "banana"
+      },
+      "case_id": "zh-r29-t3",
+      "expected_outcome": "scene_updated",
+      "instruction": "把刚才那个改成蓝色",
+      "pair_id": "r29-t3",
+      "response_language": "zh-CN",
+      "roles": {
+        "banana": {
+          "semantic_name": "banana",
+          "type": "model"
+        }
+      },
+      "session": "excel-row-0029",
+      "turn": 3
     },
     {
       "assertions": {

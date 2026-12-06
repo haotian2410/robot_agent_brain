@@ -721,3 +721,12 @@ def test_circle_follow_pattern_writes_tangent_yaws():
     for oid, yaw in zip(result.created_object_ids, plan.orientation_hints):
         q = SceneIndex(manager.scene).transform(oid).quaternion_xyzw
         assert q == pytest.approx((0, 0, math.sin(math.radians(yaw)/2), math.cos(math.radians(yaw)/2)))
+
+
+def test_anchor_and_support_aliases_must_resolve_to_distinct_objects():
+    scene, base, editor = setup()
+    data = base.model_dump()
+    data["region"].update(kind="around", anchor_ref="桌面")
+    spec = ArrangementSpec.model_validate(data)
+    with pytest.raises(ValueError, match="scene_layout_anchor_is_support"):
+        editor.layout_result(spec, plan_arrangement(spec), scene)

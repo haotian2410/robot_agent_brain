@@ -31,12 +31,12 @@ def noun_colors(instruction, catalog):
             continue
         name = next(iter(names))
         result.setdefault(name, []).append({'color': ColorResolver.resolve(match['color']),
-            'text': match.group(), 'start': match.start(), 'end': match.end()})
+            'modifier': match['color'], 'text': match.group(), 'start': match.start(), 'end': match.end()})
     return result
 
 
 def preserve_edit_colors(turn, request):
-    """Fill omitted, explicit new-instance colours; refuse conflicting values.
+    """Preserve explicit source filters and new-instance colours.
 
     Original selection colour and replacement rendering colour are different
     roles. In particular a red source does not colour its blue replacement.
@@ -49,6 +49,33 @@ def preserve_edit_colors(turn, request):
     entities = {entity.entity_id: entity for entity in edit.entities}
     operations = []
     applied = []
+    # Bind a noun modifier to an existing entity only when both its semantic
+    # role and its colour are unique. Repeated names (including a replacement
+    # of the same kind) require the model to distinguish the mentions.
+    existing = {op.target for op in edit.operations if op.operation != 'add'}
+    existing.update(op.reference for op in edit.operations if op.reference)
+    created = {op.target for op in edit.operations if op.operation == 'add'}
+    created.update(op.replacement_entity for op in edit.operations if op.replacement_entity)
+    for identifier in sorted(existing - created):
+        entity = entities.get(identifier)
+        if entity is None:
+            continue
+        name = entity.semantic_name.casefold()
+        mentions = evidence.get(name, [])
+        if not mentions or sum(e.semantic_name.casefold() == name for e in entities.values()) != 1:
+            continue
+        if len({item['color'] for item in mentions}) != 1:
+            continue
+        # Keep named colour vs exact HEX semantics for OLS metadata evidence.
+        modifier = mentions[0]['modifier']
+        if entity.color is not None:
+            if ColorResolver.resolve(entity.color) != mentions[0]['color']:
+                raise BrainError('task_understanding_attribute_conflict', 'understanding',
+                                 '筛选颜色与用户描述不符', category='semantic_protocol')
+            continue
+        entities[identifier] = type(entity).model_validate({**entity.model_dump(), 'color': modifier})
+        applied.append({'entity_id': identifier, 'field': 'selection_color', 'value': modifier,
+                        'source': 'explicit_noun_modifier', 'evidence': mentions})
     for index, operation in enumerate(edit.operations):
         identifier = operation.replacement_entity if operation.operation == 'replace' else operation.target
         entity = entities.get(identifier)

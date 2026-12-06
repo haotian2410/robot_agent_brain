@@ -439,7 +439,8 @@ class BrainPipeline:
         instruction = re.sub(r"\s*\[dialogue_(?:ref_set|ref|exclude)=[^\]]*\]", "", instruction)
         deferred_reference_error = None
         try:
-            original_requested = any(token in instruction.casefold() for token in ("原始场景", "初始场景", "最开始的场景", "original scene", "initial scene"))
+            from .semantics.spatial_phrases import requests_original_scene
+            original_requested = requests_original_scene(instruction)
             from .session.dialogue_state import DialogueState
             context_kwargs = {"aliases": self.aliases, "assets": self.assets} if isinstance(dialogue, DialogueState) else {}
             provider_instruction = dialogue.contextualize(instruction, scene, **context_kwargs) if dialogue and scene is not None and not original_requested else instruction
@@ -550,6 +551,14 @@ class BrainPipeline:
         if not hasattr(self.understanding, "decompose"):
             return None
         context = self._understanding_scene_context(scene, dialogue=dialogue)
+        if dialogue is not None and scene is not None and hasattr(dialogue, "contextualize"):
+            try:
+                marked = dialogue.contextualize(instruction, scene, aliases=self.aliases, assets=self.assets)
+            except ValueError:
+                marked = instruction
+            if marked != instruction:
+                context["reference_context"] = marked[len(instruction):].strip()
+                context["previous_focus_ids"] = dialogue.last_entity_ids
         if mode_context:
             context["robot_mode"] = mode_context
         value = self.understanding.decompose(TaskDecompositionRequest(

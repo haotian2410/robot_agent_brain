@@ -836,6 +836,11 @@ min_count/max_count；requested_count为用户优先数量（没有优先数量�
 上下限必须来自用户或已明确提供的配置，不得把“自动间距”解释成数量范围。
 不要输出世界坐标、实例 ID、关节、技能、轨迹或碰撞结论。只有明确要求机器人抓取、搬运、
 释放或由左/右臂执行时才使用 `robot_task`。
+布局只在桌面及桌面上的有效支撑区域内进行。pattern 表示成员共同形成的形状，region 表示它们摆在哪里。
+只描述形状时，或只指定桌面半区时，用 region.kind=surface_region、surface_ref=table，省略 anchor_ref。
+“把物体围成一圈” / “arrange the objects in a circle on the table” 指成员本身组成圆周。
+只有“围着花瓶摆一圈” / “form a circle around the vase” 中的花瓶才是独立锚点。
+支撑面本身不能同时充当环绕、靠近或方位布局的锚点。明确要求摆到桌外时，说明只支持桌面内布局。
 布局在某物体左/右/前/后侧时，region.kind=relative，anchor_ref 为该参照物，
 surface_ref 为实际支撑面，side 分别为 left_half/right_half/front_half/back_half。
 这里的方向相对锚点，不是桌面半区；未指定相对方向时不能自行补成 center。

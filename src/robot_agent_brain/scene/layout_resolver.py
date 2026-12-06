@@ -46,8 +46,11 @@ class LayoutResolver:
         anchor_low = anchor_high = None
         side = spec.region.side
         axis = 0 if side in {"left_half", "right_half"} else 1
-        if spec.region.kind == "relative":
+        if spec.region.anchor_ref is not None:
             anchor_ref = reference_resolver.resolve(spec.region.anchor_ref, scene=scene)
+            if anchor_ref.object_id == ref.object_id:
+                raise ValueError("scene_layout_anchor_is_support")
+        if spec.region.kind == "relative":
             anchor = SceneIndex(scene).object(anchor_ref.object_id)
             anchor_low, anchor_high = world_bounds(facts.asset(anchor, scene),
                                                   world_transform(scene, anchor_ref.object_id))
@@ -71,7 +74,6 @@ class LayoutResolver:
                 lo[axis] = mid
         center = [(lo[i] + hi[i]) / 2 for i in range(2)]
         if spec.region.kind in {"around", "near"}:
-            anchor_ref = reference_resolver.resolve(spec.region.anchor_ref, scene=scene)
             anchor = SceneIndex(scene).object(anchor_ref.object_id)
             anchor_low, anchor_high = world_bounds(facts.asset(anchor, scene),
                                                   world_transform(scene, anchor_ref.object_id))

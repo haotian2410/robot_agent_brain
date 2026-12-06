@@ -50,7 +50,8 @@ def test_source_colour_does_not_leak_to_replacement_or_unrequested_default():
     turn,evidence=preserve_edit_colors(replacement(), TaskUnderstandingRequest(
         instruction='把红色苹果替换成香蕉',asset_catalog=catalog()))
     assert turn.scene_edit.entities[1].color is None
-    assert not evidence
+    assert turn.scene_edit.entities[0].color == "红色"
+    assert evidence[0]["field"] == "selection_color"
 
 
 @pytest.mark.parametrize('text,code', [('换成红色香蕉和蓝色香蕉','task_understanding_attribute_unbound'),
@@ -349,3 +350,32 @@ def test_focus_handles_are_scoped_to_origin_turn_and_world_version():
     focus.incomplete_focus_set = True
     with pytest.raises(ValueError, match="dialogue_reference_missing"):
         focus.contextualize("Make them blue",scene)
+
+
+@pytest.mark.parametrize("text", ["将紫色的测试零件改蓝", "Paint the purple arbitrary_part blue."])
+def test_selector_colour_is_separate_from_new_render_colour(text):
+    turn = BrainTurn(status="accepted", turn_kind="scene_edit", instruction=text,
+        scene_edit=SceneEditPlan(entities=[TaskEntity(entity_id="source", semantic_name="arbitrary_part", category="object")],
+            operations=[SceneEditIntent(operation="update_properties", target="source", properties={"color":"blue"})]))
+    resolved, evidence = preserve_edit_colors(turn, TaskUnderstandingRequest(instruction=text, asset_catalog=catalog()))
+    from robot_agent_brain.scene.colors import ColorResolver
+    assert ColorResolver.resolve(resolved.scene_edit.entities[0].color) == "#800080"
+    assert resolved.scene_edit.operations[0].properties == {"color": "blue"}
+    assert evidence[0]["field"] == "selection_color"
+
+
+def test_decomposition_bare_catalog_noun_keeps_governing_verb():
+    from robot_agent_brain.models.task_decomposition import nominal_fragment
+    assert nominal_fragment("a green arbitrary_part", catalog())
+    assert nominal_fragment("和一个紫色的测试零件", catalog())
+    assert not nominal_fragment("remove a green arbitrary_part", catalog())
+
+
+@pytest.mark.parametrize("clause,whole", [
+    ("and finally arrange them into a spiral",True), ("然后将它们拼成一个字",True),
+    ("arrange only the tallest ones",False), ("arrange them in a row except the leftmost one",False)])
+def test_layout_focus_includes_sequence_prefix_but_preserves_subset(clause,whole):
+    from robot_agent_brain.semantics.layout_membership import whole_focus_layout
+    req=TaskUnderstandingRequest(instruction=clause,layout_operation_hint="rearrange",
+                                scene_context={"focus_markers":{"dialogue_ref_set":["arbitrary_part"]}})
+    assert whole_focus_layout(req) is whole

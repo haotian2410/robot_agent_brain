@@ -12,9 +12,25 @@ def operation_hint(instruction, *, has_scene=None):
     if re.search(r'新增|增加|添加|生成|创建|\b(?:add|create|spawn|generate)\b', text):
         return None  # It may be a mixed task; let D/U retain the phases.
     if (re.match(r'(?:请|先|再|然后|最后|接着|随后|重新|\s)*(?:把|将|让|使)', text)
-            or re.search(r'重新(?:排列|摆放)|重排|\brearrange\b|\b(?:arrange|organize)\s+(?:the|these|those)\b', text)):
+            or re.search(r'重新(?:排列|摆放)|重排|\brearrange\b|\b(?:arrange|organize)\s+(?:the|them|these|those|all)\b', text)):
         return 'rearrange'
     return None
+
+
+def whole_focus_layout(request):
+    """A bare plural subject carries its full set into the new arrangement.
+
+    Matches inside a clause with an ordering prefix as well. Qualified
+    subsets and exclusions must retain the normal selection schema.
+    """
+    if (request.layout_operation_hint != "rearrange" or
+            not (request.scene_context.get("focus_markers") or {}).get("dialogue_ref_set")):
+        return False
+    text = request.instruction.partition(" [dialogue_")[0].casefold()
+    bare = re.search(r"(?:把|将)(?:它们|他们|她们)(?=按|排|摆|围|拼|布)"
+                     r"|\b(?:arrange|rearrange|organize)\s+them(?=\s+(?:in|into|as|on|around|by)\b|[.!?]?$)", text)
+    qualified = re.search(r"其中|只选|排除|除了|\b(?:only|except|excluding|subset|among|which|whose)\b", text)
+    return bool(bare and not qualified)
 
 
 def ordering_evidence(instruction):
@@ -39,7 +55,7 @@ def preserve_ordering(turn, request):
     spec = turn.arrangement_spec
     if turn.status != 'accepted' or spec is None:
         return turn
-    if request.layout_order_only and spec.selection_relations:
+    if (request.layout_order_only or whole_focus_layout(request)) and spec.selection_relations:
         raise BrainError('scene_layout_order_selection_conflict', 'understanding',
             '排列顺序被误解析为成员筛选', category='semantic_protocol', path='arrangement_spec.selection_relations')
     if request.layout_order_hint and spec.pattern.kind in {'line','alternating'}:

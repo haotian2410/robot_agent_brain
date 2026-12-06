@@ -33,6 +33,12 @@ TABLE_REFERENCE_TOKENS = frozenset({
 })
 
 
+def requests_original_scene(instruction: str) -> bool:
+    text = instruction.casefold()
+    return any(phrase in text for phrase in
+               ("原始场景", "初始场景", "最开始的场景", "original scene", "initial scene"))
+
+
 def match_tabletop_region(text: str) -> tuple[str, bool] | None:
     """Return ``(region, hard_center)`` for already-casefolded instruction text."""
     for phrases, region in TABLETOP_REGION_PHRASES:

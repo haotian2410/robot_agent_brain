@@ -673,6 +673,9 @@ class QwenHTTPProvider:
                                       focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
             if evidence:
                 payload["layout_member_evidence"] = evidence
+            if request.layout_operation_hint == "rearrange":
+                from .request_schema import constrain_tabletop_anchors
+                constrain_tabletop_anchors(schema, request.scene_context, request.instruction, compact=compact)
             if request.layout_operation_hint:
                 definition = schema["$defs"]["ArrangementSpec"]
                 op_key, member_key = ("op", "mb") if compact else ("operation", "members")
@@ -681,9 +684,12 @@ class QwenHTTPProvider:
                         or "[dialogue_" in request.instruction):
                     definition["properties"][member_key]["minItems"] = 1
                     definition["required"] = list(dict.fromkeys([*definition.get("required", []), member_key]))
-            if request.layout_order_only:
+            # A bare plural focus binds the whole previously selected set.
+            # Explicit spatial qualifiers still belong to the current clause.
+            from ..semantics.layout_membership import whole_focus_layout
+            if request.layout_order_only or whole_focus_layout(request):
                 relation_key = "ls" if compact else "selection_relations"
-                schema["$defs"]["ArrangementSpec"]["properties"][relation_key]["maxItems"] = 0
+                schema["$defs"]["ArrangementSpec"]["properties"][relation_key] = {"type": "array", "const": [], "maxItems": 0}
             if request.layout_order_hint and compact:
                 for branch in schema["$defs"]["ArrangementPattern"].get("anyOf", []):
                     if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
@@ -1253,7 +1259,12 @@ class QwenHTTPProvider:
                 plan = parse_decomposition(value)
                 if limit and len(plan.steps) > limit:
                     raise ValueError("decomposition_page_limit_exceeded")
-                return plan, source_spans(text, plan.steps, cursor)
+                from .task_decomposition import nominal_fragment
+                spans = source_spans(text, plan.steps, cursor)
+                if any(nominal_fragment(step.instruction, self.asset_catalog_snapshot)
+                       for i, step in enumerate(plan.steps) if i or cursor):
+                    raise ValueError("coordinated noun has no action: keep it with its governing verb in one original clause")
+                return plan, spans
 
             attempt = {"covered_from": cursor, "page_limit": limit}
             self.last_decomposition_pages.append(attempt)

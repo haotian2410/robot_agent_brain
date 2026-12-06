@@ -119,22 +119,26 @@ def test_durable_tasks_idempotency_busy_restart(tmp_path):
 
 
 def test_all_ols_scenes_roundtrip_and_joint_inventory():
-    # Use the OLS package selected by the current WebEditor configuration.
-    # The old 1.0.5 fixture has a different robot namespace (robot:14) and
-    # must not be paired with the 1.0.7 joint inventory.
+    from scripts.build_ols_geometry_cache import build
     from robot_agent_brain.config import BrainConfig
-    root = Path(BrainConfig.load(Path(__file__).resolve().parents[1] / "config/webeditor.json").asset_library_root)
-    inventory = Path('var/webeditor/joint_inventory.json')
-    if not root.exists() or not inventory.exists():
-        pytest.skip("external OLS 1.0.5 package/joint cache not installed")
-    joints = json.loads(inventory.read_text(encoding="utf-8"))
+    from robot_agent_brain.scene.component_access import SceneIndex
+    base = Path(__file__).resolve().parents[1]
+    root = Path(BrainConfig.load(base / "config/webeditor.json").asset_library_root)
+    if not root.is_dir():
+        pytest.skip("configured external OLS data directory is unavailable")
+    manifest = json.loads((base / "config/ols_1_0_8_latest_manifest.json").read_bytes())
+    _, joints, *_ = build(root, manifest, manifest["library_commit"])
+    active_scene = None
     for identifier, name in index_by_id(json.loads((root/'scenes/scene_index.json').read_text(encoding="utf-8"))).items():
         original = json.loads((root/'scenes'/str(identifier)/(name+'.json')).read_text(encoding="utf-8"))
         scene = validate_web_scene(original, joints)
         assert scene.raw_document() == original
+        if active_scene is None and (arm_ids := SceneIndex(scene).arm_root_ids()):
+            active_scene = scene, next(iter(arm_ids))
+    assert active_scene is not None, "OLS presets contain no active robot"
+    scene, arm = active_scene
     bad = scene.model_copy(deep=True)
-    from robot_agent_brain.scene.component_access import SceneIndex
-    SceneIndex(bad).component(2, "RobotDriver").properties["available_connect_joints"] = ["not_a_joint"]
+    SceneIndex(bad).component(arm, "RobotDriver").properties["available_connect_joints"] = ["not_a_joint"]
     with pytest.raises(ValueError, match="urdf_joint_unknown"):
         validate_web_scene(bad, joints)
 

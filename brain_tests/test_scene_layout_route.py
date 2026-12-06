@@ -111,3 +111,40 @@ def test_layout_compact_grid_cannot_carry_radius_even_null(value):
     compact["at"]["pn"]["rm"] = value
     with pytest.raises(ValidationError):
         decode(compact)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_existing_layout_anchors_exclude_the_support_but_allow_a_named_tabletop_object(compact):
+    from jsonschema import Draft202012Validator
+    from robot_agent_brain.models.request_schema import constrain_tabletop_anchors
+    from robot_agent_brain.models.task_understanding import task_understanding_v3_wire_schema
+    from robot_agent_brain.models.understanding_wire import FIELDS, compact_schema
+    schema = compact_schema() if compact else task_understanding_v3_wire_schema()
+    context = {"primary_table_object_id": 4, "objects": [
+        {"semantic_name": "table", "object_name": "WorkTable", "object_id": 4},
+        {"semantic_name": "basket", "object_name": "Basket", "object_id": 8},
+    ]}
+    context["original_snapshot"] = {"primary_table_object_id": 4, "objects": [
+        context["objects"][0], {"semantic_name": "tray", "object_name": "Tray", "object_id": 7},
+    ]}
+    from copy import deepcopy
+    original_schema = deepcopy(schema)
+    constrain_tabletop_anchors(schema, context, "围着篮子摆一圈", compact=compact)
+    validator = Draft202012Validator(schema["$defs"]["ArrangementRegion"])
+    key = lambda name: FIELDS[name] if compact else name
+    doc = {key("kind"): "around", key("surface_ref"): "table", key("side"): "center"}
+    assert validator.is_valid({**doc, key("anchor_ref"): "basket"})
+    assert not validator.is_valid({**doc, key("anchor_ref"): "tray"})
+    constrain_tabletop_anchors(original_schema, context, "在原始场景中围着托盘摆一圈", compact=compact)
+    original = Draft202012Validator(original_schema["$defs"]["ArrangementRegion"])
+    assert original.is_valid({**doc, key("anchor_ref"): "tray"})
+    assert not original.is_valid({**doc, key("anchor_ref"): "basket"})
+    for table in ("table", "WorkTable", "桌面", "4"):
+        assert not validator.is_valid({**doc, key("anchor_ref"): table})
+    assert validator.is_valid({key("kind"): "surface_region", key("surface_ref"): "table", key("side"): "center"})
+
+
+def test_support_cannot_be_its_own_layout_anchor():
+    from robot_agent_brain.contracts.arrangement import ArrangementRegion
+    with pytest.raises(ValueError, match="scene_layout_anchor_is_support"):
+        ArrangementRegion(kind="around", surface_ref="table", anchor_ref="Table")

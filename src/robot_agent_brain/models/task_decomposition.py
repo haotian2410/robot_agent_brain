@@ -95,3 +95,15 @@ def parse_decomposition(value: Any) -> TaskDecomposition:
     if isinstance(value, list):
         value = {"steps": value}
     return TaskDecomposition.model_validate(value)
+
+def nominal_fragment(text, catalog):
+    """Identify a coordinated catalog noun phrase that lacks its own action."""
+    if not catalog:
+        return False
+    from ..scene.colors import ALIASES, PALETTE
+    words = text.casefold().strip(" ，,。.;；!")
+    labels = {label.casefold() for asset in catalog.models for label in (asset.name, *asset.aliases) if label}
+    colors = "|".join(map(re.escape, sorted({*ALIASES, *PALETTE}, key=len, reverse=True)))
+    words = re.sub(r"^(?:(?:and|a|an|the|one|two|three|four|five|six|some|another)\b\s*|[及与和一二两三四五六七八九十个只件颗根本粒0-9]\s*)+", "", words)
+    words = re.sub(r"^(?:" + colors + r"|#[0-9a-f]{6,8})(?:的|\s)*", "", words)
+    return words in labels or (words.endswith("s") and words[:-1] in labels)

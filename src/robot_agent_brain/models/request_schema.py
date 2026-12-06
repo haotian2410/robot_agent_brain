@@ -175,6 +175,43 @@ def cooperative_operation_schema(schema, *, compact):
     return schema
 
 
+def constrain_tabletop_anchors(schema, scene_context, instruction, *, compact):
+    """Bind anchors for rearranging existing members to named scene objects.
+
+    Numeric object IDs remain legal only when explicitly supplied. A
+    separately selected original snapshot owns its own set of references.
+    """
+    from .understanding_wire import FIELDS
+    from ..semantics.spatial_phrases import TABLE_REFERENCE_TOKENS, requests_original_scene
+
+    snapshot = scene_context
+    if requests_original_scene(instruction):
+        snapshot = scene_context.get("original_snapshot") or scene_context
+    table_id = snapshot.get("primary_table_object_id")
+    if table_id is None or not snapshot.get("objects"):
+        return
+    allowed_ids = explicit_scene_ids(instruction)
+    names = set()
+    reserved = set(TABLE_REFERENCE_TOKENS)
+    for obj in snapshot["objects"]:
+        labels = {obj.get("semantic_name"), obj.get("object_name")}
+        if obj.get("object_id") == table_id:
+            reserved.update(s.strip().casefold() for s in labels if s)
+        else:
+            names.update(s for s in labels if s)
+            if obj.get("object_id") in allowed_ids:
+                names.add(str(obj["object_id"]))
+    names = sorted(s for s in names if s.strip().casefold() not in reserved)
+    key = FIELDS["anchor_ref"] if compact else "anchor_ref"
+    region = schema["$defs"]["ArrangementRegion"]
+    for branch in region.get("anyOf", [region]):
+        props = branch["properties"]
+        if key not in props:
+            continue
+        choices = names if key in branch.get("required", []) and compact else [None, *names]
+        props[key] = {"enum": choices} if choices else {"type": "null"}
+
+
 def require_robot_targets(schema, *, compact, instruction=""):
     """Use the operation's declared target roles in both live wire dialects."""
     from .understanding_wire import FIELDS

@@ -138,7 +138,7 @@ def main():
     root = Path(args.asset_root).resolve()
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     before = tree_hash(root)
-    cache, joints, models, robots, scenes = build(root, manifest, args.library_commit)
+    cache, joints, models, robots, scenes = build(root, manifest, args.library_commit or manifest.get("library_commit"))
     after = tree_hash(root)
     if before != after:
         raise RuntimeError("asset_tree_changed")

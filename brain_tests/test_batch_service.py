@@ -209,7 +209,9 @@ def test_service_batch_activates_each_session_before_loading_its_scene(tmp_path)
     assert calls[4:] == [("load", 12), ("task", "session-2", 12)]
 
 
-def test_service_batch_capture_uses_rgbd_and_validates_wire_identity(tmp_path):
+@pytest.mark.parametrize("pending", [False, True])
+def test_service_batch_capture_uses_rgbd_and_validates_wire_identity(tmp_path, monkeypatch, pending):
+    from robot_agent_brain.batch_service import BatchHttpError
     world = {"scene_schema_version": 1, "scene_version": 1, "scene_id": 11,
              "scene_name": "sorting", "objects": [{
                  "object_id_in_scene": 5, "object_name_in_scene": "camera",
@@ -229,11 +231,23 @@ def test_service_batch_capture_uses_rgbd_and_validates_wire_identity(tmp_path):
     runner = ServiceBatchRunner(agent_url="http://127.0.0.1:8500",
                                 gateway_url="http://127.0.0.1:8099", output_dir=tmp_path)
     seen = {}
-    runner._request = lambda method, url, **kwargs: seen.update(kwargs) or Response()
+    attempts = []
+    def capture(method, url, **kwargs):
+        attempts.append(url)
+        seen.update(kwargs)
+        if pending and len(attempts) == 1:
+            raise BatchHttpError(400, {"error": {"code": "camera_frame_scene_mismatch",
+                "message": "/captureScene reports sceneDigest=None against the held digest"}})
+        return Response()
+    monkeypatch.setattr(runner, "_request", capture)
+    monkeypatch.setattr(runner, "_world", lambda browser_id: world)
+    monkeypatch.setattr("robot_agent_brain.batch_service.time.sleep", lambda delay: None)
     destination = tmp_path / "frame.png"
     metadata = runner._capture("browser-1", world, destination, "5")
     assert seen["params"]["type"] == "rgbd"
     assert metadata["status"] == "captured"
+    assert metadata["digest_pending_retries"] == int(pending)
+    assert len(attempts) == 1 + int(pending)
     assert destination.read_bytes() == png
 
 
@@ -257,3 +271,20 @@ def test_batch_results_workbook_has_required_columns_and_screenshot_link(tmp_pat
     assert [cell.value for cell in sheet[1]][:3] == _RESULT_COLUMNS[:3]
     assert sheet.cell(2, 2).hyperlink is not None
     assert sheet.cell(2, 3).value
+
+
+def test_capture_retries_only_unpaired_digest_on_same_scene(tmp_path, monkeypatch):
+    from robot_agent_brain.batch_service import BatchHttpError
+    runner = ServiceBatchRunner(agent_url="http://agent", gateway_url="http://gateway", output_dir=tmp_path)
+    world = {"scene_id":1, "scene_version":3, "objects":[]}
+    missing = BatchHttpError(400, {"error":{"code":"camera_frame_scene_mismatch",
+        "message":"/captureScene reports sceneDigest=None against the held digest"}})
+    calls=[]
+    def capture(*args, **kwargs):
+        calls.append(1)
+        raise missing
+    monkeypatch.setattr(runner, "_request", capture)
+    monkeypatch.setattr(runner, "_world", lambda _: {**world, "scene_version":4})
+    with pytest.raises(RuntimeError, match="batch_screenshot_scene_digest_mismatch"):
+        runner._capture("b",world,tmp_path/"x.png",5)
+    assert len(calls)==1 and not (tmp_path/"x.png").exists()

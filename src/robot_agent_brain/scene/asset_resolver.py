@@ -38,14 +38,16 @@ class AssetResolver:
                 asset_key=None):
         if asset_key is not None:
             model = self._resolve_asset_key(asset_key)
-            if entity.color and allow_color_override and not entity.tags:
-                return AssetBinding(model, [f"source=asset_catalog: {asset_key}"], ColorResolver.resolve(entity.color))
-            # When asset_key is explicitly provided by Qwen, trust the selection.
-            # Only validate that at least some tags overlap (lenient check).
-            if entity.tags:
-                overlap = tag_overlap_score(model, entity.tags)
-                if overlap == 0:
-                    raise ValueError("asset_feature_missing: " + entity.semantic_name)
+            # U may repeat the selected asset's identity or category in tags.
+            # OLS feature tags can be localized even when its canonical name is
+            # English. Remove identity labels only after the actual key matches.
+            tags = entity.tags
+            if entity.semantic_name.casefold() == model.semantic_name.casefold():
+                labels = {s.strip().casefold() for s in
+                          (model.semantic_name, model.display_name_chinese, model.category) if s}
+                tags = [tag for tag in tags if tag.strip().casefold() not in labels]
+            if tags and not tag_overlap_score(model, tags):
+                raise ValueError("asset_feature_missing: " + entity.semantic_name)
             override = ColorResolver.resolve(entity.color) if entity.color and allow_color_override else None
             return AssetBinding(model, [f"source=asset_catalog: {asset_key}"], override)
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import json
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,11 @@ def _category(obj: dict | None) -> str:
 def _metadata(obj: dict | None) -> tuple[str | None, str | None]:
     value = _component(obj, "MetadataRef") or {}
     return value.get("path"), value.get("type")
+
+
+def _instance_color(obj: dict) -> str:
+    renderer = _component(obj, "MeshRenderer") or {}
+    return str(renderer.get("forceOverrideColor") or "").upper()
 
 
 def _transform(obj: dict | None) -> dict:
@@ -314,7 +320,7 @@ def _check_new_object(expected: dict, before: dict[str, dict], after: dict[str, 
             candidate = operation.get("target_role") or operation.get("target")
             if candidate:
                 role_names.append(str(candidate))
-    for candidate in counts:
+    for candidate in (*counts, *(expected.get("added_colors") or {})):
         if candidate not in role_names:
             role_names.append(str(candidate))
     role_names = list(dict.fromkeys(role_names))
@@ -338,6 +344,13 @@ def _check_new_object(expected: dict, before: dict[str, dict], after: dict[str, 
                     all_added_ids=added)
             if not ok:
                 errors.append(f"added_object_count:{role_name}")
+        palette = (expected.get("added_colors") or {}).get(role_name)
+        if palette is not None:
+            actual = Counter(_instance_color(after[oid]) for oid in target_added)
+            wanted = Counter({color.upper(): count for color, count in palette.items()})
+            _append(checks, "added_colors", actual == wanted, role=role_name, actual=dict(actual), expected=dict(wanted))
+            if actual != wanted:
+                errors.append("added_colors:" + role_name)
         if role_name != "__all__" and target_added:
             target_name = _role_name(role_mapping, role_name)
             matching = [oid for oid in target_added if not target_name or _semantic(after[oid]) == target_name]
@@ -472,6 +485,13 @@ def _check_transform_operation(expected: dict, before: dict[str, dict], after: d
     role = expected.get("target_role")
     before_matches = _find_by_role(before, role, role_mapping)
     after_matches = _find_by_role(after, role, role_mapping)
+    if expected.get("source_color") or expected.get("exclude_source_color"):
+        source_color = expected.get("source_color")
+        color = (source_color or expected["exclude_source_color"]).upper()
+        color_ids = {oid for oid, obj in before_matches if _instance_color(obj) == color}
+        selected_ids = color_ids if source_color else {oid for oid, _ in before_matches} - color_ids
+        before_matches = [(oid, obj) for oid, obj in before_matches if oid in selected_ids]
+        after_matches = [(oid, obj) for oid, obj in after_matches if oid in selected_ids]
     # Selection edits intentionally operate on one member of a candidate
     # pool (for example "最左边的苹果" among three apples).  The old oracle
     # treated the pool cardinality as the result cardinality and rejected a
@@ -754,7 +774,7 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
         if result.get("executed", False) is not False:
             errors.append("executed_not_false")
 
-    if expected.get("route") and (result.get("turn_kind") is not None or expected.get("require_route_evidence")) and expected["route"] != result["turn_kind"]:
+    if expected.get("route") and (result.get("turn_kind") is not None or expected.get("require_route_evidence")) and expected["route"] != result.get("turn_kind"):
         errors.append("unexpected_route")
     allowed = expected.get("allowed_error_codes") or expected.get("error_codes") or []
     if allowed:

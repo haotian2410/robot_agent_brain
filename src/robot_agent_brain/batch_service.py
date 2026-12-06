@@ -24,6 +24,13 @@ from .contracts.scene import parse_scene_document
 from .web.protocol import digest
 
 
+class BatchHttpError(RuntimeError):
+    def __init__(self, status, body):
+        super().__init__(f"http_{status}: {body}")
+        self.status = status
+        self.error = body.get("error", {}) if isinstance(body, dict) else {}
+
+
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 _ARTIFACTS = {"scene_config", "scene_patch", "commands", "query_result", "debug"}
 
@@ -302,7 +309,7 @@ class ServiceBatchRunner:
                 body = response.json()
             except ValueError:
                 body = response.text[:1000]
-            raise RuntimeError(f"http_{response.status_code}: {body}")
+            raise BatchHttpError(response.status_code, body)
         return response
 
     def _health(self):
@@ -609,9 +616,26 @@ class ServiceBatchRunner:
                     if camera_type in {"rgb", "rgbd"}:
                         kind = camera_type
         params = {"id": camera_id, "type": kind, "browser_id": browser_id}
-        response = self._request("GET", self.gateway_url + "/captureScene", params=params)
-        value = response.json()
         expected_identity = self._identity(world)
+        attempts = 0
+        deadline = time.monotonic() + 5.0
+        while True:
+            attempts += 1
+            try:
+                response = self._request("GET", self.gateway_url + "/captureScene", params=params)
+                break
+            except BatchHttpError as exc:
+                # Browser /getWorld can already show a commit while its session
+                # readback has yet to pair that version with a digest.
+                if (exc.status != 400 or not isinstance(exc.error, dict)
+                        or exc.error.get("code") != "camera_frame_scene_mismatch"
+                        or "reports sceneDigest=None " not in str(exc.error.get("message"))
+                        or time.monotonic() >= deadline):
+                    raise
+                if self._identity(self._world(browser_id)) != expected_identity:
+                    raise RuntimeError("batch_screenshot_scene_digest_mismatch") from exc
+                time.sleep(.25)
+        value = response.json()
         if (value.get("scene_id") != expected_identity["scene_id"]
                 or value.get("scene_version") != expected_identity["scene_version"]
                 or value.get("scene_sub_version", 0) != expected_identity["scene_sub_version"]
@@ -640,7 +664,8 @@ class ServiceBatchRunner:
                 "scene_id": value.get("scene_id"), "scene_version": value.get("scene_version"),
                 "scene_sub_version": value.get("scene_sub_version", 0),
                 "sceneDigest": value.get("sceneDigest"), "width": value.get("width"),
-                "height": value.get("height"), "encoding": value.get("image_encoding")}
+                "height": value.get("height"), "encoding": value.get("image_encoding"),
+                "capture_attempts": attempts, "digest_pending_retries": attempts - 1}
 
     def _download_artifacts(self, result, turn_root):
         saved = {}

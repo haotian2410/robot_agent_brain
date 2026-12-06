@@ -447,7 +447,11 @@ def test_catalog_snapshot_keeps_scene_templates_separate_from_addable_models():
     adapter = FinalModelsLibraryAdapter(root, geometry_cache=cache, category_index=categories,
                                         library_ref_prefix=catalog["library_ref_prefix"])
     snapshot = adapter.catalog_snapshot()
-    assert len(snapshot.scenes) == 7
+    from robot_agent_brain.adapters.ols_index import index_by_id
+    expected = index_by_id(json.loads((root / "scenes/scene_index.json").read_bytes()))
+    assert {item.scene_key: item.name for item in snapshot.scenes} == {
+        f"scene:{key}": name for key, name in expected.items()
+    }
     assert any(item.scene_key == "scene:1" and item.name == "ur5_table_empty" for item in snapshot.scenes)
     assert all(not item.scene_key.startswith("model:") for item in snapshot.scenes)
 
@@ -579,3 +583,19 @@ def test_live_catalog_request_rejects_legacy_v3_before_name_fallback():
         assert "v3.1" in str(exc)
     else:
         raise AssertionError("live catalog requests must not fall back to the legacy v3 name resolver")
+
+
+def test_key_bound_asset_accepts_repeated_identity_in_either_language_but_checks_styles():
+    from robot_agent_brain.config import BrainConfig
+    from robot_agent_brain.contracts.task_intent import TaskEntity
+    from robot_agent_brain.scene.asset_resolver import AssetResolver
+    assets = BrainConfig.load(ROOT / "config/webeditor.json").load_assets()
+    resolver = AssetResolver(assets)
+    for name, translated, key in [("apple", "苹果", "model:1"), ("banana", "香蕉", "model:2")]:
+        entity = TaskEntity(entity_id="subject", semantic_name=name, category="fruit")
+        for tags in ([name], [translated], [name, "fruit"]):
+            result = resolver.resolve(entity.model_copy(update={"tags":tags}), asset_key=key)
+            assert result.model.semantic_name == name
+        for tags in ([name, "nonexistent_style"], ["different_asset"]):
+            with pytest.raises(ValueError, match="asset_feature_missing"):
+                resolver.resolve(entity.model_copy(update={"tags":tags}), asset_key=key)
