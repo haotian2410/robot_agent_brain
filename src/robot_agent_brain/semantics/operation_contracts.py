@@ -5,6 +5,17 @@ def validate_operation_contract(operation):
     prefix = "task_semantic_invalid: "
     if operation.task_type in {TaskType.GRASP, TaskType.RELEASE, TaskType.PRESS, TaskType.LOCATE, TaskType.SEARCH} and not operation.target:
         raise ValueError(prefix + f"{operation.task_type.value} requires target")
+    if operation.task_type.dual_recipe:
+        if not operation.source or operation.arm == "single":
+            raise ValueError(prefix + "cooperative task requires source and two arms")
+        needs_destination = operation.task_type in {TaskType.PUT_TRANSMIT, TaskType.POUR_WATER}
+        if bool(operation.destination) != needs_destination or operation.source == operation.destination:
+            raise ValueError(prefix + "cooperative destination invalid")
+        if operation.target and operation.task_type != TaskType.POUR_WATER:
+            raise ValueError(prefix + "unexpected cooperative target")
+        if operation.placement_target and (operation.task_type != TaskType.PUT_TRANSMIT
+                or operation.placement_target.reference != operation.destination):
+            raise ValueError(prefix + "cooperative placement target invalid")
     if operation.task_type == TaskType.MOVE:
         if not (operation.target or operation.source):
             raise ValueError(prefix + "move requires target or source")

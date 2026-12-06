@@ -111,6 +111,7 @@ class BrainConfig(BaseModel):
     # service environment cannot), the repository, the collision library it
     # dlopen()s and the link package that builds the scratch workspace.
     control_skill_contract_path: str | None = None
+    cooperation_facts_path: str | None = None
     execution_enabled: bool = False
     execution_python: str | None = None
     execution_control_root: str | None = None
@@ -147,12 +148,10 @@ class BrainConfig(BaseModel):
         return self
 
     def control_skill_prompt_path(self) -> str | None:
-        """Return the configured Auto_Robot_demo skill specification, if present."""
+        """Use the reviewed bundled contract unless a deployment pins another revision."""
         candidate = self.control_skill_prompt
-        if candidate is None and self.execution_control_root:
-            candidate = str(Path(self.execution_control_root) / "atomic_skill" / "skill.md")
         if candidate is None:
-            return None
+            return str(files("robot_agent_brain.models.prompt_templates").joinpath("skill_planning_atomic_v1.txt"))
         path = Path(candidate).expanduser().resolve()
         return str(path) if path.is_file() else None
 
@@ -197,7 +196,8 @@ class BrainConfig(BaseModel):
             values.update(user)
             for key in ("assets", "defaults", "replay_file", "asset_library_root",
                         "asset_geometry_cache", "asset_category_index", "semantic_aliases",
-                        "scene_layout_interiors", "scene_reference_catalog", "default_scene"):
+                        "scene_layout_interiors", "scene_reference_catalog", "default_scene",
+                        "control_skill_contract_path", "cooperation_facts_path"):
                 if user.get(key) and not Path(user[key]).is_absolute():
                     values[key] = str((Path(path).resolve().parent / user[key]).resolve())
             if isinstance(user.get("layout_fonts"), dict):

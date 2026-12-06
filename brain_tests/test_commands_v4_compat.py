@@ -15,7 +15,9 @@ def test_v4_can_replay_without_flattening_graph():
     original = commands()
     restored = parse_commands(canonical_commands(original))
     assert isinstance(restored, CommandsFileV4)
-    assert restored == original
+    assert canonical_commands(restored) == canonical_commands(original)
+    assert original.command_operation_map() == [{"command_id": "c", "operation_id": "o"}]
+    assert restored.command_operation_map() == []
 
 
 def test_unnegotiated_v4_rejected_before_dispatch_state_changes():

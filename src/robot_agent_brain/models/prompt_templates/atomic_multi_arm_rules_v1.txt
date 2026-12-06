@@ -2,7 +2,7 @@
 技能来源必须是本次请求中 Control 已注册的技能规范及参数 Schema，遵守 skill_contract_revision 和 expansion_level。
 task 粒度只使用已注册任务级技能；不得再次展开 approach/grasp/lift/retreat。
 atomic 粒度只使用已注册原子技能；不得混用另一套粒度。不能根据技能名字猜测控制端能力。
-保持输入操作和对象 ID，完整覆盖所有 operation_id。步骤参数服从对应技能 Schema。
+保持输入操作和对象 ID，完整覆盖所有 operation_id。步骤参数服从本次注册的双臂技能 Schema。Brain 的任务图决定子任务调用顺序；推拉成功后保持夹持，松开把手需显式 release。
 输出仅为 {"operations":[{"operation_id":"op1","steps":[{"skill_name":"已注册技能名","parameters":{}}]}]}。
 不输出 command_id、arm、depends_on、资源锁、hold、sync、parallel 或 conditions。
 Python只构建每臂序列和输入操作已明确声明的先后依赖；Control负责运行时等待和持物状态。

@@ -1,4 +1,5 @@
 """Scene-bound visual arm identity; image-left is not a robot arm label."""
+from math import dist
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..contracts.camera import CameraFrame
@@ -6,6 +7,7 @@ from ..contracts.camera import CameraFrame
 
 class BoundArmOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    operation_kind: str | None = None
     operation_id: str = Field(min_length=1)
     source: int = Field(ge=0)
     destination: int | None = Field(default=None, ge=0)
@@ -36,9 +38,33 @@ class ArmAssignmentRequest(BaseModel):
             raise ValueError("arm_assignment_runtime_missing")
         ids = [box.scene_object_id for box in self.frame.instance_boxes]
         required = set(self.arm_labels.values()) | {op.source for op in self.operations}
+        required.update(op.destination for op in self.operations if op.operation_kind == "pour_water")
         if not self.frame.rgb or len(ids) != len(set(ids)) or not required <= set(ids):
             raise ValueError("arm_assignment_visual_evidence_missing")
         operation_ids = [op.operation_id for op in self.operations]
         if len(operation_ids) != len(set(operation_ids)):
             raise ValueError("arm_assignment_operation_coverage_invalid")
         return self
+
+
+    def pour_image_distances(self):
+        """Compare both role pairings using bbox centers in the same camera's pixels."""
+        centers = {}
+        for box in self.frame.instance_boxes:
+            top, left, bottom, right = box.bbox
+            centers[box.scene_object_id] = ((left + right) * self.frame.width / 2000,
+                                            (top + bottom) * self.frame.height / 2000)
+        comparisons = {}
+        for op in self.operations:
+            if op.operation_kind != "pour_water":
+                continue
+            choices = []
+            for source_arm, receiver_arm in (("left", "right"), ("right", "left")):
+                to_source = dist(centers[self.arm_labels[source_arm]], centers[op.source])
+                to_cup = dist(centers[self.arm_labels[receiver_arm]], centers[op.destination])
+                choices.append({"source_arm": source_arm, "receiver_arm": receiver_arm,
+                                "source_distance_px": round(to_source, 1),
+                                "receiver_distance_px": round(to_cup, 1),
+                                "total_distance_px": round(to_source + to_cup, 1)})
+            comparisons[op.operation_id] = choices
+        return comparisons

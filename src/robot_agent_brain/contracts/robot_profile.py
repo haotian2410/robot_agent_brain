@@ -142,9 +142,7 @@ class RobotProfileRegistry(BaseModel):
                     raise ValueError("robot_profile_attachment_mapping_mismatch")
             return profile.model_copy(update={"setup": setup, "bound_object_map": mapping}, deep=True)
         index = SceneIndex(scene)
-        active = {obj.object_id_in_scene for obj in scene.objects
-                  if index.robot_driver(obj.object_id_in_scene) is not None
-                  and index.robot_driver(obj.object_id_in_scene).role != "passive"}
+        active = index.arm_root_ids()
         matches = []
         for profile in self.profiles.values():
             if {arm.robot_object_id for arm in profile.setup.arms.values()} != active:

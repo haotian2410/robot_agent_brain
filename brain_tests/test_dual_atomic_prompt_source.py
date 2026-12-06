@@ -21,3 +21,16 @@ def test_package_has_no_retired_staged_prompt():
     from importlib.resources import files
     assert not files("robot_agent_brain.models").joinpath(
         "prompt_templates", "dual_skill_planning_v3.txt").is_file()
+
+
+def test_active_planner_separates_skill_interface_and_brain_task_graph():
+    from robot_agent_brain.config import BrainConfig
+    path = BrainConfig().control_skill_prompt_path()
+    single, single_sha = build_atomic_skill_prompt(path)
+    dual, dual_sha = build_dual_atomic_skill_prompt(path)
+    assert single_sha == dual_sha
+    for prompt in (single, dual):
+        assert "成功后保持对当前把手的夹持" in prompt
+        assert "depends_on 只填写必须先成功的异臂命令" in prompt
+        assert "## 4. 常用任务级 Skill Graph" not in prompt
+    assert "open = Pick → pull → release → retreat" in single

@@ -122,7 +122,9 @@ class AgentService:
         # The catalog walk runs on its own thread, so it must not sit in the same connection pool as
         # the three legs a health reading waits on -- ~55 queued reads there otherwise stretch a
         # concurrent /health past the Gateway's three seconds, which is the very form §5.3 forbids.
-        self.catalog_client = httpx.Client(timeout=httpx.Timeout(1.0, connect=0.5), trust_env=False)
+        # OLS hashes asset contents when listing versions. Allow the background
+        # catalog read the same 10 s as task-time verification on large libraries.
+        self.catalog_client = httpx.Client(timeout=httpx.Timeout(1.0, connect=0.5, read=10.0), trust_env=False)
 
     def platform(self):
         if self.binding is None:
@@ -1145,9 +1147,24 @@ class AgentService:
         # the browser is showing, so a stale document would execute a plan for
         # objects that are no longer there.
         trajs = []
-        if self.execution() is not None and "commands" in report.artifacts \
-                and result["outcome"] == "plan_ready":
-            trajs = self.dispatch(session, platform, report, identifier, result)
+        if result["outcome"] == "plan_ready" and "commands" in report.artifacts:
+            if result.get("plan", {}).get("schema_version") == "4.1":
+                result["execution_unavailable_reason"] = "dual_arm_sequence_live_adapter_unavailable"
+                if self.config.execution_link_root:
+                    from ..adapters.subprocess_execution import stage_sequence_proposal
+                    from ..contracts.commands_sequence_v41 import CommandsFileV41
+                    commands = CommandsFileV41.model_validate(result["plan"])
+                    envelope = session.prepare_sequence_execution_envelope(commands,
+                        self.app.pipeline.control_skill_contract, session_id=report.session_id)
+                    path = stage_sequence_proposal(self.config.execution_link_root, envelope,
+                                                   Path(report.artifacts["commands"]).parent)
+                    result["_artifact_paths"]["sequence_handoff"] = str(path)
+                    result["artifacts"].append({"name": "sequence_handoff",
+                        "url": f"/tasks/{identifier}/artifacts/sequence_handoff"})
+                    result["handoff_status"] = "prepared"
+                    result["reply"] = "双臂计划和 4.1 交付包已生成，当前执行入口仅支持 2.0，机械臂尚未执行。"
+            elif self.execution() is not None:
+                trajs = self.dispatch(session, platform, report, identifier, result)
         # The plan keeps its original CAS version, but the public result's
         # identity must describe the same confirmed world as its digest.
         # Execution may have committed another version after app.handle.
@@ -1804,8 +1821,12 @@ class AgentService:
                 "skillSequence":[c['skill_name'] for c in commands.get('commands',[])]}
             if commands.get("schema_version") == "4.1":
                 groups, arms = {}, {}
+                owners = {row["command_id"]: row["operation_id"]
+                          for row in report.metrics.get("command_operation_map", [])}
                 for command in commands["commands"]:
-                    groups.setdefault(command["operation_id"], []).append(command)
+                    operation = owners.get(command["command_id"], command.get("operation_id"))
+                    if operation is not None:
+                        groups.setdefault(operation, []).append(command)
                     arms.setdefault(command["arm"], []).append(command["command_id"])
                 result["planSummary"] = {
                     "operations": [{"operation_id": key, "arm": values[0]["arm"], "commands": values}
@@ -2007,8 +2028,9 @@ class AgentService:
                         ("scene_id", "scene_version", "scene_sub_version", "sceneDigest")}
             if any(value is None for value in expected.values()):
                 raise ValueError("trajectory_result_identity_missing")
+            trace_args = {"task_id": identifier} if isinstance(session.platform, GatewayScenePlatformAdapter) else {}
             reply = session.platform.push_trajs(
-                trajs, request_id=result.get("request_id"), expected_identity=expected)
+                trajs, request_id=result.get("request_id"), expected_identity=expected, **trace_args)
             detail["reply"] = reply
         except (httpx.HTTPError, ValueError, OSError) as exc:
             detail.update(accepted=False, error=f"{type(exc).__name__}: {exc}")
@@ -2166,7 +2188,7 @@ def create_http_app(service):
             names = value.get("_artifact_paths", value.get("artifacts", {}))
             if isinstance(names, dict):
                 value["artifacts"] = [{"name": name, "url": f"/tasks/{record['id']}/artifacts/{quote(name)}"}
-                                      for name in names if name in {"scene_config", "scene_patch", "commands", "query_result", "debug"}]
+                                      for name in names if name in {"scene_config", "scene_patch", "commands", "sequence_handoff", "query_result", "debug"}]
         return web.json_response({**{k:v for k,v in value.items() if not k.startswith("_")},
                                  "taskID":record['id'],"sessionID":record['session']} if value else
                                  {"taskID":record["id"],"state":record["state"],"terminal":record["terminal"],
@@ -2247,7 +2269,7 @@ def create_http_app(service):
         record = service.tasks.get(task_id(request))
         value = record["result"] or {}
         name = request.match_info["name"]
-        if name not in {"scene_config","scene_patch","commands","query_result","debug"}:
+        if name not in {"scene_config","scene_patch","commands","sequence_handoff","query_result","debug"}:
             raise ValueError("artifact_not_found")
         target = value.get("_artifact_paths",{}).get(name)
         if not target:

@@ -119,3 +119,33 @@ def constrain_layout_count_bounds(schema, *, compact, layout_evidence=None):
         bounded["required"] = list(dict.fromkeys([*bounded.get("required", []), mode, auto, low, high]))
         choices.append(bounded)
     schema["$defs"]["ArrangementItems"] = {"anyOf": choices}
+
+
+def cooperative_operation_schema(schema, *, compact):
+    """Encode required object roles in the grammar before asking Qwen for U."""
+    from ..contracts.task_intent import TaskType
+    from .understanding_wire import FIELDS
+    schema = deepcopy(schema)
+    definition = schema["$defs"]["RobotOperationWire"]
+    key = (lambda field: FIELDS[field]) if compact else (lambda field: field)
+    kind = key("operation")
+    ordinary = deepcopy(definition)
+    ordinary["properties"][kind] = {"enum": [item.value for item in TaskType if not item.dual_recipe]}
+    branches = [ordinary]
+    for task in (item for item in TaskType if item.dual_recipe):
+        required = ["source"]
+        optional = ["reference", "arm", "assignment_mode"]
+        if task in {TaskType.PUT_TRANSMIT, TaskType.POUR_WATER}:
+            required.append("destination")
+        if task == TaskType.POUR_WATER:
+            optional.insert(0, "target")
+        elif task == TaskType.PUT_TRANSMIT:
+            optional.append("placement_target")
+        props = {kind: {"const": task.value}, key("depends_on"): definition["properties"][key("depends_on")]}
+        props.update({key(role): {"type": "string", "minLength": 1} for role in required})
+        props.update({key(role): definition["properties"][key(role)] for role in optional})
+        props[key("arm")] = {"enum": ["left", "right"]}
+        branches.append({"type": "object", "additionalProperties": False, "properties": props,
+                         "required": [kind, key("depends_on"), *(key(role) for role in required)]})
+    schema["$defs"]["RobotOperationWire"] = {"anyOf": branches}
+    return schema

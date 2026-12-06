@@ -32,7 +32,7 @@ class DualOperationPlanningRequest(BaseModel):
             if (operation.kind != semantic.task_type.value or operation.arm != semantic.arm
                     or operation.depends_on != semantic.depends_on
                     or operation.source_object_id != bindings.get(semantic.source or semantic.target)
-                    or operation.destination_object_id != bindings.get(semantic.destination)
+                    or operation.destination_object_id != bindings.get(semantic.destination_entity)
                     or operation.reference_object_id != bindings.get(semantic.reference)):
                 raise ValueError("dual_operation_semantic_binding_mismatch")
         if self.robot_setup.mode != "dual" or set(self.runtime.arms) != {"left", "right"}:

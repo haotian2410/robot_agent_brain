@@ -115,7 +115,7 @@ class GatewayScenePlatformAdapter:
             self.lease = None
             self.lease_state = "released" if not uncertain else "unknown"
 
-    def push_trajs(self, paths, *, request_id=None, expected_identity=None):
+    def push_trajs(self, paths, *, request_id=None, expected_identity=None, task_id=None):
         """Give the browser the recorded trajectories to play back.
 
         A trajectory is not a world change: no expected version, no bumped
@@ -131,6 +131,8 @@ class GatewayScenePlatformAdapter:
         if expected_identity is not None:
             params.update(expected=json.dumps(expected_identity), sessionID=self.session_id,
                           sourceRequestID=request_id)
+        if task_id is not None:
+            params["taskID"] = task_id
         with ExitStack() as clips:
             value = self._call("POST", "/updateTraj", params=params, files=[
                 ("trajs", (path.name, clips.enter_context(path.open("rb")), "application/octet-stream"))
@@ -408,7 +410,7 @@ class GatewayScenePlatformAdapter:
         boxes = []
         index = SceneIndex(scene)
         for obj in scene.objects:
-            if index.metadata_type(obj.object_id_in_scene) != "model":
+            if index.metadata_type(obj.object_id_in_scene) != "model" and obj.object_id_in_scene not in request.arm_instance_ids:
                 continue
             box = self._call("GET", "/get2DAABB", params={"id": obj.object_id_in_scene,
                 "camera_id": self.camera_id, "browser_id": self.browser_id}).json()

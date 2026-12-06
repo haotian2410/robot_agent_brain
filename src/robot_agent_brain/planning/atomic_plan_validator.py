@@ -18,8 +18,7 @@ from ..errors import BrainError
 from ..scene.component_access import SceneIndex
 
 # Between a pick and its retreat the graph allows only a vertical lift, a transit
-# move and the drawer strokes; a pull/push belongs there because the control ends
-# it by opening the gripper, so nothing after it may assume the object is held.
+# move, a drawer stroke, and an explicit release of the held object.
 PICK_TRAILING = frozenset({AtomicSkillName.LIFT_UP, AtomicSkillName.MOVE_TO,
                            AtomicSkillName.PULL, AtomicSkillName.PUSH, AtomicSkillName.RELEASE})
 # ``demo/interaction/relative_placement.py`` resolves these four horizontal sides
@@ -128,9 +127,6 @@ class AtomicPlanValidator:
                     if held is None:
                         self.fail("atomic_plan_nothing_pulled",
                                   f"第 {index + 1} 条 {skill.value} 之前没有夹持任何物体")
-                    # A finished stroke releases the handle on the control's side,
-                    # so the next pull has to grip again.
-                    held = None
                     actions[last_position].add(skill.value)
                 continue
             if isinstance(target, str):
@@ -155,12 +151,20 @@ class AtomicPlanValidator:
                     self.fail("atomic_plan_duplicate_approach", f"target {target} 的 approach 尚未被交互消费")
                 open_interaction[target] = skill
                 interaction_index[target] = index
-            elif skill is AtomicSkillName.PICK:
+            elif skill in {AtomicSkillName.PICK, AtomicSkillName.GRASP}:
                 if held is not None:
                     self.fail("atomic_plan_gripper_occupied", f"第 {index + 1} 条 pick 之前夹爪仍持有 {held}")
-                self._require_approach(open_interaction, target, "pick")
-                open_interaction[target] = skill
-                interaction_index[target] = index
+                if skill is AtomicSkillName.GRASP:
+                    # This command closes in place; approach alone stops short of contact.
+                    previous = commands.commands[index - 1] if index else None
+                    if (previous is None or previous.skill_name != AtomicSkillName.MOVE_TO
+                            or previous.parameters.target != target or previous.parameters.relation is not None):
+                        self.fail("atomic_plan_grasp_pose_missing", "原位闭爪前必须先移动到该对象的抓取位姿")
+                else:
+                    self._require_approach(open_interaction, target, "pick")
+                if skill is AtomicSkillName.PICK or target in open_interaction:
+                    open_interaction[target] = AtomicSkillName.PICK
+                    interaction_index[target] = index
                 held = target
                 actions[position].add("pick")
             elif skill is AtomicSkillName.PUT:

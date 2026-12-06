@@ -2,3 +2,4 @@ robot_task 只保留用户明确的 source、destination、target、数量、顺
 
 空场景首轮“使用 UR10 把苹果放进篮子”仍是 robot_task：initial_robot_asset=ur10，保留完整实体和操作，不拆成 robot_config。未指定型号时 initial_robot_asset=null。型号必须为 OLS 机器人目录规范名；已有场景是否允许使用该型号由 Python 校验。
 连续的机器人动作必须全部按顺序保留在 operations 中，跨动作的“它”保持同一实体，不能只解析第一句。后续对象的实际位置由控制端运行时读取，不把预期位置当作场景事实。
+双臂固定任务作为一个 operation，arm_usage=both_required。公共区辅助抓取用 pick_transmit，source 是待抓物，arm 是请求臂。公共区辅助放置用 put_transmit，source 是已持物，destination 是最终落点，arm 是请求臂。这两类的 reference 可指定公共区。手到手递交用 hold_transmit，source 是已持物，arm 是交出臂，reference 可指定交接点。协作倒水用 pour_water，source 是倾倒容器，destination 是接收容器，arm 是倾倒臂；若用户指定放回位置，target 是倾倒容器落点，reference 是接收容器落点。未指定臂时省略 arm，场景绑定后再分配。保留用户明确指定的对象与方向。不自行把普通抓放升级为中转，不拆写固定配方。

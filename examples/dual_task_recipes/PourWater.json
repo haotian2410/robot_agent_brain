@@ -1,0 +1,441 @@
+{
+  "instruction": "用双臂倒水，右臂拿瓶子向左臂拿着的杯子里倒水，最后各自放回原位。",
+  "understanding": {
+    "protocol_version": "task_understanding.v3",
+    "turn_kind": "robot_task",
+    "status": "accepted",
+    "arm_usage": "both_required",
+    "entities": [
+      {
+        "entity_id": "bottle",
+        "semantic_name": "bottle",
+        "category": "container"
+      },
+      {
+        "entity_id": "mug",
+        "semantic_name": "mug",
+        "category": "container"
+      }
+    ],
+    "operations": [
+      {
+        "operation": "pour_water",
+        "source": "bottle",
+        "arm": "right",
+        "depends_on": [],
+        "destination": "mug"
+      }
+    ]
+  },
+  "initial_runtime": {
+    "arms": {
+      "left": {
+        "state_known": true,
+        "holding_object": null
+      },
+      "right": {
+        "state_known": true,
+        "holding_object": null
+      }
+    }
+  },
+  "control_facts": {
+    "request_id": "sample-pour_water",
+    "profile_id": "fixture_only",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "pour_site": 15,
+    "return_sites": {
+      "10": 16,
+      "11": 17
+    },
+    "home_arms": [
+      "left",
+      "right"
+    ],
+    "guarantees": [
+      "stable_pour_receiver"
+    ]
+  },
+  "commands": {
+    "schema_version": "4.1",
+    "request_id": "sample-pour_water",
+    "scene_id": 1,
+    "scene_version": 1,
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "commands": [
+      {
+        "command_id": "L-op-1.s1-1",
+        "arm": "left",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 11
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s2-1",
+        "arm": "left",
+        "skill_name": "pick",
+        "parameters": {
+          "target": 11
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s3-1",
+        "arm": "left",
+        "skill_name": "lift_up",
+        "parameters": {},
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s4-1",
+        "arm": "right",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": [
+          "L-op-1.s3-1"
+        ]
+      },
+      {
+        "command_id": "R-op-1.s5-1",
+        "arm": "right",
+        "skill_name": "pick",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s6-1",
+        "arm": "right",
+        "skill_name": "lift_up",
+        "parameters": {},
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s7-1",
+        "arm": "left",
+        "skill_name": "move_to",
+        "parameters": {
+          "target": 15
+        },
+        "depends_on": [
+          "R-op-1.s6-1"
+        ]
+      },
+      {
+        "command_id": "R-op-1.s8-1",
+        "arm": "right",
+        "skill_name": "pour",
+        "parameters": {
+          "source": 10,
+          "target": 11
+        },
+        "depends_on": [
+          "L-op-1.s7-1"
+        ]
+      },
+      {
+        "command_id": "L-op-1.s9-1",
+        "arm": "left",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 17
+        },
+        "depends_on": [
+          "R-op-1.s8-1"
+        ]
+      },
+      {
+        "command_id": "L-op-1.s10-1",
+        "arm": "left",
+        "skill_name": "put",
+        "parameters": {
+          "target": 17
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s11-1",
+        "arm": "left",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 17
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s12-1",
+        "arm": "right",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 16
+        },
+        "depends_on": [
+          "L-op-1.s11-1"
+        ]
+      },
+      {
+        "command_id": "R-op-1.s13-1",
+        "arm": "right",
+        "skill_name": "put",
+        "parameters": {
+          "target": 16
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s14-1",
+        "arm": "right",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 16
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s15-1",
+        "arm": "left",
+        "skill_name": "move_to",
+        "parameters": {
+          "target": "home"
+        },
+        "depends_on": [
+          "R-op-1.s14-1"
+        ]
+      },
+      {
+        "command_id": "R-op-1.s16-1",
+        "arm": "right",
+        "skill_name": "move_to",
+        "parameters": {
+          "target": "home"
+        },
+        "depends_on": [
+          "L-op-1.s15-1"
+        ]
+      }
+    ]
+  },
+  "recipe_paths": {
+    "op-1.s1": [
+      "op-1",
+      "PourWater",
+      "1.PickUp",
+      "1.Pick",
+      "1.approach"
+    ],
+    "op-1.s2": [
+      "op-1",
+      "PourWater",
+      "1.PickUp",
+      "1.Pick",
+      "2.pick"
+    ],
+    "op-1.s3": [
+      "op-1",
+      "PourWater",
+      "1.PickUp",
+      "2.lift_up"
+    ],
+    "op-1.s4": [
+      "op-1",
+      "PourWater",
+      "2.PickUp",
+      "1.Pick",
+      "1.approach"
+    ],
+    "op-1.s5": [
+      "op-1",
+      "PourWater",
+      "2.PickUp",
+      "1.Pick",
+      "2.pick"
+    ],
+    "op-1.s6": [
+      "op-1",
+      "PourWater",
+      "2.PickUp",
+      "2.lift_up"
+    ],
+    "op-1.s7": [
+      "op-1",
+      "PourWater",
+      "3.move_to"
+    ],
+    "op-1.s8": [
+      "op-1",
+      "PourWater",
+      "4.pour"
+    ],
+    "op-1.s9": [
+      "op-1",
+      "PourWater",
+      "5.PlaceOn",
+      "1.approach"
+    ],
+    "op-1.s10": [
+      "op-1",
+      "PourWater",
+      "5.PlaceOn",
+      "2.put"
+    ],
+    "op-1.s11": [
+      "op-1",
+      "PourWater",
+      "5.PlaceOn",
+      "3.retreat"
+    ],
+    "op-1.s12": [
+      "op-1",
+      "PourWater",
+      "6.PlaceOn",
+      "1.approach"
+    ],
+    "op-1.s13": [
+      "op-1",
+      "PourWater",
+      "6.PlaceOn",
+      "2.put"
+    ],
+    "op-1.s14": [
+      "op-1",
+      "PourWater",
+      "6.PlaceOn",
+      "3.retreat"
+    ],
+    "op-1.s15": [
+      "op-1",
+      "PourWater",
+      "7.move_to"
+    ],
+    "op-1.s16": [
+      "op-1",
+      "PourWater",
+      "8.move_to"
+    ]
+  },
+  "expected_holding": {
+    "left": null,
+    "right": null
+  },
+  "failure_scenario": "倾倒期间接收杯持稳状态丢失",
+  "failure_feedback": {
+    "boundary_version": "brain.execution.v41.proposal.1",
+    "session_id": "example",
+    "request_id": "sample-pour_water",
+    "input_scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "status": "partial",
+    "effect_evidence": "unknown",
+    "runtime": {
+      "arms": {
+        "left": {
+          "state_known": false
+        },
+        "right": {
+          "state_known": true,
+          "holding_object": 10
+        }
+      }
+    },
+    "commands": [
+      {
+        "command_id": "L-op-1.s1-1",
+        "arm": "left",
+        "status": "success"
+      },
+      {
+        "command_id": "L-op-1.s2-1",
+        "arm": "left",
+        "status": "success"
+      },
+      {
+        "command_id": "L-op-1.s3-1",
+        "arm": "left",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s4-1",
+        "arm": "right",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s5-1",
+        "arm": "right",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s6-1",
+        "arm": "right",
+        "status": "success"
+      },
+      {
+        "command_id": "L-op-1.s7-1",
+        "arm": "left",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s8-1",
+        "arm": "right",
+        "status": "failed"
+      },
+      {
+        "command_id": "L-op-1.s9-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "L-op-1.s10-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "L-op-1.s11-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "R-op-1.s12-1",
+        "arm": "right",
+        "status": "not_run"
+      },
+      {
+        "command_id": "R-op-1.s13-1",
+        "arm": "right",
+        "status": "not_run"
+      },
+      {
+        "command_id": "R-op-1.s14-1",
+        "arm": "right",
+        "status": "not_run"
+      },
+      {
+        "command_id": "L-op-1.s15-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "R-op-1.s16-1",
+        "arm": "right",
+        "status": "not_run"
+      }
+    ]
+  },
+  "expected_placements": {
+    "10": 16,
+    "11": 17
+  },
+  "expected_home_arms": [
+    "left",
+    "right"
+  ]
+}

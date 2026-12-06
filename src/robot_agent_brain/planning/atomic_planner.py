@@ -9,7 +9,7 @@ from ..perf_trace import timed
 
 from ..contracts.commands_atomic import (ApproachParameters, AtomicCommand, AtomicCommandsFile,
                                          AtomicSkillName, LiftUpParameters,
-                                         PickParameters, PullPushParameters, PutParameters, RetreatParameters)
+                                         PickParameters, PullPushParameters, PutParameters, ReleaseParameters, RetreatParameters)
 from ..contracts.grounded_task import GroundedTask
 from ..contracts.scene import SceneConfig
 from ..contracts.task_intent import TaskType
@@ -21,7 +21,7 @@ from .skill_planner_router import PlanningTrace
 
 # The control grammar has no perception-only step and no press, so a semantic
 # move/locate/press turn cannot be mapped without inventing behaviour.  Drawer
-# strokes can be: skill.md's 开关抽屉 graph is approach + pick + pull/push + retreat.
+# strokes can be: skill.md's 开关抽屉 graph is approach + pick + pull/push + release + retreat.
 SUPPORTED_TASK_TYPES = frozenset({TaskType.GRASP, TaskType.RELEASE, TaskType.PICK_AND_PLACE,
                                   TaskType.OPEN, TaskType.CLOSE})
 # The current control skill derives the push/pull frame from the calibrated
@@ -54,6 +54,7 @@ def expand_atomic_plan(task: GroundedTask, held_object=None) -> list[AtomicComma
         add(AtomicSkillName.APPROACH, ApproachParameters(target=object_id_value))
         add(AtomicSkillName.PICK, PickParameters(target=object_id_value))
         add(AtomicSkillName.PUSH if push else AtomicSkillName.PULL, PullPushParameters(**DRAWER_STROKE))
+        add(AtomicSkillName.RELEASE, ReleaseParameters(target=object_id_value))
         add(AtomicSkillName.RETREAT, RetreatParameters(target=object_id_value))
 
     for operation in task.operations:
@@ -75,7 +76,6 @@ def expand_atomic_plan(task: GroundedTask, held_object=None) -> list[AtomicComma
                                  "推拉之前夹爪必须为空，请先放下所持物体")
             grip = operation.reference if operation.reference in object_id else operation.target
             stroke(object_id[grip], push=operation.task_type is TaskType.CLOSE)
-            # The control releases the handle at the end of the stroke.
             held = None
         else:
             destination = object_id.get(operation.reference or "")

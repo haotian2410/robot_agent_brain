@@ -49,7 +49,7 @@ def test_full_v4_pipeline_does_not_invent_cross_arm_barriers(second_arm, explici
     result = session.process_turn("barriers", turn)
     first, second = result.commands.commands
     assert not first.depends_on
-    assert second.depends_on == ([first.command_id] if explicit or second_arm == "left" else [])
+    assert second.depends_on == ([first.command_id] if explicit and second_arm != "left" else [])
 
 
 def test_v4_expansion_keeps_same_physical_actor_order_across_aliases():

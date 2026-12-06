@@ -643,7 +643,7 @@ operations=[{"operation":"grasp","target":"apple","arm":"left"},
 
 常用操作：
 
-- `grasp`、`release`、`locate`、`move`、`pick_and_place`、`press`、`open`、`close`；
+- `grasp`、`release`、`locate`、`move`、`pick_and_place`、`press`、`open`、`close` 及下文的双臂任务；
 - `pick_and_place` 的 `source` 是被搬运对象，`destination` 是容器/目标；
 - `placement_target.reference` 必须与 destination 一致；
 - 不输出 XYZ、固定距离、抬升、后退或轨迹。
@@ -665,8 +665,6 @@ operations=[{"operation":"grasp","target":"apple","arm":"left"},
 搬运时，即使带“左下角”也仍是 `robot_task`。
 
 打开/关闭必须有 target。抽屉、柜体和微波炉只需输出对应场景对象的 target；控制端会自行选择默认抽屉层或操作部件，不能要求用户指定上层/下层。普通门在 target 不能唯一确定时才补充 reference。对于“推回抽屉”“推入抽屉”“把抽屉关上”等明确推回/关闭表达，输出 operation=close、target=drawer，不要反问层数或把手。
-
-倒水、当前未注册的其他技能不要改写成抓放；如果语义可以理解但能力未注册，返回无 payload 的 `unsupported_task`。
 
 双臂只有在用户明确要求两只手/左右臂同时或分别工作时才使用 `arm_usage=both_required`。没有明确左右分配时不要根据物体位置猜左右。
 
@@ -870,6 +868,7 @@ robot_setup_request 表达尚未锁定时用户明确的模式和 profile 选择
 operation.arm 保留用户明确指定的左/右臂；未指定时留空，由后续分臂处理。
 双臂会话本轮仅用左臂不等于改成单臂模式。
 本轮只输出语义操作及显式 depends_on，不生成技能、等待、资源锁、保持或同步调度。
-需要未注册协作能力（倒水、交接、联合抓取）时明确能力限制，不能拆成普通抓取冒充支持。
+未注册的联合抓取不能拆成普通抓取。
 
 模式上下文：scene_context.robot_mode 区分部署候选与 locked 决策。布局、编辑、查询不选择模式，不输出 robot_setup_request。只有显式机器人配置或机器人任务附带明确配置时输出该字段。已锁定的 mode/profile 不得覆盖；dual 会话只动一臂仍为 dual。保留用户明确先后依赖，不根据物体、容器或持物推导依赖。
+双臂固定任务作为一个 operation，arm_usage=both_required。公共区辅助抓取用 pick_transmit，source 是待抓物，arm 是请求臂。公共区辅助放置用 put_transmit，source 是已持物，destination 是最终落点，arm 是请求臂。这两类的 reference 可指定公共区。手到手递交用 hold_transmit，source 是已持物，arm 是交出臂，reference 可指定交接点。协作倒水用 pour_water，source 是倾倒容器，destination 是接收容器，arm 是倾倒臂；若用户指定放回位置，target 是倾倒容器落点，reference 是接收容器落点。未指定臂时省略 arm，场景绑定后再分配。保留用户明确指定的对象与方向。不自行把普通抓放升级为中转，不拆写固定配方。

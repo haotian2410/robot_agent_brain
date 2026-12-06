@@ -57,5 +57,19 @@ class SceneIndex:
     def robot_driver(self, identifier):
         return self.properties(identifier, "RobotDriver")
 
+    def arm_root_ids(self):
+        roots = set()
+        for oid in self._objects:
+            driver = self.robot_driver(oid)
+            if self.metadata_type(oid) != "robot" or driver is None or driver.role != "arm":
+                continue
+            attachment = self.properties(oid, "RobotAttachment")
+            if attachment and attachment.parent_object_id in self._objects and self.robot_driver(attachment.parent_object_id):
+                parent = self.robot_driver(attachment.parent_object_id)
+                if parent.role == "arm" and self.metadata_type(attachment.parent_object_id) == "robot":
+                    continue
+            roots.add(oid)
+        return roots
+
     def semantic_objects(self):
         return [obj for obj in self.scene.objects if self.component(obj.object_id_in_scene, "Semantic") is not None]

@@ -21,6 +21,17 @@ class TaskType(StrEnum):
     PRESS = "press"
     OPEN = "open"
     CLOSE = "close"
+    PICK_TRANSMIT = "pick_transmit"
+    PUT_TRANSMIT = "put_transmit"
+    HOLD_TRANSMIT = "hold_transmit"
+    POUR_WATER = "pour_water"
+
+    @property
+    def dual_recipe(self):
+        return {
+            TaskType.PICK_TRANSMIT: "PickTransmit", TaskType.PUT_TRANSMIT: "PutTransmit",
+            TaskType.HOLD_TRANSMIT: "HoldTransmit", TaskType.POUR_WATER: "PourWater",
+        }.get(self)
 
 
 class Direction(StrEnum):
@@ -96,6 +107,11 @@ class Operation(StrictModel):
     arm: Literal["left", "right", "single"] | None = None
     assignment_mode: str = Field(default="broadcast", pattern=r"^(broadcast|pairwise|repeat_all|relation_matched)$")
 
+    @property
+    def destination_entity(self):
+        # A standalone release places the currently held source at its reference.
+        return self.destination or (self.reference if self.task_type == TaskType.RELEASE else None)
+
     @model_validator(mode="after")
     def validate_operation(self):
         from ..semantics.operation_contracts import validate_operation_contract
@@ -106,7 +122,13 @@ class Operation(StrictModel):
 class TaskIntent(StrictModel):
     @property
     def requires_dual(self):
-        return self.arm_usage == "both_required" or {op.arm for op in self.operations} >= {"left", "right"}
+        return (self.arm_usage == "both_required" or any(op.task_type.dual_recipe for op in self.operations)
+                or {op.arm for op in self.operations} >= {"left", "right"})
+
+    def require_single_arm_compatible(self):
+        if self.requires_dual:
+            from ..errors import BrainError
+            raise BrainError("robot_mode_locked", "robot_setup", "当前会话为单臂模式，此任务需要双臂。")
 
     instruction: str = Field(min_length=1)
     arm_usage: Literal["unspecified", "both_required"] = "unspecified"

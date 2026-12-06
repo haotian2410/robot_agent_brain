@@ -20,18 +20,18 @@ def build(*, second_arm="right", dependencies=(), same_source=False, steps=None)
 @pytest.mark.parametrize("same_source", [False, True])
 def test_shared_objects_add_no_cross_arm_edges(same_source):
     commands = build(same_source=same_source).commands
-    assert [command.depends_on for command in commands] == [[], ["L-a-1"], [], ["R-b-1"]]
+    assert [command.depends_on for command in commands] == [[], [], [], []]
 
 
 def test_explicit_operation_edge_targets_only_first_command():
     commands = build(dependencies=["a"]).commands
     assert commands[2].depends_on == ["L-a-2"]
-    assert commands[3].depends_on == ["R-b-1"]
+    assert commands[3].depends_on == []
 
 
 def test_single_arm_chains_operations_without_shared_metadata():
     result = build(second_arm="left", dependencies=["a"])
-    assert [command.depends_on for command in result.commands] == [[], ["L-a-1"], ["L-a-2"], ["L-b-1"]]
+    assert [command.depends_on for command in result.commands] == [[], [], [], []]
     assert set(result.model_dump()) == {"schema_version", "request_id", "scene_id", "scene_version",
         "scene_digest", "robot_setup_revision", "skill_contract_revision", "commands"}
 

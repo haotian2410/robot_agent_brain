@@ -1,0 +1,213 @@
+{
+  "instruction": "把左手拿着的瓶子直接递给右手。",
+  "understanding": {
+    "protocol_version": "task_understanding.v3",
+    "turn_kind": "robot_task",
+    "status": "accepted",
+    "arm_usage": "both_required",
+    "entities": [
+      {
+        "entity_id": "bottle",
+        "semantic_name": "bottle",
+        "category": "container"
+      }
+    ],
+    "operations": [
+      {
+        "operation": "hold_transmit",
+        "source": "bottle",
+        "arm": "left",
+        "depends_on": []
+      }
+    ]
+  },
+  "initial_runtime": {
+    "arms": {
+      "left": {
+        "state_known": true,
+        "holding_object": 10
+      },
+      "right": {
+        "state_known": true,
+        "holding_object": null
+      }
+    }
+  },
+  "control_facts": {
+    "request_id": "sample-hold_transmit",
+    "profile_id": "fixture_only",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "handoff_site": 14,
+    "guarantees": [
+      "confirmed_receiver_grasp"
+    ]
+  },
+  "commands": {
+    "schema_version": "4.1",
+    "request_id": "sample-hold_transmit",
+    "scene_id": 1,
+    "scene_version": 1,
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "commands": [
+      {
+        "command_id": "L-op-1.s1-1",
+        "arm": "left",
+        "skill_name": "move_to",
+        "parameters": {
+          "target": 14
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s2-1",
+        "arm": "right",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": [
+          "L-op-1.s1-1"
+        ]
+      },
+      {
+        "command_id": "R-op-1.s3-1",
+        "arm": "right",
+        "skill_name": "pick",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s4-1",
+        "arm": "left",
+        "skill_name": "release",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": [
+          "R-op-1.s3-1"
+        ]
+      },
+      {
+        "command_id": "L-op-1.s5-1",
+        "arm": "left",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s6-1",
+        "arm": "right",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": [
+          "L-op-1.s5-1"
+        ]
+      }
+    ]
+  },
+  "recipe_paths": {
+    "op-1.s1": [
+      "op-1",
+      "HoldTransmit",
+      "1.move_to"
+    ],
+    "op-1.s2": [
+      "op-1",
+      "HoldTransmit",
+      "2.Pick",
+      "1.approach"
+    ],
+    "op-1.s3": [
+      "op-1",
+      "HoldTransmit",
+      "2.Pick",
+      "2.pick"
+    ],
+    "op-1.s4": [
+      "op-1",
+      "HoldTransmit",
+      "3.release"
+    ],
+    "op-1.s5": [
+      "op-1",
+      "HoldTransmit",
+      "4.retreat"
+    ],
+    "op-1.s6": [
+      "op-1",
+      "HoldTransmit",
+      "5.retreat"
+    ]
+  },
+  "expected_holding": {
+    "left": null,
+    "right": 10
+  },
+  "failure_scenario": "接收臂抓取未确认",
+  "failure_feedback": {
+    "boundary_version": "brain.execution.v41.proposal.1",
+    "session_id": "example",
+    "request_id": "sample-hold_transmit",
+    "input_scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "status": "partial",
+    "effect_evidence": "unknown",
+    "runtime": {
+      "arms": {
+        "left": {
+          "state_known": true,
+          "holding_object": 10
+        },
+        "right": {
+          "state_known": true,
+          "holding_object": null
+        }
+      }
+    },
+    "commands": [
+      {
+        "command_id": "L-op-1.s1-1",
+        "arm": "left",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s2-1",
+        "arm": "right",
+        "status": "success"
+      },
+      {
+        "command_id": "R-op-1.s3-1",
+        "arm": "right",
+        "status": "failed"
+      },
+      {
+        "command_id": "L-op-1.s4-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "L-op-1.s5-1",
+        "arm": "left",
+        "status": "not_run"
+      },
+      {
+        "command_id": "R-op-1.s6-1",
+        "arm": "right",
+        "status": "not_run"
+      }
+    ]
+  },
+  "expected_placements": {},
+  "expected_home_arms": []
+}

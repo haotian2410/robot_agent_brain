@@ -686,9 +686,15 @@ class QwenHTTPProvider:
                     if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
                         branch["properties"]["ax"] = {"type": "string", "const": request.layout_order_hint}
                         branch["required"] = list(dict.fromkeys([*branch.get("required", []), "ax"]))
+        prompt = compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT
+        prompt += self.asset_catalog_prompt
+        if request.scene_context.get("task_recipes"):
+            from .prompts import cooperative_understanding_rules
+            from .request_schema import cooperative_operation_schema
+            schema = cooperative_operation_schema(schema, compact=compact)
+            prompt += cooperative_understanding_rules(compact)
         return QwenStageRequest(
-            stage="task_understanding",
-            prompt=(compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT) + self.asset_catalog_prompt,
+            stage="task_understanding", prompt=prompt,
             content=prompt_payload(payload),
             schema=schema,
             response_format="json_schema" if self.structured_output else "text",
@@ -779,6 +785,8 @@ class QwenHTTPProvider:
         # endpoint.  The atomic planning round validates locally without pinning
         # a server-side grammar.
         record["response_format"] = format_kind
+        if retry_index:
+            record.update(retry_index=retry_index, retry_reason=retry_reason)
         if stage == "task_understanding":
             record["wire_format"] = self.understanding_wire_format
         if stage == "task_understanding" and self.asset_catalog_sha256:
@@ -1035,6 +1043,27 @@ class QwenHTTPProvider:
         try:
             return self._call_request(stage_request, parse)
         except QwenProviderError as exc:
+            previous = self.last_raw_values.get("task_understanding", {})
+            compact = self.understanding_wire_format == "compact_v1"
+            operations = previous.get("o" if compact else "operations", []) if isinstance(previous, dict) else []
+            from ..contracts.task_intent import TaskType
+            cooperative = {kind.value for kind in TaskType if kind.dual_recipe}
+            if (request.scene_context.get("task_recipes") and exc.code == "semantic_protocol_error"
+                    and any(isinstance(op, dict) and op.get("op" if compact else "operation") in cooperative
+                            for op in operations)):
+                # Preserve the rejected U output for diagnostics. Ask U again
+                # with its semantic error; Python must never invent entities.
+                self.last_raw_values["cooperative_understanding_rejected"] = previous
+                cause = getattr(exc.__cause__, "issue", None)
+                reason = cause.details if cause and cause.details else str(exc)
+                correction = ("上次协作任务的对象或目标无效。请重新输出完整 JSON。一个完整协作目标"
+                              "只对应一项配方。每个对象引用必须在同一回答的实体数组声明。"
+                              "“各自放回原位”由控制端绑定，省略具体放回点。")
+                content = json.loads(stage_request.content)
+                content.update(previous_output=previous, validation_error=str(reason))
+                return self._call_request(replace(stage_request, prompt=stage_request.prompt + "\n" + correction,
+                                                  content=prompt_payload(content)), parse,
+                                          retry_index=1, retry_reason="cooperative_semantic_invalid")
             # A live v3.1 response must explicitly choose an OLS asset for
             # every add/replace operation.  Qwen occasionally emits an
             # otherwise valid edit while omitting that array.  Give it one
@@ -1341,7 +1370,9 @@ class QwenHTTPProvider:
         from ..planning.arm_assignment import ArmAssignmentOutput, validate_assignment_output
         from .prompts import ARM_ASSIGNMENT_PROMPT
         request = ArmAssignmentRequest.model_validate(request)
+        distances = request.pour_image_distances()
         content = [{"type": "text", "text": prompt_payload({**request.model_dump(mode="json"),
+            **({"pour_role_comparison": distances} if distances else {}),
             "image_evidence": request.frame.model_dump(mode="json", exclude={"rgb", "depth", "segmentation"})})},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," +
                 base64.b64encode(request.frame.rgb).decode("ascii")}}]
@@ -1356,6 +1387,17 @@ class QwenHTTPProvider:
         return self._call("arm_assignment", ARM_ASSIGNMENT_PROMPT, content,
                           ArmAssignmentOutput.model_json_schema(), parse,
                           max_completion_tokens=self.planner_max_completion_tokens)
+
+    def select_dual_recipes(self, *, instruction, operation, bindings, primary_arm, eligible_recipes):
+        from ..planning.cooperative_tasks import RecipeSelection
+        prompt = ("根据已绑定的用户目标和能力选择可用任务配方，保持目标完整与先后关系。"
+                  "只返回 recipes 名称序列。配方的展开、分臂依赖和现场可达性由程序处理。")
+        payload = {"instruction": instruction, "operation": operation.model_dump(mode="json", exclude_none=True),
+                   "bindings": bindings, "primary_arm": primary_arm, "eligible_recipes": eligible_recipes}
+        schema = RecipeSelection.model_json_schema()
+        schema["properties"]["recipes"]["items"]["enum"] = eligible_recipes
+        return self._call("dual_operation_planning", prompt, prompt_payload(payload), schema,
+                          RecipeSelection.model_validate, max_completion_tokens=128)
 
     def plan_dual_operations(self, request):
         from .dual_operation_planning import DualOperationPlanningRequest

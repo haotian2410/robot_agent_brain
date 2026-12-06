@@ -523,15 +523,22 @@ class BrainSession:
             raise ValueError("camera_frame_scene_mismatch")
         return frame
 
+    def _capture_arm_assignment(self):
+        from ..planning.arm_assignment_resolver import visual_arm_labels
+        arm_ids = tuple(visual_arm_labels(self.scene, self.robot_setup).values())
+        return self.capture(CameraRequest(arm_instance_ids=arm_ids))
+
     def run_task(self, request_id, instruction):
         if self.session_action == "close":
             raise ValueError("session_closed")
         turn = self.pipeline.understand_turn(instruction, scene=self.scene, dialogue=self.dialogue,
-                                           arrangement_index=self.arrangement_index)
+                                           arrangement_index=self.arrangement_index, mode_context=self.mode_context())
         return self.process_turn(request_id, turn)
 
     def mode_context(self):
         return {"locked": bool(self.robot_mode_lock and self.robot_mode_lock.locked),
+                **({"arm_states": self.arm_states.model_dump(mode="json")["arms"]}
+                   if self.robot_setup and self.robot_setup.mode == "dual" and self.arm_states else {}),
                 "decision": self.robot_mode_lock.model_dump(mode="json") if self.robot_mode_lock else None,
                 "deployment": self.robot_setup.model_dump(mode="json") if self.robot_setup else None,
                 "robot_setup_revision": self.robot_setup_revision,
@@ -579,8 +586,8 @@ class BrainSession:
         elif self.robot_setup is None or self.robot_setup.mode != "dual":
             if ((self.robot_setup is not None and self.robot_setup.mode == "single")
                     or (self.robot_mode_lock is not None and self.robot_mode_lock.locked and self.robot_mode_lock.mode == "single")) and turn.task_intent is not None:
-                if turn.task_intent.requires_dual and turn.robot_setup_request is None:
-                    raise ValueError("robot_mode_locked")
+                if turn.robot_setup_request is None:
+                    turn.task_intent.require_single_arm_compatible()
             else:
                 turn.require_legacy_execution()
         elif turn.turn_kind in {"scene_edit", "scene_layout"}:
@@ -839,6 +846,7 @@ class BrainSession:
         result = self.pipeline.process_turn(request_id, turn, self.scene,
                                            locked_robot_mode=self.robot_mode_lock.mode if self.robot_mode_lock and self.robot_mode_lock.locked else None,
                                            dialogue=self.dialogue, capture=self.capture,
+                                           assignment_capture=self._capture_arm_assignment,
                                            held_object=self.holding_object, bindings_override=effective_bindings, edit_defaults=edit_defaults,
                                            seen_scene_object_ids=self.seen_scene_object_ids,
                                            next_scene_object_id=self.next_scene_object_id,

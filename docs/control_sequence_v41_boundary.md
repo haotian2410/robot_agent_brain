@@ -7,10 +7,10 @@
 
 - 可信运维可配置 `control_skill_contract_path`，或向 BrainApplication/AgentService 注入合同快照。
 - 合同包含revision、supported_protocols、统一expansion_level、注册技能参数schema及对象角色。
-- `operation_semantics` 由可信Control合同声明：operation种类对应必要技能顺序，及技能参数到canonical operation字段的映射。缺少语义声明、不支持方向/距离/placement时拒绝，不凭技能名称猜测。
+- 新版原子技能契约只需提供叶子接口。Brain 自己维护任务图及子任务顺序。旧部署的 `operation_semantics` 仍可作为兼容映射读取。
 - 新schema为 `schemas/commands_sequence_v41.schema.json`；旧Python导入名与commands_dag_v4 schema只是4.1同义入口，不能读取4.0。
 - 顶层schema_version必须显式4.1；scene_digest为RFC8785原始Scene的SHA256，64位小写hex。整数不接受bool/float。参数必须标准JSON且数值有限。
-- Commands仅保留每臂序列及显式依赖，不输出共享资源、hold、sync或隐式跨臂等待。
+- Commands按数组维持每臂队列，depends_on仅传跨臂依赖，不输出共享资源、hold、sync或隐式跨臂等待。
 
 ## 能力字段
 

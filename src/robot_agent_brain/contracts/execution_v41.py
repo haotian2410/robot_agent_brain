@@ -40,8 +40,12 @@ class ExecutionEnvelopeV41(BaseModel):
         if (self.setup.mode != "dual" or self.commands.robot_setup_revision != self.setup_revision
                 or self.commands.skill_contract_revision != self.skill_contract_revision):
             raise ValueError("execution_v41_revision_mismatch")
-        self.runtime.require_idle(self.setup)
         ids = {obj.object_id_in_scene for obj in self.scene.objects}
+        if set(self.runtime.arms) != set(self.setup.arms) or any(not arm.state_known for arm in self.runtime.arms.values()):
+            raise ValueError("robot_runtime_state_unknown")
+        held = [arm.holding_object for arm in self.runtime.arms.values() if arm.holding_object is not None]
+        if not set(held) <= ids or len(set(held)) != len(held):
+            raise ValueError("robot_state_confirmation_holding_invalid")
         if not {arm.robot_object_id for arm in self.setup.arms.values()} <= ids:
             raise ValueError("execution_v41_robot_binding_missing")
         return self
@@ -87,11 +91,15 @@ class ExecutionFeedbackV41(BaseModel):
         by_id = {row.command_id: row for row in self.commands}
         if len(by_id) != len(self.commands) or set(by_id) != {c.command_id for c in expected.commands}:
             raise ValueError("execution_v41_feedback_coverage_invalid")
+        dependencies = expected.effective_dependencies()
         for command in expected.commands:
             row = by_id[command.command_id]
             if row.arm != command.arm:
                 raise ValueError("execution_v41_feedback_arm_mismatch")
-            if row.status == "success" and any(by_id[key].status != "success" for key in command.depends_on):
+            predecessors = {by_id[key].status for key in dependencies[command.command_id]}
+            if predecessors & {"failed", "not_run"} and row.status != "not_run":
+                raise ValueError("execution_v41_feedback_dependency_failed")
+            if "unknown" in predecessors and row.status in {"success", "failed"}:
                 raise ValueError("execution_v41_feedback_dependency_failed")
         if self.status == "success" and (any(row.status != "success" for row in self.commands)
                 or self.effect_evidence != "verified_final_state"

@@ -26,7 +26,7 @@ def build_commands_sequence(*, operations, skill_steps, request_id, scene_id,
     ids = [operation.operation_id for operation in operations]
     if not ids or len(set(ids)) != len(ids) or set(skill_steps) != set(ids):
         raise ValueError("commands_v41_operation_coverage_invalid")
-    commands, by_operation, previous_by_arm = [], {}, {}
+    commands, by_operation = [], {}
     for operation in operations:
         if operation.arm not in {"left", "right"}:
             raise ValueError("commands_v41_arm_assignment_missing")
@@ -36,19 +36,16 @@ def build_commands_sequence(*, operations, skill_steps, request_id, scene_id,
         chain = []
         for index, raw in enumerate(steps, 1):
             step = AtomicSkillDraft.model_validate(raw)
-            previous = previous_by_arm.get(operation.arm)
             command = SequenceCommand(
                 command_id=f"{operation.arm[0].upper()}-{operation.operation_id}-{index}",
                 operation_id=operation.operation_id, arm=operation.arm,
-                skill_name=step.skill_name, parameters=step.parameters,
-                depends_on=[previous] if previous is not None else [])
+                skill_name=step.skill_name, parameters=step.parameters)
             commands.append(command)
             chain.append(command)
-            previous_by_arm[operation.arm] = command.command_id
         by_operation[operation.operation_id] = chain
     edges = build_explicit_dependency_edges(operations, by_operation)
     for command in commands:
-        command.depends_on = list(dict.fromkeys(command.depends_on + edges.get(command.command_id, [])))
+        command.depends_on = edges.get(command.command_id, [])
     return CommandsFileV41(
         schema_version="4.1", request_id=request_id, scene_id=scene_id, scene_version=scene_version,
         scene_digest=scene_digest, robot_setup_revision=robot_setup_revision,

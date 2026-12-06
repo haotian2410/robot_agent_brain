@@ -180,7 +180,14 @@ def test_camera_uses_live_bound_scene(fault):
     for o in browser.scene.objects:
         for c in o.components:
             if c.component_type=="MetadataRef":c.properties["type"]="model"
+    arm = object_(91, "left arm", "arm", metadata_ref="$LIBRARY_SERVER/1")
+    next(c for c in arm.components if c.component_type == "MetadataRef").properties["type"] = "robot"
+    browser.scene.objects.append(arm)
     platform=adapter(browser);platform.adopt(browser.scene);browser.fault=fault
+    if fault is None:
+        assert 91 not in {b.scene_object_id for b in platform.capture(CameraRequest()).instance_boxes}
+        requested = platform.capture(CameraRequest(arm_instance_ids=(91,)))
+        assert 91 in {b.scene_object_id for b in requested.instance_boxes}
     if fault in {"stale_frame","bad_size","bad_png"}:
         with pytest.raises(ValueError):platform.capture(CameraRequest())
     else:

@@ -10,11 +10,6 @@
           "title": "Command Id",
           "type": "string"
         },
-        "operation_id": {
-          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]*$",
-          "title": "Operation Id",
-          "type": "string"
-        },
         "arm": {
           "enum": [
             "left",
@@ -43,7 +38,6 @@
       },
       "required": [
         "command_id",
-        "operation_id",
         "arm",
         "skill_name"
       ],

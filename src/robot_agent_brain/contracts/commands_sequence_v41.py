@@ -4,10 +4,10 @@ The file does not contain an expected operation set. Coverage against the
 original request must therefore also be checked by the builder, not inferred
 from the commands alone.
 """
-from collections import deque
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
+from pydantic.json_schema import SkipJsonSchema
 from .strict_json import validate_json
 
 
@@ -33,7 +33,8 @@ class SequenceStrictModel(BaseModel):
 
 class SequenceCommand(SequenceStrictModel):
     command_id: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
-    operation_id: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
+    # Brain's provenance, also read from archived 4.1 requests. Never sent to Control.
+    operation_id: SkipJsonSchema[Annotated[str, Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")] | None] = Field(default=None, exclude=True)
     arm: Literal["left", "right"]
     skill_name: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
     parameters: dict = Field(default_factory=dict)
@@ -57,44 +58,49 @@ class CommandsFileV41(SequenceStrictModel):
     skill_contract_revision: str = Field(min_length=1)
     commands: list[SequenceCommand] = Field(min_length=1)
 
+    def command_operation_map(self):
+        return [{"command_id": c.command_id, "operation_id": c.operation_id}
+                for c in self.commands if c.operation_id is not None]
+
+    def effective_dependencies(self):
+        """Include the previous command of each arm when checking execution feedback."""
+        previous = {}
+        dependencies = {}
+        for command in self.commands:
+            predecessors = list(command.depends_on)
+            if command.arm in previous:
+                predecessors.append(previous[command.arm])
+            dependencies[command.command_id] = predecessors
+            previous[command.arm] = command.command_id
+        return dependencies
+
     @model_validator(mode="after")
     def validate_sequences(self):
         by_id = {command.command_id: command for command in self.commands}
         if len(by_id) != len(self.commands):
             raise ValueError("commands_v41_duplicate_command_id")
-        successors = {key: [] for key in by_id}
-        indegree = {}
-        for command in self.commands:
-            dependencies = command.depends_on
-            if (len(set(dependencies)) != len(dependencies)
-                    or any(key not in by_id or key == command.command_id for key in dependencies)):
-                raise ValueError("commands_v41_dependency_reference_invalid")
-            indegree[command.command_id] = len(dependencies)
-            for key in dependencies:
-                successors[key].append(command.command_id)
-        ready = deque(key for key, degree in indegree.items() if degree == 0)
-        ancestors = {}
-        while ready:
-            key = ready.popleft()
-            dependencies = by_id[key].depends_on
-            ancestors[key] = set(dependencies)
-            for predecessor in dependencies:
-                ancestors[key].update(ancestors[predecessor])
-            for successor in successors[key]:
-                indegree[successor] -= 1
-                if indegree[successor] == 0:
-                    ready.append(successor)
-        if len(ancestors) != len(by_id):
-            raise ValueError("commands_v41_dependency_cycle")
-        previous_by_arm, operation_arms = {}, {}
+        seen = set()
+        operation_arms = {}
         closed_operations, active_by_arm = set(), {}
         for command in self.commands:
             arm, operation = command.arm, command.operation_id
+            deps = command.depends_on
+            if (len(set(deps)) != len(deps)
+                    or any(key not in by_id or key == command.command_id for key in deps)):
+                raise ValueError("commands_v41_dependency_reference_invalid")
+            # A topological wire order also prevents cycles through implicit arm queues.
+            if not seen.issuperset(deps):
+                raise ValueError("commands_v41_dependency_not_topological")
+            seen.add(command.command_id)
+            # Historical requests listed earlier same-arm predecessors explicitly.
+            # The queue already enforces every one of them.
+            if any(by_id[key].arm == arm for key in deps):
+                command = command.model_copy(update={"depends_on": [key for key in deps if by_id[key].arm != arm]})
+                by_id[command.command_id] = command
+            if operation is None:
+                continue
             if operation_arms.setdefault(operation, arm) != arm:
                 raise ValueError("commands_v41_operation_arm_changed")
-            previous = previous_by_arm.get(arm)
-            if previous is not None and previous not in ancestors[command.command_id]:
-                raise ValueError("commands_v41_same_arm_sequence_invalid")
             active = active_by_arm.get(arm)
             if active != operation:
                 if operation in closed_operations:
@@ -102,12 +108,11 @@ class CommandsFileV41(SequenceStrictModel):
                 if active is not None:
                     closed_operations.add(active)
                 active_by_arm[arm] = operation
-            previous_by_arm[arm] = command.command_id
+        self.commands = list(by_id.values())
         return self
 
 
 def canonical_commands_v41(commands: CommandsFileV41) -> dict:
     validate_json(commands.model_dump(mode="python", exclude_none=True))
-    payload = commands.model_dump(mode="json", exclude_none=True)
-    CommandsFileV41.model_validate(payload)
-    return payload
+    checked = CommandsFileV41.model_validate(commands.model_dump(mode="json", exclude_none=True))
+    return checked.model_dump(mode="json", exclude_none=True)

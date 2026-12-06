@@ -1,0 +1,335 @@
+{
+  "revision": "brain.dual_task_graphs.v2",
+  "graphs": {
+    "Pick": {
+      "mode": "single",
+      "inputs": [
+        "object"
+      ],
+      "steps": [
+        {
+          "skill": "approach",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "pick",
+          "arguments": {
+            "target": "$object"
+          }
+        }
+      ]
+    },
+    "PickUp": {
+      "mode": "single",
+      "inputs": [
+        "object"
+      ],
+      "steps": [
+        {
+          "skill": "Pick",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "lift_up"
+        }
+      ]
+    },
+    "PlaceOn": {
+      "mode": "single",
+      "inputs": [
+        "destination"
+      ],
+      "steps": [
+        {
+          "skill": "approach",
+          "arguments": {
+            "target": "$destination"
+          }
+        },
+        {
+          "skill": "put",
+          "arguments": {
+            "target": "$destination"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arguments": {
+            "target": "$destination"
+          }
+        }
+      ]
+    },
+    "PickAndPlace": {
+      "mode": "single",
+      "inputs": [
+        "object",
+        "destination"
+      ],
+      "steps": [
+        {
+          "skill": "PickUp",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "PlaceOn",
+          "arguments": {
+            "destination": "$destination"
+          }
+        }
+      ]
+    },
+    "open": {
+      "mode": "single",
+      "inputs": [
+        "object"
+      ],
+      "steps": [
+        {
+          "skill": "Pick",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "pull",
+          "arguments": {
+            "distance": 0.12
+          }
+        },
+        {
+          "skill": "release",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arguments": {
+            "target": "$object"
+          }
+        }
+      ]
+    },
+    "close": {
+      "mode": "single",
+      "inputs": [
+        "object"
+      ],
+      "steps": [
+        {
+          "skill": "Pick",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "push",
+          "arguments": {
+            "distance": 0.12
+          }
+        },
+        {
+          "skill": "release",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arguments": {
+            "target": "$object"
+          }
+        }
+      ]
+    },
+    "PickTransmit": {
+      "mode": "dual",
+      "inputs": [
+        "object",
+        "common_site"
+      ],
+      "steps": [
+        {
+          "skill": "PickAndPlace",
+          "arm": "other",
+          "arguments": {
+            "object": "$object",
+            "destination": "$common_site"
+          }
+        },
+        {
+          "skill": "move_to",
+          "arm": "other",
+          "arguments": {
+            "target": "home"
+          }
+        },
+        {
+          "skill": "PickUp",
+          "arm": "primary",
+          "arguments": {
+            "object": "$object"
+          }
+        }
+      ]
+    },
+    "PutTransmit": {
+      "mode": "dual",
+      "inputs": [
+        "object",
+        "common_site",
+        "destination"
+      ],
+      "steps": [
+        {
+          "skill": "PlaceOn",
+          "arm": "primary",
+          "arguments": {
+            "destination": "$common_site"
+          }
+        },
+        {
+          "skill": "move_to",
+          "arm": "primary",
+          "arguments": {
+            "target": "home"
+          }
+        },
+        {
+          "skill": "PickAndPlace",
+          "arm": "other",
+          "arguments": {
+            "object": "$object",
+            "destination": "$destination"
+          }
+        }
+      ]
+    },
+    "HoldTransmit": {
+      "mode": "dual",
+      "inputs": [
+        "object",
+        "handoff_site"
+      ],
+      "steps": [
+        {
+          "skill": "move_to",
+          "arm": "primary",
+          "arguments": {
+            "target": "$handoff_site"
+          }
+        },
+        {
+          "skill": "Pick",
+          "arm": "other",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "release",
+          "arm": "primary",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arm": "primary",
+          "arguments": {
+            "target": "$object"
+          }
+        },
+        {
+          "skill": "retreat",
+          "arm": "other",
+          "arguments": {
+            "target": "$object"
+          }
+        }
+      ]
+    },
+    "PourWater": {
+      "mode": "dual",
+      "inputs": [
+        "object",
+        "receiver",
+        "pour_site",
+        "source_return",
+        "receiver_return"
+      ],
+      "steps": [
+        {
+          "skill": "PickUp",
+          "arm": "other",
+          "arguments": {
+            "object": "$receiver"
+          }
+        },
+        {
+          "skill": "PickUp",
+          "arm": "primary",
+          "arguments": {
+            "object": "$object"
+          }
+        },
+        {
+          "skill": "move_to",
+          "arm": "other",
+          "arguments": {
+            "target": "$pour_site"
+          }
+        },
+        {
+          "skill": "pour",
+          "arm": "primary",
+          "arguments": {
+            "source": "$object",
+            "target": "$receiver"
+          }
+        },
+        {
+          "skill": "PlaceOn",
+          "arm": "other",
+          "arguments": {
+            "destination": "$receiver_return"
+          }
+        },
+        {
+          "skill": "PlaceOn",
+          "arm": "primary",
+          "arguments": {
+            "destination": "$source_return"
+          }
+        },
+        {
+          "skill": "move_to",
+          "arm": "other",
+          "arguments": {
+            "target": "home"
+          }
+        },
+        {
+          "skill": "move_to",
+          "arm": "primary",
+          "arguments": {
+            "target": "home"
+          }
+        }
+      ]
+    }
+  }
+}

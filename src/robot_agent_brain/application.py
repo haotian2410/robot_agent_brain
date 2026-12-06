@@ -110,7 +110,8 @@ class BrainApplication:
                                       scene_reference_catalog=scene_reference_catalog,
                                       catalog_for_provider=getattr(provider, "live_catalog", True),
                                       layout_fonts=self.config.layout_fonts,
-                                      control_skill_contract=contract_snapshot)
+                                      control_skill_contract=contract_snapshot,
+                                      cooperation_facts_path=config.cooperation_facts_path)
         bootstrap = self.config.bootstrap_settings()
         self.bootstrapper = SceneBootstrapper(self.assets, self.defaults, robot=self.config.robot, seed=self.config.seed,
             layout_policy=editor.layout,
@@ -789,20 +790,30 @@ class BrainApplication:
                 report.reply = (turn.clarification_question or "需要澄清任务。") \
                     if turn.status == "clarification_required" else (turn.clarification_question or "不支持该任务。")
             else:
-                # An explicitly advertised v4 snapshot allows planning only.
-                # Defaults remain single-arm; a profile alone is not evidence
-                # of Control support. Session/profile validation still follows,
-                # and mark_dispatched separately refuses the legacy v2 adapter.
-                if (turn.turn_kind == "robot_task" and turn.task_intent is not None
-                        and not (((session.robot_setup is not None and session.robot_setup.mode == "single")
-                                  or (session.robot_mode_lock is not None and session.robot_mode_lock.locked and session.robot_mode_lock.mode == "single"))
-                                 and not turn.task_intent.requires_dual)
-                        and (turn.task_intent.requires_dual
-                             or any(op.arm in {"left", "right"}
-                                    for op in turn.task_intent.operations))):
+                # A locked single-arm session can report the mode mismatch
+                # even when its deployment has no dual-arm capability contract.
+                single_mode = ((session.robot_setup is not None and session.robot_setup.mode == "single")
+                               or (session.robot_mode_lock is not None and session.robot_mode_lock.locked
+                                   and session.robot_mode_lock.mode == "single"))
+                if single_mode and turn.task_intent is not None:
+                    turn.task_intent.require_single_arm_compatible()
+                if (turn.turn_kind == "robot_task" and turn.task_intent is not None and not single_mode
+                        and (turn.task_intent.requires_dual or any(op.arm in {"left", "right"}
+                                                                  for op in turn.task_intent.operations))):
                     contract = self.pipeline.control_skill_contract
                     if contract is None:
-                        raise ValueError("control_dual_arm_not_ready")
+                        graphs = self.pipeline.task_graphs
+                        drafts = []
+                        for op in turn.task_intent.operations:
+                            name = op.task_type.dual_recipe
+                            if name in graphs.graphs:
+                                drafts.append({"operation_id": op.operation_id, "graph": name,
+                                    "revision": graphs.revision, "source": op.source or op.target,
+                                    "destination": op.destination, "state": "unbound",
+                                    "steps": [step.model_dump() for step in graphs.graphs[name].steps]})
+                        raise BrainError("control_dual_arm_not_ready", "planning",
+                            "Brain 已识别双臂任务。当前服务缺少 4.1 原子技能接口配置，尚未生成可下发命令。",
+                            category="capability_unsupported", task_graph_drafts=drafts)
                     from .planning.dual_v4_planner import require_v4_contract
                     require_v4_contract(contract)
                 if session.last_recovery_evidence is not None:
@@ -1094,6 +1105,8 @@ class BrainApplication:
                               "references": protocol_references,
                               "error_code": report.error.code if report.error is not None else None,
                           }}
+        if report.error and report.error.details.get("task_graph_drafts"):
+            report.metrics["task_graph_drafts"] = report.error.details["task_graph_drafts"]
         if result is not None and result.planner_trace is not None:
             report.metrics["planner_trace"] = result.planner_trace
         if result is not None and getattr(result, "selection_decisions", None):

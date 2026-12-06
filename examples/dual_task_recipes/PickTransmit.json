@@ -1,0 +1,260 @@
+{
+  "instruction": "让右臂协助，把瓶子经公共托盘转给左臂抓起。",
+  "understanding": {
+    "protocol_version": "task_understanding.v3",
+    "turn_kind": "robot_task",
+    "status": "accepted",
+    "arm_usage": "both_required",
+    "entities": [
+      {
+        "entity_id": "bottle",
+        "semantic_name": "bottle",
+        "category": "container"
+      },
+      {
+        "entity_id": "transfer_tray",
+        "semantic_name": "transfer_tray",
+        "category": "surface"
+      }
+    ],
+    "operations": [
+      {
+        "operation": "pick_transmit",
+        "source": "bottle",
+        "arm": "left",
+        "depends_on": [],
+        "reference": "transfer_tray"
+      }
+    ]
+  },
+  "initial_runtime": {
+    "arms": {
+      "left": {
+        "state_known": true,
+        "holding_object": null
+      },
+      "right": {
+        "state_known": true,
+        "holding_object": null
+      }
+    }
+  },
+  "control_facts": {
+    "request_id": "sample-pick_transmit",
+    "profile_id": "fixture_only",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "common_site": 12,
+    "home_arms": [
+      "left",
+      "right"
+    ],
+    "transfers": [
+      {
+        "operation_id": "op-1",
+        "action": "pick",
+        "request_arm": "left",
+        "object_id": 10,
+        "target_id": 10,
+        "common_site": 12,
+        "direct_reachable": false,
+        "assist_reachable": true,
+        "both_reach_common_site": true
+      }
+    ]
+  },
+  "commands": {
+    "schema_version": "4.1",
+    "request_id": "sample-pick_transmit",
+    "scene_id": 1,
+    "scene_version": 1,
+    "scene_digest": "be7b134f5cbe4ed98a31246887f3ce8533a37a76a6b846e6d67b9214e4d7edab",
+    "robot_setup_revision": 1,
+    "skill_contract_revision": "example-dual-recipes-v2",
+    "commands": [
+      {
+        "command_id": "R-op-1.s1-1",
+        "arm": "right",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s2-1",
+        "arm": "right",
+        "skill_name": "pick",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s3-1",
+        "arm": "right",
+        "skill_name": "lift_up",
+        "parameters": {},
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s4-1",
+        "arm": "right",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s5-1",
+        "arm": "right",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 12
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s6-1",
+        "arm": "right",
+        "skill_name": "put",
+        "parameters": {
+          "target": 12
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s7-1",
+        "arm": "right",
+        "skill_name": "retreat",
+        "parameters": {
+          "target": 12
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "R-op-1.s8-1",
+        "arm": "right",
+        "skill_name": "move_to",
+        "parameters": {
+          "target": "home"
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s9-1",
+        "arm": "left",
+        "skill_name": "approach",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": [
+          "R-op-1.s8-1"
+        ]
+      },
+      {
+        "command_id": "L-op-1.s10-1",
+        "arm": "left",
+        "skill_name": "pick",
+        "parameters": {
+          "target": 10
+        },
+        "depends_on": []
+      },
+      {
+        "command_id": "L-op-1.s11-1",
+        "arm": "left",
+        "skill_name": "lift_up",
+        "parameters": {},
+        "depends_on": []
+      }
+    ]
+  },
+  "recipe_paths": {
+    "op-1.s1": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "1.PickUp",
+      "1.Pick",
+      "1.approach"
+    ],
+    "op-1.s2": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "1.PickUp",
+      "1.Pick",
+      "2.pick"
+    ],
+    "op-1.s3": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "1.PickUp",
+      "2.lift_up"
+    ],
+    "op-1.s4": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "2.retreat"
+    ],
+    "op-1.s5": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "3.PlaceOn",
+      "1.approach"
+    ],
+    "op-1.s6": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "3.PlaceOn",
+      "2.put"
+    ],
+    "op-1.s7": [
+      "op-1",
+      "PickTransmit",
+      "1.PickAndPlace",
+      "3.PlaceOn",
+      "3.retreat"
+    ],
+    "op-1.s8": [
+      "op-1",
+      "PickTransmit",
+      "2.move_to"
+    ],
+    "op-1.s9": [
+      "op-1",
+      "PickTransmit",
+      "3.PickUp",
+      "1.Pick",
+      "1.approach"
+    ],
+    "op-1.s10": [
+      "op-1",
+      "PickTransmit",
+      "3.PickUp",
+      "1.Pick",
+      "2.pick"
+    ],
+    "op-1.s11": [
+      "op-1",
+      "PickTransmit",
+      "3.PickUp",
+      "2.lift_up"
+    ]
+  },
+  "expected_holding": {
+    "left": 10,
+    "right": null
+  },
+  "expected_placements": {},
+  "expected_home_arms": [
+    "right"
+  ]
+}

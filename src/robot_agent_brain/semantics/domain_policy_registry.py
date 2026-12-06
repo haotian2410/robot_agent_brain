@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 from .scene_references import SceneReferenceCatalog, SceneReferenceSpec
+from ..contracts.task_intent import TaskType
 from ..contracts.turn import SceneLayoutRelation, TurnKind
 
 
@@ -9,9 +10,7 @@ from ..contracts.turn import SceneLayoutRelation, TurnKind
 class DomainPolicyRegistry:
     reference_catalog: SceneReferenceCatalog = field(default_factory=SceneReferenceCatalog)
     scene_relations: set[str] = field(default_factory=lambda: {item.value for item in SceneLayoutRelation})
-    robot_actions: set[str] = field(default_factory=lambda: {
-        "locate", "search", "move", "grasp", "release", "pick_and_place", "press", "open", "close",
-    })
+    robot_actions: set[str] = field(default_factory=lambda: {kind.value for kind in TaskType})
 
     def supported_turn_kinds(self):
         return set(TurnKind)

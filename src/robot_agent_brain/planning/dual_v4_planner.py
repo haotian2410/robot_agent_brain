@@ -27,7 +27,7 @@ def plan_v4(*, request_id, task, scene, profile, revision, runtime,
         raise ValueError("command_export_scene_mismatch")
     operations = [AtomicOperationIR(operation_id=op.operation_id, kind=op.task_type.value,
         source_object_id=bindings.get(op.source or op.target),
-        destination_object_id=bindings.get(op.destination),
+        destination_object_id=bindings.get(op.destination_entity),
         reference_object_id=bindings.get(op.reference), arm=op.arm,
         depends_on=op.depends_on,
         relation=getattr(op.placement_target, "relation", None)) for op in task.operations]
@@ -72,5 +72,6 @@ def plan_v4(*, request_id, task, scene, profile, revision, runtime,
         scene_digest=request.scene_digest, robot_setup_revision=revision)
     contract.validate_commands(commands)
     trace.normalized = commands
-    trace.validation = {"status": "validated", "skill_contract_revision": contract.revision}
+    trace.validation = {"status": "validated", "command_operation_map": commands.command_operation_map(),
+                        "skill_contract_revision": contract.revision}
     return commands

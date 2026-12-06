@@ -25,7 +25,7 @@ def document(*commands):
 
 def test_catalog_is_exactly_the_control_skills():
     assert [item.value for item in AtomicSkillName] == ["approach", "pick", "lift_up", "retreat", "move_to", "put",
-                                                        "pull", "push", "release"]
+                                                        "pull", "push", "release", "grasp"]
     assert set(PARAMETER_TYPES) == set(AtomicSkillName)
 
 
@@ -132,7 +132,7 @@ def test_document_is_the_only_wire_shape():
     assert payload["schema_version"] == "2.0" and payload["request_id"] == "r-1"
     assert (payload["scene_id"], payload["scene_version"]) == (7, 3)
     assert [item["command_id"] for item in payload["commands"]] == [str(i) for i in range(1, 9)]
-    assert payload["commands"][2] == {"command_id": "3", "skill_name": "lift_up", "parameters": {"distance": 0.02}}
+    assert payload["commands"][2] == {"command_id": "3", "arm":"single", "depends_on":[], "skill_name": "lift_up", "parameters": {"distance": 0.02}}
     assert "robot" not in payload and "operations" not in payload
     Draft202012Validator(AtomicCommandsFile.model_json_schema()).validate(payload)
     assert isinstance(parse_commands(json.loads(json.dumps(payload))), AtomicCommandsFile)

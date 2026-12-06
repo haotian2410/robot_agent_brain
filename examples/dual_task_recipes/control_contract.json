@@ -1,0 +1,544 @@
+{
+  "revision": "example-dual-recipes-v2",
+  "supported_protocols": [
+    "4.1"
+  ],
+  "expansion_level": "atomic",
+  "skills": {
+    "approach": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "$defs": {
+          "SearchParameters": {
+            "additionalProperties": false,
+            "properties": {
+              "min_distance": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "max_distance": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "step": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "min_distance",
+              "max_distance",
+              "step"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SearchParameters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "reference_object_id"
+      },
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "retreat": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "$defs": {
+          "SearchParameters": {
+            "additionalProperties": false,
+            "properties": {
+              "min_distance": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "max_distance": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "step": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "min_distance",
+              "max_distance",
+              "step"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "search": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SearchParameters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pose_axis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "+z",
+                  "-z",
+                  "+x",
+                  "-x",
+                  "+y",
+                  "-y"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "reference_object_id"
+      },
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "pick": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hold_force": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "source_object_id"
+      },
+      "holding_effect": {
+        "action": "acquire",
+        "object_parameter": "target"
+      }
+    },
+    "put": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "at",
+                  "front",
+                  "behind",
+                  "left",
+                  "right",
+                  "above",
+                  "below"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "destination_object_id"
+      },
+      "holding_effect": {
+        "action": "release"
+      }
+    },
+    "lift_up": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "distance": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "object_parameters": {},
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "move_to": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "enum": [
+                  "home",
+                  "end_effector"
+                ],
+                "type": "string"
+              }
+            ]
+          },
+          "planning_method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "joint",
+                  "linear"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "above",
+                  "below",
+                  "front",
+                  "behind",
+                  "left",
+                  "right"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "distance_m": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keep_end_effector_orientation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "reference_object_id"
+      },
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "release": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "$defs": {
+          "ReleaseStrategy": {
+            "additionalProperties": false,
+            "properties": {
+              "open_width": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "open_width"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "strategy_params": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReleaseStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {
+        "target": "source_object_id"
+      },
+      "holding_effect": {
+        "action": "release"
+      }
+    },
+    "pour": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "target": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ]
+      },
+      "object_parameters": {
+        "source": "source_object_id",
+        "target": "destination_object_id"
+      },
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "pull": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "distance": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "direction": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "contains": {
+              "not": {
+                "const": 0
+              }
+            }
+          }
+        },
+        "required": [
+          "distance"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {},
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "push": {
+      "expansion_level": "atomic",
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "distance": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "direction": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "contains": {
+              "not": {
+                "const": 0
+              }
+            }
+          }
+        },
+        "required": [
+          "distance"
+        ],
+        "type": "object"
+      },
+      "object_parameters": {},
+      "holding_effect": {
+        "action": "preserve"
+      }
+    },
+    "grasp": {
+      "expansion_level": "atomic",
+      "holding_effect": {
+        "action": "acquire",
+        "object_parameter": "target"
+      },
+      "object_parameters": {
+        "target": "source_object_id"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "GraspConstraints": {
+            "additionalProperties": false,
+            "properties": {
+              "maximum_force": {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "maximum_force"
+            ],
+            "type": "object"
+          },
+          "GraspStrategy": {
+            "additionalProperties": false,
+            "properties": {
+              "close_width": {
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "close_width"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "strategy_params": {
+            "$ref": "#/$defs/GraspStrategy"
+          },
+          "constraints": {
+            "$ref": "#/$defs/GraspConstraints"
+          }
+        },
+        "required": [
+          "target",
+          "strategy_params",
+          "constraints"
+        ],
+        "type": "object"
+      }
+    }
+  }
+}

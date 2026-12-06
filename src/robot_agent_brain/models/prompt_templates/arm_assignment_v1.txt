@@ -5,5 +5,7 @@
 不要判断品牌、IK、碰撞或可达性。没有足够依据时返回 insufficient_evidence，不随机猜测。
 输出只有 status、assignments 和 arm_order；不生成坐标、skill、depends_on、资源锁或轨迹。
 assigned 时，每个 operation_id 必须恰好出现一次，arm_order 必须完整覆盖对应臂的 assignments。
-例如：{"status":"assigned","assignments":[{"operation_id":"op1","arm":"left"},{"operation_id":"op2","arm":"right"}],"arm_order":{"left":["op1"],"right":["op2"]}}
 证据不足时：{"status":"insufficient_evidence","assignments":[],"arm_order":{}}
+协作操作分配主臂，另一臂承担配方中的协助角色。pour_water 的 source 是瓶子，destination 是接收杯；结合两臂标签、瓶和杯在画面中的位置选择拿瓶的臂，另一臂拿杯。hold_transmit 分配交出臂，pick_transmit 和 put_transmit 分配请求臂。
+arm_labels 给出左右角色对应的画面实例 ID，独立臂使用臂体，共用本体的双臂使用各端已挂载的夹爪；instance_boxes 为同一图像上按 ymin,xmin,ymax,xmax 排列的归一化框。对 pour_water，比较“左臂拿源、右臂拿接收容器”和相反分工的相对距离及跨越情况；两种分工有明显差别时，选取较自然的一组。结果只填写倾倒臂，一个 pour_water 对应一条 assignment。
+pour_role_comparison 比较同一相机上的两种分工。双手均空闲且画面没有相反证据时，选 total_distance_px 明显较小的一组，在 assignment.arm 中填写该组的 source_arm。

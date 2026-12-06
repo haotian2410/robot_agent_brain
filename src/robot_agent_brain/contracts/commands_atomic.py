@@ -33,6 +33,7 @@ class AtomicSkillName(StrEnum):
     PULL = "pull"
     PUSH = "push"
     RELEASE = "release"
+    GRASP = "grasp"
 
 
 class StrictModel(BaseModel):
@@ -134,6 +135,24 @@ class PutParameters(StrictModel):
         return self
 
 
+class GraspStrategy(StrictModel):
+    close_width: float = Field(ge=0)
+
+
+class GraspConstraints(StrictModel):
+    maximum_force: float = Field(gt=0)
+
+
+class GraspParameters(StrictModel):
+    target: SceneId
+    strategy_params: GraspStrategy
+    constraints: GraspConstraints
+
+
+class ReleaseStrategy(StrictModel):
+    open_width: float = Field(ge=0)
+
+
 class ReleaseParameters(StrictModel):
     """Open the gripper where it stands.
 
@@ -142,12 +161,12 @@ class ReleaseParameters(StrictModel):
     settle, which is what an in-plane landing needs.
     """
     target: SceneId
+    strategy_params: ReleaseStrategy | None = None
 
 
 class PullPushParameters(StrictModel):
     """A straight pull/push from the measured end-effector pose; the drawer is
-    already held, so there is no ``target``, and the control opens the gripper
-    again when the stroke finishes.
+    already held, so there is no ``target``, and the gripper keeps holding after the stroke.
 
     The direction comes from the control's calibrated push/pull axes, so the
     removed ``frame`` field must not appear: the control rejects it outright.
@@ -176,14 +195,17 @@ PARAMETER_TYPES = {
     AtomicSkillName.PULL: PullPushParameters,
     AtomicSkillName.PUSH: PullPushParameters,
     AtomicSkillName.RELEASE: ReleaseParameters,
+    AtomicSkillName.GRASP: GraspParameters,
 }
 
 
 class AtomicCommand(StrictModel):
     command_id: str = Field(min_length=1)
+    arm: Literal["single"] = "single"
+    depends_on: list[str] = Field(default_factory=list, max_length=0)
     skill_name: AtomicSkillName
     parameters: Union[ApproachParameters, PickParameters, LiftUpParameters, RetreatParameters,
-                      MoveToParameters, PutParameters, PullPushParameters, ReleaseParameters]
+                      MoveToParameters, PutParameters, PullPushParameters, ReleaseParameters, GraspParameters]
 
     @model_validator(mode="before")
     @classmethod

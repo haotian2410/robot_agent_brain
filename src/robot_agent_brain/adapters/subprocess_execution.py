@@ -186,6 +186,13 @@ def control_timing(report):
     return {"stages_s": timing, "commands": commands}
 
 
+def stage_sequence_proposal(link_root, envelope, request_dir):
+    """Export the negotiated 4.1 planning proposal without constructing a runner."""
+    _, _, _, workspace = _link_modules(link_root)
+    document = envelope.model_dump(mode="json")
+    return workspace.stage_sequence_handoff(request_dir, document, unique_named_document(document["scene"]))
+
+
 class SubprocessExecutionAdapter:
     def __init__(self, *, python: str, control_root: str, library: str, asset_root: str,
                  object_library_url: str, workspace_root: str, link_root: str | None = None,

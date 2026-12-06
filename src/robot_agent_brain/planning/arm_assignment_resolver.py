@@ -1,8 +1,32 @@
 """Deterministic logical allocation, never a reachability assertion."""
 
 
+def visual_arm_labels(scene, setup):
+    """Use distinct arm roots, or grippers mounted on the declared links of a shared root."""
+    labels = {side: arm.robot_object_id for side, arm in setup.arms.items()}
+    if len(set(labels.values())) == len(labels):
+        return labels
+    from ..scene.component_access import SceneIndex
+    index = SceneIndex(scene)
+    for side, arm in setup.arms.items():
+        matches = []
+        for obj in scene.objects:
+            oid = obj.object_id_in_scene
+            attachment = index.properties(oid, "RobotAttachment")
+            if (attachment and attachment.parent_object_id == arm.robot_object_id
+                    and attachment.parent_link == arm.end_effector and attachment.child_link
+                    and index.metadata_type(oid) == "robot" and index.robot_driver(oid) is not None):
+                matches.append(oid)
+        if len(matches) != 1:
+            raise ValueError("arm_assignment_insufficient_evidence")
+        labels[side] = matches[0]
+    if len(set(labels.values())) != len(labels):
+        raise ValueError("arm_assignment_insufficient_evidence")
+    return labels
+
+
 def resolve_arms(expanded_task, robot_profile, *, arm_usage="unspecified", runtime=None, audit=None,
-                 model_provider=None, scene=None, capture=None):
+                 model_provider=None, scene=None, capture=None, require_visual=False):
     objects = {entity.entity_id: entity.scene_object_id for entity in expanded_task.entities}
     operations = expanded_task.operations
     if any(op.arm not in {None, "left", "right"} for op in operations):
@@ -35,14 +59,16 @@ def resolve_arms(expanded_task, robot_profile, *, arm_usage="unspecified", runti
             known = {obj.object_id_in_scene for obj in scene.objects}
             if len(boxes) != len(set(boxes)) or not set(boxes) <= known:
                 raise ValueError("arm_assignment_frame_instance_invalid")
-            labels = {side: binding.robot_object_id for side, binding in robot_profile.setup.arms.items()}
+            labels = visual_arm_labels(scene, robot_profile.setup)
             required = set(labels.values()) | {objects[op.source or op.target] for op in operations}
+            required.update(objects[op.destination] for op in operations
+                            if op.task_type == "pour_water" and op.destination)
             if frame.rgb and required <= set(boxes):
                 request = ArmAssignmentRequest(scene_id=scene.scene_id, scene_version=scene.scene_version,
                     scene_sub_version=scene.scene_sub_version, scene_digest=digest(scene),
                     arm_labels=labels, frame=frame, both_required=arm_usage == "both_required",
                     initial_held_objects={side: state.holding_object for side, state in runtime.arms.items()},
-                    operations=[BoundArmOperation(operation_id=op.operation_id,
+                    operations=[BoundArmOperation(operation_id=op.operation_id, operation_kind=op.task_type,
                         source=objects[op.source or op.target], destination=objects.get(op.destination),
                         locked_arm=assignments.get(op.operation_id)) for op in operations])
                 output = ArmAssignmentOutput.model_validate(model_provider.assign_arms(request))
@@ -62,6 +88,8 @@ def resolve_arms(expanded_task, robot_profile, *, arm_usage="unspecified", runti
         actor = objects[op.source or op.target]
         arm = op.arm or assignments.get(op.operation_id)
         if arm is None:
+            if require_visual:
+                raise ValueError("arm_assignment_insufficient_evidence")
             if arm_usage == "both_required":
                 counts = {side: list(assignments.values()).count(side) for side in ("left", "right")}
                 arm = min(counts, key=counts.get)

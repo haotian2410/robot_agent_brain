@@ -81,6 +81,41 @@ def build_spatial_reference_tables() -> str:
     return "\n".join(lines) + "\n"
 
 
+def cooperative_understanding_rules(compact):
+    from .understanding_wire import FIELDS
+    # Show operation fragments in the actual wire dialect. Actor names in
+    # examples are semantic variables and do not prescribe a scene instance.
+    examples = [
+        ("A臂帮B臂把X转到公共区Z，让B臂抓起", "pick_transmit",
+         {"source": "X", "reference": "Z"}, "B"),
+        ("A臂把手里的X放在Z，由B臂接着送到Y", "put_transmit",
+         {"source": "X", "reference": "Z", "destination": "Y"}, "A"),
+        ("A臂直接把持有的X递给B臂", "hold_transmit", {"source": "X"}, "A"),
+        ("A臂持杯Y，B臂持瓶X向杯里倒水并归位", "pour_water",
+         {"source": "X", "destination": "Y"}, "B"),
+    ]
+    lines = ["双臂协作句的每个完整目标只输出一个操作。即使句中写了公共区、协助臂和最终抓放，"
+             "它们仍是同一目标的角色。只有独立的新目标才另列一项。"
+             "A、B、X、Y、Z仅表示原句中的角色，请换成原句指定的臂和当前场景实体。"
+             "物体有唯一名称时，中文名可作为别名，臂的职责或持物状态不要写进物体标签。"]
+    for description, kind, roles, arm in examples:
+        row = {"operation": kind, "depends_on": [], **roles, "arm": arm}
+        if compact:
+            row = {FIELDS[key]: value for key, value in row.items()}
+        lines.append(description + " → " + json.dumps(row, ensure_ascii=False))
+    example = {"operation": "put_transmit", "depends_on": [], "source": "apple", "destination": "basket",
+               "reference": "tray", "arm": "right"}
+    if compact:
+        example = {FIELDS[key]: value for key, value in example.items()}
+    lines.append("例如“右臂把手里的苹果放到中转托盘，再由左臂送到篮子”是一次协作放置。"
+                 "中转托盘是中间位置，篮子才是最终目的地。后一只手的抓放已经包含在配方里。整句操作数组为 "
+                 + json.dumps([example], ensure_ascii=False))
+    lines.append("倒水任务中的“最后各自放回原位”由 Control 提供两个起始放置点。"
+                 "U 只绑定原句提到的容器。用户没有点名具体放回物体时，省略两个放回位置字段。"
+                 "任何显式引用的位置都必须在本轮实体数组中声明。")
+    return "\n" + "\n".join(lines)
+
+
 def _atomic_parameter_surface(model) -> str:
     parts = []
     for name, field in model.model_fields.items():
@@ -114,7 +149,7 @@ def build_atomic_skill_reference_tables() -> str:
               "`front`/`behind`/`left`/`right` 是目的地水平外侧、需要可见支撑面，`above`/`below` 是沿世界 Z 轴的空间释放点、可悬空。"
               "偏移的距离由 Brain 按任务统一回填，任务没有要求相对落点时不要写 `relation` 或 `distance_m`。",
               "- `pull`/`push` 的 `distance` 必填且大于 0；不要输出已废弃的 `frame` 或 `arc_center_offset` 字段；"
-              "`direction` 省略时由控制端依据开始运动时的标定推拉坐标系决定，写出时必须是三个非零分量。",
+              "`direction` 省略时由控制端依据开始运动时的标定推拉坐标系决定，写出时须为非零三维向量。",
               "- `move_to.distance_m` 必须与 `relation` 同时出现；`end_effector` 目标只能用 `linear`。",
               ""]
     return "\n".join(lines)
@@ -141,40 +176,45 @@ def build_atomic_draft_output_rules() -> str:
 本次只返回 AtomicCommandDraft：一个 JSON 对象，顶层唯一字段是 commands，值为非空命令数组。
 禁止顶层出现 schema_version、request_id、scene_id、scene_version、metadata、explanation 或其他字段。
 文件级身份和版本字段由 Python 在校验后填写；不要从上下文复制这些字段到输出顶层。
-每条命令仍严格遵守上述技能参数表和当前任务要求，保留 command_id、skill_name、parameters 等命令级契约。
+本次单臂草稿只生成 command_id、skill_name、parameters。Python 在导出时填 arm=single 和空依赖数组。
+按 Brain 当前 operation 顺序和已知持物规划，任务图由 Brain 维护。只使用附录列出的可执行技能。
+抓放动作保留相应的 retreat。开关抽屉按本次 Brain 任务图展开。
+推拉成功后仍夹持同一把手，release 的 target 是该把手。
 不要输出 Markdown、解释文字或完整请求文件。不要因为省略文件级字段而省略必要动作。
 格式示例：{"commands":[{"command_id":"1","skill_name":"approach","parameters":{"target":17}}]}。
 此例只说明格式，17不是默认目标，也不是完整任务计划；实际目标和完整动作序列必须来自本次任务。
 """
 
 
-def build_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
-    """Load the control skill specification used by the atomic planner.
-
-    Production runs may point at the checked-out Auto_Robot_demo control
-    repository.  The bundled copy remains a test/replay fallback, but it is
-    never silently preferred when an explicit control checkout is available.
-    The generated Brain output appendix is deliberately kept separate from the
-    control prose so the control document remains the semantic source of truth.
-    """
+def _atomic_skill_interface(source_path):
     path = Path(source_path).expanduser().resolve() if source_path else None
-    if path is not None and path.is_file():
-        source = path.read_text(encoding="utf-8")
+    if path is None or not path.is_file():
+        source = _load_prompt("skill_planning_atomic_v1.txt")
+        sha = None
+    else:
+        raw = path.read_bytes()
+        source = raw.decode("utf-8").replace("\r\n", "\n")
         if not source.strip():
             raise RuntimeError(f"control_skill_prompt_empty: {path}")
-        sha = hashlib.sha256(source.encode("utf-8")).hexdigest()
-        return source + "\n" + build_atomic_skill_reference_tables() + build_atomic_draft_output_rules(), sha
-    fallback = _load_prompt("skill_planning_atomic_v1.txt")
-    return fallback + build_atomic_skill_reference_tables() + build_atomic_draft_output_rules(), None
+        sha = hashlib.sha256(raw).hexdigest()
+    # Section 4 of the handoff illustrates task graphs. The active graphs
+    # and their revision come from Brain, independently of Control releases.
+    return source.partition("\n## 4. 常用任务级 Skill Graph")[0], sha
+
+
+def build_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
+    from ..contracts.task_recipes import load_task_graphs
+    interface, sha = _atomic_skill_interface(source_path)
+    catalog = load_task_graphs()
+    recipes = [f"{name} = " + " → ".join(step.skill for step in graph.steps)
+               for name, graph in catalog.graphs.items() if graph.mode == "single"]
+    return (interface + "\nBrain 任务图 " + catalog.revision + "\n" + "\n".join(recipes)
+            + build_atomic_skill_reference_tables() + build_atomic_draft_output_rules(), sha)
 
 
 def build_dual_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
-    """Share Control semantics, with an operation-local dual output envelope."""
-    single, sha = build_atomic_skill_prompt(source_path)
-    appendix = build_atomic_draft_output_rules()
-    if not single.endswith(appendix):
-        raise RuntimeError("atomic_prompt_output_appendix_missing")
-    return single[:-len(appendix)] + "\n" + _load_prompt("atomic_multi_arm_rules_v1.txt"), sha
+    interface, sha = _atomic_skill_interface(source_path)
+    return interface + "\n" + _load_prompt("atomic_multi_arm_rules_v1.txt"), sha
 
 
 ATOMIC_SKILL_PLANNING_PROMPT, ATOMIC_SKILL_SOURCE_SHA256 = build_atomic_skill_prompt()

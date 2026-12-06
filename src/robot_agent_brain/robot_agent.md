@@ -57,7 +57,7 @@
 > `command_id` 统一重发成 1..N。这仍然只是「任务要求的那一侧」，不是把答案换成另一个答案。
 > `atomic_placement_region_unsupported` 刻意不带 `atomic_plan_` 前缀——那个前缀意味着「模型重投一次
 > 可能修得好」，而任务本身没要求的落点重投多少次都不存在。九个技能：`approach`、`pick`、`lift_up`、
-> `retreat`、`move_to`、`put`、`pull`、`push`、`release`；`open`/`close` 走 approach→pick→pull/push→retreat。
+> `retreat`、`move_to`、`put`、`pull`、`push`、`release`；`open`/`close` 走 approach→pick→pull/push→release→retreat。
 > `command_exporter` 的语义 Commands v2 仍在，但执行下发的是 `AtomicCommandsFile`。
 > 执行由 `adapters/subprocess_execution.py` 起 `robot_agent_link` 子进程完成，失败原因按控制端
 > 自己的 `demo/error_messages.py` 造句后写回 `result.error.message`。

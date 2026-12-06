@@ -201,7 +201,7 @@ class BrainPipeline:
                  primary_table_metadata_ref=None, workspace_center_m=None,
                  placement_policy_version="grid-v2", motion_policy_version="motion-v1",
                  scene_reference_catalog=None, catalog_for_provider: bool = True, layout_fonts=None,
-                 control_skill_contract=None, dual_skill_recipe=None):
+                 control_skill_contract=None, dual_skill_recipe=None, cooperation_facts_path=None):
         self.understanding = understanding
         self.assets = assets
         # This is the configured command/export profile, not a guess from the
@@ -212,6 +212,9 @@ class BrainPipeline:
         self.layout_fonts = dict(layout_fonts or {})
         # Trusted adapter-supplied capability snapshot, never a model field.
         self.control_skill_contract = control_skill_contract
+        self.cooperation_facts_path = cooperation_facts_path
+        from .contracts.task_recipes import load_task_graphs
+        self.task_graphs = load_task_graphs()
         self.dual_skill_recipe = dual_skill_recipe
         self.query_near_distance_m = query_near_distance_m
         self.aliases = getattr(getattr(assets, "metadata", None), "aliases", {})
@@ -339,6 +342,8 @@ class BrainPipeline:
                 "tags": asset_tags,
             })
         return {
+            **({"task_recipes": sorted(self.task_graphs.graphs)} if self.control_skill_contract or
+               len(index.arm_root_ids()) >= 2 else {}),
             "basis": "current",
             "arrangements": arrangement_index.understanding_context(scene) if arrangement_index is not None else [],
             "primary_table_available": len(table_ids) == 1,
@@ -555,6 +560,7 @@ class BrainPipeline:
                      capture: Callable[[], CameraFrame] | None = None,
                      held_object: SceneId | None = None,
                      robot_profile=None, robot_setup_revision=0, arm_states=None,
+                     assignment_capture: Callable[[], CameraFrame] | None = None,
                      seen_scene_object_ids=None, next_scene_object_id=None,
                      arrangement_record=None,
                      reserve_layout_ids=None,
@@ -569,8 +575,7 @@ class BrainPipeline:
         dual = robot_profile is not None and robot_profile.setup.mode == "dual"
         if not dual:
             if (locked_robot_mode == "single" or robot_profile is not None and robot_profile.setup.mode == "single") and turn.task_intent is not None:
-                if turn.task_intent.requires_dual:
-                    raise ValueError("robot_mode_locked")
+                turn.task_intent.require_single_arm_compatible()
             else:
                 turn.require_legacy_execution()
         elif turn.robot_setup_request is not None:
@@ -784,34 +789,22 @@ class BrainPipeline:
             serial_barriers=not (dual and robot_profile.commands_version == "4.1"))
         grounded = self.motion.resolve(grounded)
         if dual:
-            from .planning.arm_assignment_resolver import resolve_arms
-            from .planning.dual_v4_planner import require_v4_contract, plan_v4
+            from .planning.cooperative_tasks import plan_dual_turn
+            from .planning.dual_v4_planner import require_v4_contract
             if robot_profile.commands_version != "4.1":
                 raise ValueError("unsupported_protocol_version: dual_requires_4.1")
-            require_v4_contract(self.control_skill_contract)
+            contract = require_v4_contract(self.control_skill_contract)
             if arm_states is None:
                 raise ValueError("robot_runtime_state_unknown")
-            assignment_audit = []
-            grounded = resolve_arms(grounded, robot_profile, arm_usage=intent.arm_usage,
-                                    runtime=arm_states, audit=assignment_audit,
-                                    model_provider=self.skill_planner.provider,
-                                    scene=scene, capture=capture)
-            operations = grounded.operations
-            from .planning.skill_planner_router import PlanningTrace
-            mode = self.skill_planner.mode
-            if mode == "auto":
-                mode = "recipe" if self.dual_skill_recipe is not None else "qwen"
-            if mode == "qwen" and not hasattr(self.skill_planner.provider, "plan_dual_operations"):
-                raise ValueError("dual_v4_qwen_planner_not_configured")
-            trace = self.skill_planner.last_trace = PlanningTrace(self.skill_planner.mode, used_planner=mode)
-            commands = plan_v4(request_id=request_id, task=grounded, scene=scene,
-                profile=robot_profile, revision=robot_setup_revision, runtime=arm_states,
-                skill_contract=self.control_skill_contract, provider=self.skill_planner.provider,
-                recipe=self.dual_skill_recipe, trace=trace)
+            grounded, commands, trace, assignment_audit = plan_dual_turn(
+                task=grounded, scene=scene, profile=robot_profile, revision=robot_setup_revision,
+                runtime=arm_states, contract=contract, request_id=request_id, arm_usage=intent.arm_usage,
+                planner=self.skill_planner, recipe=self.dual_skill_recipe, capture=assignment_capture or capture,
+                facts_path=self.cooperation_facts_path, graph_catalog=self.task_graphs)
             by_entity = {e.entity_id: e.scene_object_id for e in grounded.entities}
             return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands,
-                focus_object_ids=list(dict.fromkeys(by_entity[op.source or op.target] for op in operations)),
-                planner_used=mode, planner_trace={**trace.debug_payload(), "arm_assignment": assignment_audit},
+                focus_object_ids=list(dict.fromkeys(by_entity[op.source or op.target] for op in grounded.operations)),
+                planner_used=trace.used_planner, planner_trace={**trace.debug_payload(), "arm_assignment": assignment_audit},
                 selection_decisions=list(self.grounder.last_selection_decisions))
         # The control runtime consumes the atomic-skill document directly, so
         # the semantic SkillPlan and the legacy exporter stay off this path.

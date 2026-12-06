@@ -52,7 +52,8 @@ def test_operation_skill_chain_is_serial_without_model_dependencies():
         robot_setup_revision=0, skill_contract_revision="s",
         operations=[AtomicOperationIR(operation_id="o1", kind="pick_and_place", arm="left")],
         skill_steps={"o1": [{"skill_name": "pick"}, {"skill_name": "put"}]})
-    assert result.commands[1].depends_on == [result.commands[0].command_id]
+    assert result.commands[1].depends_on == []
+    assert result.effective_dependencies()[result.commands[1].command_id] == [result.commands[0].command_id]
 
 
 def test_same_arm_transitive_order_is_accepted():

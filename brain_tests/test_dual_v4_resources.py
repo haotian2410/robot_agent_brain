@@ -41,4 +41,4 @@ def test_same_container_has_no_shared_metadata_or_cross_arm_order():
     assert result.schema_version == "4.1"
     assert not {"resource_groups", "hold_constraints", "sync_groups", "execution_policy"} & result.model_dump().keys()
     assert [command.depends_on for command in result.commands] == [
-        [], ["L-op-1-1"], [], ["R-op-2-1"]]
+        [], [], [], []]

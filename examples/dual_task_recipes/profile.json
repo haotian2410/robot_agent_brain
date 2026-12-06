@@ -1,0 +1,242 @@
+{
+  "profiles": {
+    "fixture_only": {
+      "setup": {
+        "mode": "dual",
+        "profile_id": "fixture_only",
+        "arms": {
+          "left": {
+            "robot_object_id": 2,
+            "planning_group": "fixture_left",
+            "end_effector": "fixture_tool",
+            "gripper": "fixture_gripper"
+          },
+          "right": {
+            "robot_object_id": 3,
+            "planning_group": "fixture_right",
+            "end_effector": "fixture_tool",
+            "gripper": "fixture_gripper"
+          }
+        }
+      },
+      "template": {
+        "scene_schema_version": 1,
+        "scene_version": 1,
+        "scene_id": 1,
+        "scene_name": "fixture",
+        "scene_sub_version": 0,
+        "objects": [
+          {
+            "object_id_in_scene": 2,
+            "object_name_in_scene": "Not a semantic identifier",
+            "components": [
+              {
+                "component_type": "Transform",
+                "properties": {
+                  "position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "quaternion_xyzw": [
+                    0,
+                    0,
+                    0,
+                    1
+                  ],
+                  "scale": [
+                    1,
+                    1,
+                    1
+                  ],
+                  "parent": null
+                }
+              },
+              {
+                "component_type": "Semantic",
+                "properties": {
+                  "semantic_name": "robot",
+                  "category": "fruit",
+                  "support": null
+                }
+              },
+              {
+                "component_type": "MetadataRef",
+                "properties": {
+                  "path": "$LIBRARY_SERVER/14",
+                  "type": "robot"
+                }
+              },
+              {
+                "component_type": "RobotDriver",
+                "properties": {
+                  "joint_sequence": [
+                    "joint1"
+                  ],
+                  "available_connect_joints": []
+                }
+              }
+            ]
+          },
+          {
+            "object_id_in_scene": 3,
+            "object_name_in_scene": "Not a semantic identifier",
+            "components": [
+              {
+                "component_type": "Transform",
+                "properties": {
+                  "position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "quaternion_xyzw": [
+                    0,
+                    0,
+                    0,
+                    1
+                  ],
+                  "scale": [
+                    1,
+                    1,
+                    1
+                  ],
+                  "parent": null
+                }
+              },
+              {
+                "component_type": "Semantic",
+                "properties": {
+                  "semantic_name": "robot",
+                  "category": "fruit",
+                  "support": null
+                }
+              },
+              {
+                "component_type": "MetadataRef",
+                "properties": {
+                  "path": "$LIBRARY_SERVER/14",
+                  "type": "robot"
+                }
+              },
+              {
+                "component_type": "RobotDriver",
+                "properties": {
+                  "joint_sequence": [
+                    "joint1"
+                  ],
+                  "available_connect_joints": []
+                }
+              }
+            ]
+          },
+          {
+            "object_id_in_scene": 7,
+            "object_name_in_scene": "Not a semantic identifier",
+            "components": [
+              {
+                "component_type": "Transform",
+                "properties": {
+                  "position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "quaternion_xyzw": [
+                    0,
+                    0,
+                    0,
+                    1
+                  ],
+                  "scale": [
+                    1,
+                    1,
+                    1
+                  ],
+                  "parent": null
+                }
+              },
+              {
+                "component_type": "Semantic",
+                "properties": {
+                  "semantic_name": "apple",
+                  "category": "fruit",
+                  "support": null
+                }
+              }
+            ]
+          },
+          {
+            "object_id_in_scene": 8,
+            "object_name_in_scene": "Not a semantic identifier",
+            "components": [
+              {
+                "component_type": "Transform",
+                "properties": {
+                  "position": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "quaternion_xyzw": [
+                    0,
+                    0,
+                    0,
+                    1
+                  ],
+                  "scale": [
+                    1,
+                    1,
+                    1
+                  ],
+                  "parent": null
+                }
+              },
+              {
+                "component_type": "Semantic",
+                "properties": {
+                  "semantic_name": "banana",
+                  "category": "fruit",
+                  "support": null
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "robot_object_ids": [
+        2,
+        3
+      ],
+      "platform_object_ids": [
+        2,
+        3
+      ],
+      "supported_skills": [
+        "grasp",
+        "locate",
+        "move",
+        "release"
+      ],
+      "commands_version": "4.1",
+      "coordinated_execution": true,
+      "initial_state": {
+        "arms": {
+          "left": {
+            "state_known": true,
+            "holding_object": null
+          },
+          "right": {
+            "state_known": true,
+            "holding_object": null
+          }
+        }
+      },
+      "default_task_arm": "left",
+      "platform_roles": {},
+      "v2_robot": null
+    }
+  },
+  "default_single": null,
+  "default_dual": "fixture_only"
+}

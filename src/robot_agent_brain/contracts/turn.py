@@ -453,7 +453,7 @@ class BrainTurn(BaseModel):
             return
         if self.robot_setup_request is not None or self.turn_kind == TurnKind.ROBOT_CONFIG:
             raise ValueError("robot_setup_profile_not_registered")
-        if self.task_intent and (self.task_intent.arm_usage == "both_required" or
+        if self.task_intent and (self.task_intent.requires_dual or
                                 any(op.arm in {"left", "right"}
                                     for op in self.task_intent.operations)):
             raise ValueError("dual_arm_execution_not_configured")

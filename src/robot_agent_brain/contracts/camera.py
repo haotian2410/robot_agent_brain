@@ -17,6 +17,7 @@ class CameraRequest(BaseModel):
     camera_id: str = "scene_camera"
     width: int = Field(default=640, gt=0)
     height: int = Field(default=480, gt=0)
+    arm_instance_ids: tuple[SceneId, ...] = ()
     outputs: list[CameraOutput] = Field(default_factory=lambda: [CameraOutput.RGB])
 
 

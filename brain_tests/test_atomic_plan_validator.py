@@ -257,8 +257,11 @@ STROKE = {"distance": 0.12}
 def test_a_drawer_stroke_belongs_between_the_grip_and_the_retreat():
     items = [approach(), pick(), ("pull", STROKE), retreat()]
     assert len(check(items, drawer()).commands) == 4
-    both = items + [approach(), pick(), ("push", STROKE), retreat()]
-    assert len(check(both, drawer()).commands) == 8
+    with pytest.raises(BrainError, match="atomic_plan_gripper_occupied"):
+        check(items + [approach(), pick(), ("push", STROKE), retreat()], drawer())
+    both = [approach(), pick(), ("pull", STROKE), ("push", STROKE),
+            ("release", {"target": 101, "strategy_params": {"open_width": 0.07}}), retreat()]
+    assert len(check(both, drawer()).commands) == 6
 
 
 @pytest.mark.parametrize("items", [
@@ -281,7 +284,7 @@ def test_the_recipe_graph_grips_the_handle_and_drives_one_stroke():
 
     # The handle is the operation's reference, which is what the grip closes on.
     assert shape(drawer()) == [("approach", {"target": 102}), ("pick", {"target": 102}),
-                               ("pull", STROKE), ("retreat", {"target": 102})]
+                               ("pull", STROKE), ("release", {"target": 102}), ("retreat", {"target": 102})]
     assert shape(task([Operation(operation_id="op-1", task_type="close", target="a", reference="b")]))[2] == \
         ("push", STROKE)
 
@@ -355,3 +358,12 @@ def test_a_side_onto_a_container_is_still_pinned_to_that_side():
     command = check(GOLDEN, placement_task("left", "relative_object", region="left_half"),
                     scene=scene_with_table("placement")).commands[6]
     assert (command.parameters.relation, command.parameters.distance_m) == ("left", PLACEMENT_EDGE_OFFSET_M)
+
+
+def test_grasp_closes_at_current_grasp_pose():
+    grasp = ("grasp", {"target": SOURCE, "strategy_params": {"close_width": .02},
+                       "constraints": {"maximum_force": 15}})
+    job = task([Operation(operation_id="op-1", task_type="grasp", target="a")])
+    check([("move_to", {"target": SOURCE}), grasp], job)
+    with pytest.raises(BrainError, match="atomic_plan_grasp_pose_missing"):
+        check([approach(), grasp], job)

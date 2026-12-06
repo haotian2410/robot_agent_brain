@@ -158,7 +158,7 @@ def test_session_calls_assignment_before_v4_skills_and_preserves_runtime():
                 for op in request.operations]}
     session.pipeline.skill_planner.mode = "qwen"
     session.pipeline.skill_planner.provider = Provider()
-    session.capture = lambda: frame
+    session.capture = lambda request: frame
     intent = TaskIntent(instruction=task.instruction, arm_usage="both_required",
         entities=[{"entity_id": e.entity_id, "semantic_name": e.semantic_name, "category": e.category}
                   for e in task.entities], operations=task.operations)
