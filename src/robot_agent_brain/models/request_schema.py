@@ -26,6 +26,27 @@ def has_focus_language(instruction):
                      or re.search(r"刚才|之前|上一次|previous|earlier|last (?:one|object)", instruction, re.I))
 
 
+def constrain_landing_basis(schema, instruction, *, compact):
+    """Require the declared basis when a single measured endpoint names it."""
+    from ..contracts.measured_length import LENGTH
+    from ..semantics.motion_evidence import explicit_distance_basis, landing_quantities
+    if len(list(LENGTH.finditer(instruction))) != 1:
+        return
+    for q in landing_quantities(instruction):
+        # Restrict only a basis associated with this measurement clause.
+        clause = re.split(r"[,，。;；]", instruction[:q.start()])[-1] + q[0]
+        basis = explicit_distance_basis(clause)
+        if basis is None:
+            return
+        key = "bs" if compact else "basis"
+        definition = schema["$defs"]["PlacementOffset"]
+        measure = deepcopy(schema["$defs"]["MeasuredLength"])
+        measure["properties"]["fd" if compact else "field"] = {"type": "string", "const": "placement_offset"}
+        definition["properties"]["me" if compact else "measurement"] = measure
+        definition["properties"][key] = {"type": "string", "const": basis}
+        definition["required"] = list(dict.fromkeys([*definition.get("required", []), key]))
+
+
 def reference_schema(schema, instruction, *, compact, focus=None, markers=None):
     """The model may describe candidates; Python owns context exclusion IDs.
 

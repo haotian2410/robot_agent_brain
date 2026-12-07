@@ -132,6 +132,10 @@ def test_http_understanding_recovers_declared_role_selection_and_metric(dialect,
     ("Put the apple 5 cm to the left of the tray", "center_to_center", False),
     ("Put the apple 5 cm to the left of the tray", "reference_boundary", True),
     ("放在托盘左侧5厘米，两物体外缘净距", "edge_to_edge", True),
+    ("把球移到杯子右方，两个中心相隔5厘米", "center_to_center", True),
+    ("把球放到杯子右侧，中心同样相隔5厘米", "center_to_center", True),
+    ("把球移到杯子左方，让它们的边缘空出5厘米", "edge_to_edge", True),
+    ("把球移到杯子左方，让它们的边缘空出5厘米", "reference_boundary", False),
 ])
 def test_provider_cannot_choose_an_unrequested_landing_basis(phrase, basis, accepted):
     from types import SimpleNamespace
@@ -144,7 +148,42 @@ def test_provider_cannot_choose_an_unrequested_landing_basis(phrase, basis, acce
     turn = SimpleNamespace(status="accepted", scene_edit=None, task_intent=SimpleNamespace(operations=[op]))
     if accepted:
         validate_landings(turn, phrase)
-        assert offset.basis_source == ("explicit" if basis == "edge_to_edge" else "product_default")
+        assert offset.basis_source == ("product_default" if basis == "reference_boundary" else "explicit")
     else:
         with pytest.raises(ValueError, match="placement_offset_basis_mismatch"):
             validate_landings(turn, phrase)
+
+
+def test_edit_landing_provenance_survives_dialogue_revalidation():
+    from types import SimpleNamespace
+    from robot_agent_brain.contracts.turn import SceneEditIntent
+    from robot_agent_brain.semantics.motion_evidence import validate_landings
+    text = "把苹果挪到球左侧5厘米"
+    goal = dict(relation="left_of", reference="ball", offset=dict(basis="reference_boundary",
+        measurement=dict(operation_id="op-1", field="placement_offset", clause=text, phrase="5厘米", value=5, unit="cm")))
+    op = SceneEditIntent(operation="move_relative", target="apple", placement_goal=goal)
+    turn = SimpleNamespace(status="accepted", scene_edit=SimpleNamespace(operations=[op]), task_intent=None)
+    validate_landings(turn, text)
+    recovered = SceneEditIntent.model_validate(op.model_dump())
+    assert recovered.placement_goal.offset == recovered.placement_offset
+    assert recovered.placement_offset.basis_source == "product_default"
+
+
+@pytest.mark.parametrize("word,basis", [("两者中心相隔五厘米","center_to_center"),
+                                         ("两者边缘空出五厘米","edge_to_edge"),
+                                         ("在杯子右侧五厘米",None),
+                                         ("中心相隔三厘米，边缘相隔五厘米",None)])
+@pytest.mark.parametrize("compact", [True, False])
+def test_single_explicit_endpoint_requires_the_grounded_basis(word, basis, compact):
+    from robot_agent_brain.models.request_schema import constrain_landing_basis
+    from robot_agent_brain.models.understanding_wire import compact_schema
+    from robot_agent_brain.models.task_understanding import task_understanding_v3_wire_schema
+    schema = compact_schema() if compact else task_understanding_v3_wire_schema()
+    constrain_landing_basis(schema, word, compact=compact)
+    definition = schema["$defs"]["PlacementOffset"]
+    key = "bs" if compact else "basis"
+    assert definition["properties"][key].get("const") == basis
+    assert (key in definition["required"]) == (basis is not None)
+    if basis:
+        measure = definition["properties"]["me" if compact else "measurement"]
+        assert measure["properties"]["fd" if compact else "field"]["const"] == "placement_offset"

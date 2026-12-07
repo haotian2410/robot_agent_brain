@@ -162,18 +162,37 @@ def normalize_scene_motion(instruction, edit):
 
 
 
+_CENTER_DISTANCE = re.compile(
+    r"cent(?:er|re)[ -]to[ -]cent(?:er|re)|中心到中心|中心(?:点)?(?:之间|间)?(?:同样|同样地|均|各)?(?:相隔|相距|间隔|距(?:离)?)", re.I)
+_EDGE_DISTANCE = re.compile(
+    r"edge[ -]to[ -]edge|clear(?:ance| gap)|外缘净距|边缘净距|净间距|净距|"
+    r"(?:边缘|外缘)(?:之间|间)?(?:相隔|相距|间隔|空出|留出|留有)", re.I)
+
+
 def landing_quantities(clause):
     side = r"(?:left|right|front|behind|above|below|左侧?|右侧?|前方?|后方?|上方|下方)"
     for q in LENGTH.finditer(clause):
         before, after = clause[:q.start()], clause[q.end():]
         if (re.search(side + r"(?:边|面|外|方|侧|边界|以外|\s)*$", before, re.I)
-                or re.match(r"\s*(?:(?:to|on|in)\s+(?:the\s+)?)?" + side, after, re.I)):
+                or re.match(r"\s*(?:(?:to|on|in)\s+(?:the\s+)?)?" + side, after, re.I)
+                or any(m.end() == len(before.rstrip()) for pattern in (_CENTER_DISTANCE, _EDGE_DISTANCE)
+                       for m in pattern.finditer(before.rstrip()))):
             yield q
 
 
 def single_landing(instruction):
     clauses = [c for c in _CLAUSE_BREAK.split(instruction) if c.strip()]
     return len(clauses) == 1 and len(list(landing_quantities(instruction))) == 1
+
+
+def explicit_distance_basis(text):
+    if _CENTER_DISTANCE.search(text):
+        return "center_to_center"
+    if _EDGE_DISTANCE.search(text):
+        return "edge_to_edge"
+    if re.search(r"outside (?:the )?(?:edge|boundary)|from .{0,20}(?:outer )?(?:edge|boundary)|外边界|边界以外", text, re.I):
+        return "reference_boundary"
+    return None
 
 
 def validate_landings(turn, instruction):
@@ -191,18 +210,15 @@ def validate_landings(turn, instruction):
         if not clause:
             continue
         if offset:
-            basis = None
-            if re.search(r"cent(?:er|re)[ -]to[ -]cent(?:er|re)|(?:两|两个)?中心(?:之间|间|点)?(?:相距|距|距离)|中心到中心", clause, re.I):
-                basis = "center_to_center"
-            elif re.search(r"edge[ -]to[ -]edge|clear(?:ance| gap)|外缘净距|边缘净距|净间距|净距", clause, re.I):
-                basis = "edge_to_edge"
-            elif re.search(r"outside (?:the )?(?:edge|boundary)|from .{0,20}(?:outer )?(?:edge|boundary)|外边界|边界以外", clause, re.I):
-                basis = "reference_boundary"
+            basis = explicit_distance_basis(clause)
             if offset.basis != (basis or "reference_boundary"):
                 raise ValueError("placement_offset_basis_mismatch")
             # Serializers and the structured model can materialize default
             # fields. Their presence alone is not user-provided evidence.
             offset.basis_source = "explicit" if basis else "product_default"
+            goal = getattr(op, "placement_goal", None)
+            if goal and goal.offset:
+                goal.offset.basis_source = offset.basis_source
         if offset and offset.measurement.clause not in clause:
             raise ValueError("measurement_binding_mismatch")
         kind = getattr(op, "operation", getattr(op, "task_type", None))

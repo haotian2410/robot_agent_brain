@@ -673,9 +673,10 @@ class QwenHTTPProvider:
         schema = make_schema(layout_evidence=evidence)
         payload = self._understanding_payload(request)
         if request.asset_catalog is not None:
-            from .request_schema import reference_schema
+            from .request_schema import constrain_landing_basis, reference_schema
             schema = reference_schema(schema, request.instruction, compact=compact,
                                       focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
+            constrain_landing_basis(schema, request.instruction, compact=compact)
             if evidence:
                 payload["layout_member_evidence"] = evidence
             if request.layout_operation_hint == "rearrange":
@@ -1084,10 +1085,16 @@ class QwenHTTPProvider:
                 self.last_raw_values["measurement_rejected"] = deepcopy(previous)
                 source = json.loads(stage_request.content)
                 source.update(previous_output=previous, validation_error=measurement_errors)
-                correction = ("Return the complete corrected response. Bind each explicit length to its own clause and operation. "
-                    "For a relative landing use pt.of.me (edit: pg.of.me) with oi, fd=placement_offset, cs, qp, vl, un."
-                    if compact else "Return the complete corrected response with placement_target.offset.measurement "
-                    "(edit: placement_goal.offset.measurement) for an explicit landing distance.")
+                from .understanding_wire import FIELDS
+                key = lambda name: FIELDS[name] if compact else name
+                offset_path = f"{key('offset')}.{key('measurement')}"
+                correction = (
+                    "Return the complete corrected response. Bind each explicit length to its clause and operation. "
+                    f"Use {key('placement_target')}.{offset_path} for robot placement or "
+                    f"{key('placement_goal')}.{offset_path} for an edit. Set the offset's {key('basis')} "
+                    "to center_to_center for a distance between centers, edge_to_edge for a gap between edges, "
+                    "or reference_boundary for the default distance from the reference boundary."
+                )
                 return self._call_request(replace(stage_request, prompt=stage_request.prompt+"\n"+correction,
                     content=prompt_payload(source)), parse, retry_index=1, retry_reason="measurement_binding_invalid")
             cooperative = {kind.value for kind in TaskType if kind.dual_recipe}
