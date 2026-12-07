@@ -387,3 +387,19 @@ def test_layout_focus_includes_sequence_prefix_but_preserves_subset(clause,whole
     req=TaskUnderstandingRequest(instruction=clause,layout_operation_hint="rearrange",
                                 scene_context={"focus_markers":{"dialogue_ref_set":["arbitrary_part"]}})
     assert whole_focus_layout(req) is whole
+
+
+@pytest.mark.parametrize("instruction,qualitative_only", [
+    ("把两个容器都缩小一点", True), ("Enlarge the tray slightly", True),
+    ("把杯子沿 Y 轴放大一点", False), ("将托盘放大百分之十", False),
+    ("把苹果改成蓝色，再把托盘缩小一点", False), ("把两个杯子挪近一点", False),
+])
+def test_qualitative_scale_has_no_invented_numeric_factor(instruction, qualitative_only):
+    from robot_agent_brain.models.request_schema import constrain_qualitative_scale
+    from robot_agent_brain.models.understanding_wire import compact_schema
+    schema = compact_schema()
+    constrain_qualitative_scale(schema, instruction)
+    scales = [b["properties"] for b in schema["$defs"]["SceneEditIntent"]["anyOf"]
+              if b["properties"]["op"].get("const") == "scale"]
+    assert any("sa" in fields for fields in scales)
+    assert any("sx" in fields for fields in scales) is not qualitative_only

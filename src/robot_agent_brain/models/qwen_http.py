@@ -677,6 +677,9 @@ class QwenHTTPProvider:
             schema = reference_schema(schema, request.instruction, compact=compact,
                                       focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
             constrain_landing_basis(schema, request.instruction, compact=compact)
+            if compact:
+                from .request_schema import constrain_qualitative_scale
+                constrain_qualitative_scale(schema, request.instruction)
             if evidence:
                 payload["layout_member_evidence"] = evidence
             if request.layout_operation_hint == "rearrange":

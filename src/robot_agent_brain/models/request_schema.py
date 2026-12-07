@@ -26,6 +26,21 @@ def has_focus_language(instruction):
                      or re.search(r"刚才|之前|上一次|previous|earlier|last (?:one|object)", instruction, re.I))
 
 
+def constrain_qualitative_scale(schema, instruction):
+    """For a single qualitative scale clause, leave the multiplier to SceneScalePolicy."""
+    from .understanding_wire import FIELDS
+    text = instruction.partition(" [dialogue_")[0].strip()
+    if re.search(r"[,，;；%％倍成轴]|\d+(?:[.,]\d+)|百分之|缩小到|放大到|一点到|一点至|\b(?:percent|times|axis|then|and|to)\b|然后|接着|并且", text, re.I):
+        return
+    verbs = re.findall(r"缩小|放大|\b(?:shrink|enlarge)\b", text, re.I)
+    if len(verbs) != 1 or not re.search(
+            r"(?:缩小|放大)(?:一点(?:儿)?|一些|很多)|\b(?:a little|a bit|slightly|moderately|a lot)\b", text, re.I):
+        return
+    branches = schema["$defs"]["SceneEditIntent"]["anyOf"]
+    branches[:] = [b for b in branches if b["properties"][FIELDS["operation"]].get("const") != "scale"
+                   or FIELDS["scale_amount"] in b["properties"]]
+
+
 def constrain_landing_basis(schema, instruction, *, compact):
     """Require the declared basis when a single measured endpoint names it."""
     from ..contracts.measured_length import LENGTH
