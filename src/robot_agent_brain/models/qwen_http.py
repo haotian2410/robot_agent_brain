@@ -356,6 +356,11 @@ def _repair_live_scene_edit_quantity(value, instruction, catalog):
             entity["count"] = 1
             entity["all_available"] = True
             entity["select_count_from_candidates"] = False
+        elif count == 1 and not re.search(r"任选|随便选|任意|\bany (?:one|single)\b", scoped):
+            # A count of one identifies no particular instance. Preserve
+            # normal grounding (including descriptive filters and ties).
+            entity.update(count=1, quantity_mode="single", all_available=False,
+                          select_count_from_candidates=False)
         else:
             entity["count"] = count
             entity["all_available"] = False

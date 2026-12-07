@@ -374,7 +374,8 @@ def test_live_candidate_pool_extreme_remains_a_single_result_selector():
     assert repaired["scene_edit"]["entities"][0]["quantity_mode"] == "candidate_pool"
 
 
-def test_unspecified_single_does_not_turn_into_an_arbitrary_first_match():
+@pytest.mark.parametrize("instruction", ["Delete a rubiks_cube", "Delete one rubiks_cube", "删掉一个魔方"])
+def test_unspecified_single_does_not_turn_into_an_arbitrary_first_match(instruction):
     catalog = SimpleNamespace(models=[SimpleNamespace(
         asset_key="model:1", name="rubiks_cube", aliases=["魔方"], category="object"
     )])
@@ -384,8 +385,9 @@ def test_unspecified_single_does_not_turn_into_an_arbitrary_first_match():
         "relations": [],
         "operations": [{"operation": "remove", "target": "cube"}],
     }}
-    repaired = _repair_live_scene_edit_quantity(value, "Delete a rubiks_cube", catalog)
+    repaired = _repair_live_scene_edit_quantity(value, instruction, catalog)
     assert repaired["scene_edit"]["entities"][0]["quantity_mode"] == "single"
+    assert not repaired["scene_edit"]["entities"][0].get("select_count_from_candidates")
 
 
 def test_explicit_instance_delete_does_not_cross_match_another_semantic():
