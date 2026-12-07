@@ -199,6 +199,11 @@ def test_layout_members_roundtrip_and_explicit_lifecycle_hint():
     expanded=decode(compact)
     assert expanded['arrangement_spec']['members'][0]['color']=='blue'
     assert operation_hint('把已有物体排成一行')=='rearrange'
+    assert operation_hint('将这些球按三列两行摆放', has_scene=True)=='rearrange'
+    assert operation_hint('最后只把两个杯子排成一列', has_scene=True)=='rearrange'
+    assert operation_hint('把四个杯子按2行2列摆放', has_scene=True)=='rearrange'
+    assert operation_hint('新增四个杯子按2行2列摆放', has_scene=True) is None
+    assert operation_hint('把四个杯子按2行2列摆放', has_scene=False) is None
     assert operation_hint('Rearrange the objects in a circle')=='rearrange'
     assert operation_hint('新增物体并排成一行') is None
 
@@ -271,6 +276,9 @@ def test_other_noun_cannot_apply_exclusion_to_an_unrelated_subject():
     ('把两个物体沿桌面前后方向排列','y',True),
     ('把最左边的两个物体从前到后排列','y',False),
     ('Arrange the objects from right to left','x',True),
+    ('让它们一前一后排成一列','y',True),
+    ('把两个杯子一左一右地摆成一行','x',True),
+    ('请找出一前一后的两个杯子',None,False),
 ])
 def test_ordering_axis_is_not_member_selection(text,axis,order_only):
     from robot_agent_brain.semantics.layout_membership import ordering_evidence

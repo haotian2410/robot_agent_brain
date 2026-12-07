@@ -4,14 +4,16 @@ import re
 
 def operation_hint(instruction, *, has_scene=None):
     text = instruction.casefold().strip()
-    layout = re.search(r'排列|排成|排一|排好|摆成|摆一|围成|布成|重排|arrang|organiz', text)
+    count = r'[\d一二两三四五六七八九十百]+'
+    grid = rf'{count}\s*行\s*{count}\s*列|{count}\s*列\s*{count}\s*行'
+    layout = re.search(r'排列|排成|排一|排好|摆成|摆一|围成|布成|重排|arrang|organiz|' + grid, text)
     if not layout:
         return None
     if has_scene is False and not re.search(r'已有|重新|重排|\bexisting\b|\brearrange\b', text):
         return None
     if re.search(r'新增|增加|添加|生成|创建|\b(?:add|create|spawn|generate)\b', text):
         return None  # It may be a mixed task; let D/U retain the phases.
-    if (re.match(r'(?:请|先|再|然后|最后|接着|随后|重新|\s)*(?:把|将|让|使)', text)
+    if (re.match(r'(?:请|先|再|然后|最后|接着|随后|重新|\s)*(?:只|仅)?(?:把|将|让|使)', text)
             or re.search(r'重新(?:排列|摆放)|重排|\brearrange\b|\b(?:arrange|organize)\s+(?:the|them|these|those|all)\b', text)):
         return 'rearrange'
     return None
@@ -37,8 +39,8 @@ def ordering_evidence(instruction):
     """Axis of traversal, distinct from a noun's spatial selection modifier."""
     text = instruction.casefold()
     axes = []
-    patterns = [(r'从(?:左|西)(?:边|侧|方)?到(?:右|东)(?:边|侧|方)?|从(?:右|东)(?:边|侧|方)?到(?:左|西)(?:边|侧|方)?|(?:沿|按)(?:桌面)?(?:左右|东西)(?:方向)?|\b(?:left\s+to\s+right|right\s+to\s+left)\b', 'x'),
-                (r'从(?:前|北)(?:面|侧|方)?到(?:后|南)(?:面|侧|方)?|从(?:后|南)(?:面|侧|方)?到(?:前|北)(?:面|侧|方)?|(?:沿|按)(?:桌面)?(?:前后|南北)(?:方向)?|\b(?:front\s+to\s+back|back\s+to\s+front)\b', 'y')]
+    patterns = [(r'一左一右(?=(?:地|的)?(?:排|摆))|从(?:左|西)(?:边|侧|方)?到(?:右|东)(?:边|侧|方)?|从(?:右|东)(?:边|侧|方)?到(?:左|西)(?:边|侧|方)?|(?:沿|按)(?:桌面)?(?:左右|东西)(?:方向)?|\b(?:left\s+to\s+right|right\s+to\s+left)\b', 'x'),
+                (r'一前一后(?=(?:地|的)?(?:排|摆))|从(?:前|北)(?:面|侧|方)?到(?:后|南)(?:面|侧|方)?|从(?:后|南)(?:面|侧|方)?到(?:前|北)(?:面|侧|方)?|(?:沿|按)(?:桌面)?(?:前后|南北)(?:方向)?|\b(?:front\s+to\s+back|back\s+to\s+front)\b', 'y')]
     for pattern, axis in patterns:
         if re.search(pattern, text):
             axes.append(axis)
