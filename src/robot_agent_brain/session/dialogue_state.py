@@ -180,7 +180,15 @@ class DialogueState(BaseModel):
         data["dialogue_ref"] = False
         data["dialogue_ref_set"] = False
         if exclusion_kind == "all":
-            data.update(quantity_mode="all", all_available=target.all_available or target.count == 1)
+            # A bare complement denotes the entire remaining set. The size of
+            # the previous selection is not a count constraint on its complement.
+            quantified = re.search(
+                r"(?:[0-9]+|[一二两三四五六七八九十百]+)\s*(?:个|件|根|只|把|本)?"
+                r"|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b", noun_phrase, re.I)
+            if quantified:
+                data.update(quantity_mode="all")
+            else:
+                data.update(quantity_mode="all", count=1, all_available=True, select_count_from_candidates=False)
         replacement = type(target).model_validate(data)
         entities = [replacement if entity.entity_id == target.entity_id else entity
                     for entity in payload_entities]

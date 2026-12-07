@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .task_intent import TaskIntent, TaskEntity, Direction, MotionScale
-from .spatial import PlacementHint, SpatialRelation, TabletopRegion
+from .spatial import TABLETOP_REGIONS, PlacementHint, SpatialRelation, TabletopRegion
 from .robot_setup import RobotSetupRequest, RobotAssetSwitchRequest
 from ..semantics.scene_references import CanonicalReference
 from .scene_edit_rules import (
@@ -55,7 +55,7 @@ class PlacementGoal(BaseModel):
         "on", "inside", "near", "left_of", "right_of", "front_of", "behind",
     ]
     reference: str = Field(min_length=1)
-    region: str | None = None
+    region: Literal[*TABLETOP_REGIONS, "center"] | None = None
     offset: PlacementOffset | None = None
 
 
@@ -204,7 +204,12 @@ class SceneEditIntent(BaseModel):
             values["placement_offset"] = goal["offset"]
         values["relation"] = goal.get("relation")
         values["reference"] = goal.get("reference")
-        if goal.get("region") is not None:
+        if goal.get("region") == "center":
+            if (goal.get("relation") != "on" or values.get("placement_region") is not None
+                    or values.get("placement_hint") not in (None, "center")):
+                raise ValueError("scene_edit_placement_goal_conflict")
+            values["placement_hint"] = "center"
+        elif goal.get("region") is not None:
             if values.get("placement_region") not in (None, goal["region"]):
                 raise ValueError("scene_edit_placement_goal_conflict")
             values["placement_region"] = goal["region"]

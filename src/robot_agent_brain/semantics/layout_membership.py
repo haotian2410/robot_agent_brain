@@ -29,7 +29,7 @@ def whole_focus_layout(request):
             not (request.scene_context.get("focus_markers") or {}).get("dialogue_ref_set")):
         return False
     text = request.instruction.partition(" [dialogue_")[0].casefold()
-    bare = re.search(r"(?:把|将)(?:它们|他们|她们)(?=按|排|摆|围|拼|布)"
+    bare = re.search(r"(?:把|将)(?:它们|他们|她们|(?:这|那)些(?:物体|对象|物件))(?=按|排|摆|围|拼|布)"
                      r"|\b(?:arrange|rearrange|organize)\s+them(?=\s+(?:in|into|as|on|around|by)\b|[.!?]?$)", text)
     qualified = re.search(r"其中|只选|排除|除了|\b(?:only|except|excluding|subset|among|which|whose)\b", text)
     return bool(bare and not qualified)

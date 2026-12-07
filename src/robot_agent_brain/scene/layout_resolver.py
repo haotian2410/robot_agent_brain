@@ -370,7 +370,9 @@ class LayoutResolver:
                 xy = [origin_low[axis] + value * (origin_high[axis] - origin_low[axis])
                       for axis, value in enumerate((slot.u, slot.v))]
             else:
+                # Regular slots describe footprint centers, independent of mesh origin.
                 xy = [center[axis] + (value - .5) * spans[axis]
+                      - (sizes[index][0][axis] + sizes[index][1][axis]) / 2
                       for axis, value in enumerate((slot.u, slot.v))]
             identifier = instance_ids[index] if rearranging else manager.next_scene_object_id + index
             pose = facts.support_transform(model, support, scene, x=xy[0], y=xy[1],

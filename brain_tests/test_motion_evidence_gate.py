@@ -187,3 +187,42 @@ def test_single_explicit_endpoint_requires_the_grounded_basis(word, basis, compa
     if basis:
         measure = definition["properties"]["me" if compact else "measurement"]
         assert measure["properties"]["fd" if compact else "field"]["const"] == "placement_offset"
+        assert measure["properties"]["qp" if compact else "phrase"]["const"] == "五厘米"
+        assert measure["properties"]["vl" if compact else "value"]["const"] == 5
+
+
+@pytest.mark.parametrize("direction,accepted", [("front", True), ("right", False)])
+def test_collective_translation_binds_one_measure_to_distinct_subjects(direction, accepted):
+    edit = SceneEditPlan(
+        entities=[dict(entity_id=n, semantic_name=n, category="object") for n in ("pen", "mug")],
+        operations=[SceneEditIntent(operation="translate", target=n, direction=d, distance_m=.03)
+                    for n,d in [("pen","front"),("mug",direction)]])
+    text = "把钢笔和杯子一起向前移动三厘米 [dialogue_ref_set=pen,mug]"
+    if not accepted:
+        with pytest.raises(ValueError, match="motion_clause_binding_ambiguous"):
+            normalize_scene_motion(text, edit)
+        return
+    result = normalize_scene_motion(text, edit)
+    assert [op.measurement.operation_id for op in result.operations] == ["op-1","op-2"]
+    assert [op.distance_m for op in result.operations] == [.03,.03]
+
+
+def test_separate_distance_qualifier_requires_offset_on_each_relative_edit_branch():
+    from robot_agent_brain.models.request_schema import constrain_landing_basis
+    from robot_agent_brain.models.understanding_wire import compact_schema
+    schema = compact_schema()
+    constrain_landing_basis(schema, "在圆柱左边增加方块，两者中心相隔五厘米", compact=True)
+    edits = [b for b in schema["$defs"]["SceneEditIntent"]["anyOf"]
+             if b["properties"]["op"].get("const") in {"move_relative", "add"}]
+    assert edits and all({"pe", "rl", "rf"} <= set(b["required"]) for b in edits)
+    assert all("pe" in b["properties"] for b in edits)
+
+
+def test_whole_clause_measure_may_include_leading_sequence_connective():
+    text = "接着把笔和杯子一起向右移五厘米"
+    entities = [dict(entity_id=n, semantic_name=n, category="object") for n in ("pen","mug")]
+    edit = SceneEditPlan(entities=entities, operations=[
+        SceneEditIntent(operation="translate", target=n, direction="right", measurement={
+            "operation_id": f"op-{i}", "field":"distance_m", "value":5, "unit":"cm",
+            "clause":text, "phrase":"五厘米"}) for i,n in enumerate(("pen","mug"),1)])
+    assert [op.distance_m for op in normalize_scene_motion(text, edit).operations] == [.05,.05]

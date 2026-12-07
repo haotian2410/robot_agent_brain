@@ -101,8 +101,12 @@ def test_catalog_only_once_and_revision_matches():
     payload = json.loads(stage.content)
     assert "asset_catalog" not in payload
     assert payload["catalog_revision"] == catalog.revision
-    assert stage.prompt.count("- model:1 |") == 1
-    assert "scalable=False" in stage.prompt and "scale_range=(1.0, 1.0)" in stage.prompt
+    header = next(line for line in stage.prompt.splitlines() if line.startswith("下列资产逐行按此列序读取："))
+    rows = [json.loads(line) for line in stage.prompt.splitlines() if line.startswith('["model:1",')]
+    assert len(rows) == 1
+    row = dict(zip(header.split("：", 1)[1].split(","), rows[0], strict=True))
+    assert row["semantic_name"] == "apple" and row["selectable_for_add"] is True
+    assert row["scalable"] is False and row["scale_range"] == [1.0, 1.0]
     assert request.asset_catalog == catalog
 
 

@@ -642,7 +642,7 @@ class QwenHTTPProvider:
             assets, aliases=aliases, registered_profiles=registered_profiles)
         self.asset_catalog_prompt, self.asset_catalog_sha256 = build_asset_catalog_prompt(
             self.asset_catalog_snapshot, aliases=aliases, snapshot=self.asset_catalog_snapshot,
-            registered_profiles=registered_profiles)
+            registered_profiles=registered_profiles, compact=self.understanding_wire_format == "compact_v1")
 
     def begin_turn(self, request_id: str) -> None:
         """Scope the raw model evidence to one turn.
@@ -699,12 +699,25 @@ class QwenHTTPProvider:
             if request.layout_order_only or whole_focus_layout(request):
                 relation_key = "ls" if compact else "selection_relations"
                 schema["$defs"]["ArrangementSpec"]["properties"][relation_key] = {"type": "array", "const": [], "maxItems": 0}
+            counts = request.scene_context.get("focused_member_counts") or {}
+            if whole_focus_layout(request) and counts:
+                # Use the actual selected instances, including mixed asset types.
+                items = {"mode": "counts", "assets": [{"alias": name, "count": count} for name,count in counts.items()],
+                         "requested_count": sum(counts.values()), "count_mode": "exact"}
+                if compact:
+                    from .understanding_wire import FIELDS
+                    items = {FIELDS[k]: ([{FIELDS[a]: b for a,b in member.items()} for member in val]
+                                          if k == "assets" else val) for k,val in items.items()}
+                schema["$defs"]["ArrangementSpec"]["properties"]["it" if compact else "items"] = {"const": items}
             if request.layout_order_hint and compact:
                 for branch in schema["$defs"]["ArrangementPattern"].get("anyOf", []):
                     if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
                         branch["properties"]["ax"] = {"type": "string", "const": request.layout_order_hint}
                         branch["required"] = list(dict.fromkeys([*branch.get("required", []), "ax"]))
         prompt = compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT
+        if request.scene_context.get("focused_member_counts"):
+            payload["group_binding"] = {"members_by_semantic_name": request.scene_context["focused_member_counts"],
+                "rule": "对整组共同编辑时，每种语义名分别建立实体，并各自引用对应的完整焦点子集。同一位移适用于每个目标，不要将多个资产名拼接成一个名称。"}
         prompt += self.asset_catalog_prompt
         if request.scene_context.get("task_recipes"):
             from .prompts import cooperative_understanding_rules
@@ -910,7 +923,9 @@ class QwenHTTPProvider:
                 code = "vision_output_schema_invalid"
             else:
                 code = "semantic_protocol_error" if text.startswith(semantic_prefixes) else "provider_error"
-            if text in {"motion_distance_evidence_missing", "motion_clause_binding_ambiguous"}:
+            if text in {"motion_distance_evidence_missing", "motion_clause_binding_ambiguous",
+                        "placement_offset_evidence_missing", "placement_offset_basis_mismatch",
+                        "placement_offset_reference_conflict", "measurement_binding_mismatch"}:
                 code = text
             if code == "semantic_protocol_error":
                 record["status"] = "rejected"
@@ -1308,6 +1323,11 @@ class QwenHTTPProvider:
                 attempt.update(call=dict(self.calls[-1]) if self.calls else {},
                                response=self.last_raw_text.get("task_decomposition"))
             if isinstance(plan, str):
+                # An isolated anaphoric clause can go through normal semantic
+                # grounding. U still clarifies if the actual binding is ambiguous.
+                if (not cursor and request.scene_context.get("reference_context")
+                        and not re.search(r"[,，;；。](?=.)|然后|并(?:把|将|且)|再把|接着|随后|同时|(?:却|但|且)(?:要|必须)|\b(?:then|but|and)\b", text.strip(), re.I)):
+                    return None
                 raise DecompositionClarification(plan)
             for step, (start, end) in zip(plan.steps, spans):
                 accepted.append(step)

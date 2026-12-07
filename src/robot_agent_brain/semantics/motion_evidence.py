@@ -102,11 +102,22 @@ def motion_bindings(instruction, operations, kind_field):
              if getattr(op, kind_field) in {"move", "translate"}]
     if not moves:
         return {}
+    # Python appends dialogue metadata after the user clause. Its comma-separated
+    # entity names are not additional movement clauses or evidence of a length.
+    instruction = instruction.partition(" [dialogue_")[0]
     clauses = [s.strip() for s in _CLAUSE_BREAK.split(instruction) if s.strip()]
     # When D/U supplies one clause per operation, lengths on other
     # operations (for example a landing endpoint) belong to their own slots.
     movement_clauses = [clauses[i] for i, _ in moves] if len(clauses) == len(operations) else clauses
     measured = [c for c in movement_clauses if LENGTH.search(c) or _AMPLITUDE.search(c)]
+    # A single collective translation supplies one distance to distinct objects.
+    spans = _extract_motion_spans(instruction, allow_axes=True)
+    shared = (kind_field == "operation" and len(moves) == len(operations) > 1
+              and len(clauses) == len(measured) == len(spans) == 1
+              and re.search(r"一起|一同|共同|同时|\btogether\b", clauses[0], re.I)
+              and len({op.target for _, op in moves}) == len(moves)
+              and len({op.coordinate_frame for _, op in moves}) == 1
+              and all(op.direction == spans[0].direction for _, op in moves))
     result = {}
     last_start = -1
     used_clauses = set()
@@ -116,7 +127,8 @@ def motion_bindings(instruction, operations, kind_field):
         if qty is not None:
             qty.verify_binding(instruction, operation_id, "distance_m")
             candidates = [clauses[i]] if len(clauses) == len(operations) else measured
-            matching = [c for c in candidates if qty.clause in c]
+            matching = [c for c in candidates if qty.clause in c or (
+                len(clauses) == 1 and qty.clause.strip() == instruction.strip() and c in qty.clause)]
             if len(matching) != 1:
                 raise ValueError("motion_clause_binding_ambiguous")
             local = matching[0]
@@ -125,9 +137,9 @@ def motion_bindings(instruction, operations, kind_field):
         else:
             if not measured:
                 raise ValueError("motion_distance_evidence_missing")
-            if len(measured) != len(moves):
+            if not shared and len(measured) != len(moves):
                 raise ValueError("motion_clause_binding_ambiguous")
-            local = measured[idx]
+            local = measured[0 if shared else idx]
             matches = list(LENGTH.finditer(local))
             if len(matches) > 1:
                 raise ValueError("motion_clause_binding_ambiguous")
@@ -137,7 +149,7 @@ def motion_bindings(instruction, operations, kind_field):
                                      phrase=m[0], value=number(m["number"].lower()), unit=ALIASES[m["unit"].lower()])
         used_clauses.add(local)
         if qty is not None:
-            start = instruction.find(qty.clause, last_start + 1)
+            start = instruction.find(qty.clause, 0 if shared else last_start + 1)
             if start < last_start or start < 0:
                 raise ValueError("measurement_binding_mismatch")
             last_start = start

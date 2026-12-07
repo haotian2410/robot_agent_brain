@@ -456,6 +456,12 @@ class BrainPipeline:
             r"\[(dialogue_ref_set|dialogue_ref)=([^\]]+)\]", provider_instruction[len(instruction):])}
         if markers:
             scene_context["focus_markers"] = markers
+            if markers.get("dialogue_ref_set"):
+                from collections import Counter
+                focus_ids = set(dialogue.last_entity_ids)
+                scene_context["focused_member_counts"] = dict(Counter(
+                    obj["semantic_name"] for obj in scene_context["objects"]
+                    if obj["object_id"] in focus_ids and obj["semantic_name"] in markers["dialogue_ref_set"]))
         if mode_context is not None:
             scene_context["robot_mode"] = mode_context
         if original_context is not None:

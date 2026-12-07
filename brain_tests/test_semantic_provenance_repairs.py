@@ -403,3 +403,77 @@ def test_qualitative_scale_has_no_invented_numeric_factor(instruction, qualitati
               if b["properties"]["op"].get("const") == "scale"]
     assert any("sa" in fields for fields in scales)
     assert any("sx" in fields for fields in scales) is not qualitative_only
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("在黄色测试零件左边加一个蓝色测试零件", "黄色"),
+    ("Add a blue arbitrary_part to the left of the yellow arbitrary_part", "yellow"),
+])
+def test_relative_add_preserves_different_colours_on_two_roles_of_same_asset(text, expected):
+    entities = [TaskEntity(entity_id=role, semantic_name="arbitrary_part", category="object")
+                for role in ("anchor", "new")]
+    edit = SceneEditPlan(entities=entities, operations=[
+        SceneEditIntent(operation="add", target="new", relation="left_of", reference="anchor")])
+    turn = BrainTurn(status="accepted", turn_kind="scene_edit", instruction="add", scene_edit=edit)
+    request = TaskUnderstandingRequest(instruction=text, asset_catalog=catalog())
+    result, _ = preserve_edit_colors(turn, request)
+    assert result.scene_edit.entities[0].color == expected
+    assert result.scene_edit.operations[0].properties == {"color": "#0000FF"}
+    assert not edit.operations[0].properties
+
+
+def test_demo_colour_filters_the_subject_without_becoming_the_new_colour():
+    edit = SceneEditPlan(entities=[TaskEntity(entity_id="p", semantic_name="arbitrary_part", category="object")],
+                         operations=[SceneEditIntent(operation="update_properties", target="p",
+                                                     properties={"color": "green"})])
+    turn = BrainTurn(status="accepted", turn_kind="scene_edit", instruction="edit", scene_edit=edit)
+    result, _ = preserve_edit_colors(turn, TaskUnderstandingRequest(instruction="把黄色的那个改绿", asset_catalog=catalog()))
+    assert result.scene_edit.entities[0].color == "黄色"
+    assert result.scene_edit.operations[0].properties == {"color": "green"}
+
+
+def test_unquantified_complement_does_not_reuse_focus_cardinality():
+    from robot_agent_brain.contracts.turn import SceneEditPlan
+    target = TaskEntity(entity_id="a", semantic_name="apple", category="fruit", count=2, select_count_from_candidates=True)
+    edit = SceneEditPlan(entities=[target], operations=[SceneEditIntent(operation="remove", target="a")])
+    turn = BrainTurn(status="accepted", turn_kind="scene_edit", instruction="删除其余的苹果", scene_edit=edit)
+    result = DialogueState(last_entity_ids=[1,3]).apply_exclusions(turn, mixed_scene(), aliases={"苹果":"apple"})
+    selected = result.scene_edit.entities[0]
+    assert selected.exclude_scene_object_ids == [1, 3] and selected.all_available
+    assert not selected.select_count_from_candidates
+
+
+def test_regular_grid_aligns_world_footprint_centers_across_asset_types():
+    from robot_agent_brain.scene.scene_graph import world_transform
+    scene, base, editor = setup(.26)
+    # Deliberately shift the banana mesh relative to its Transform origin.
+    models = editor.assets._views
+    key, banana = next((key, asset) for key, asset in models.items() if asset.semantic_name == "banana")
+    models[key] = banana.model_copy(update={
+        attr: (getattr(banana, attr)[0] + .04, *getattr(banana, attr)[1:])
+        for attr in ("local_aabb_min_m", "local_aabb_max_m")})
+    spec = ArrangementSpec.model_validate({**base.model_dump(), "items": {
+        "mode":"counts", "assets": [{"alias":"apple","count":3},{"alias":"banana","count":3}], "requested_count":6}})
+    result = editor.layout_result(spec, plan_arrangement(spec), scene)
+    final = SceneManager(scene).apply_patch(result.patch)
+    facts = editor._facts(None)
+    centers = []
+    for identifier in result.created_object_ids:
+        obj = SceneIndex(final).object(identifier)
+        lo, hi = facts.bounds(facts.asset(obj, final), world_transform(final, identifier))
+        centers.append(tuple(round((lo[j] + hi[j]) / 2, 6) for j in (0, 1)))
+    assert len({x for x,y in centers}) == 3 and len({y for x,y in centers}) == 2
+
+
+def test_nested_center_goal_round_trip_and_conflicting_region():
+    op = SceneEditIntent(operation="move_relative", target="subject", placement_goal={
+        "reference":"table", "relation":"on", "region":"center"})
+    assert op.placement_hint == "center" and op.placement_region is None
+    assert SceneEditIntent.model_validate(op.model_dump()) == op
+    from robot_agent_brain.models.understanding_wire import decode
+    compact = compact_edit(wire_entity())
+    compact["se"]["o"] = [{"op": "move_relative", "t":"a", "pl":{"rl":"on","rf":"table","re":"center"}}]
+    decoded = decode(compact)["scene_edit"]["operations"][0]
+    assert SceneEditIntent.model_validate(decoded).placement_hint == "center"
+    with pytest.raises(ValueError, match="placement_goal_conflict"):
+        SceneEditIntent.model_validate({**op.model_dump(), "placement_region":"left_half"})

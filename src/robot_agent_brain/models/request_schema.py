@@ -43,7 +43,7 @@ def constrain_qualitative_scale(schema, instruction):
 
 def constrain_landing_basis(schema, instruction, *, compact):
     """Require the declared basis when a single measured endpoint names it."""
-    from ..contracts.measured_length import LENGTH
+    from ..contracts.measured_length import ALIASES, LENGTH, number
     from ..semantics.motion_evidence import explicit_distance_basis, landing_quantities
     if len(list(LENGTH.finditer(instruction))) != 1:
         return
@@ -57,9 +57,39 @@ def constrain_landing_basis(schema, instruction, *, compact):
         definition = schema["$defs"]["PlacementOffset"]
         measure = deepcopy(schema["$defs"]["MeasuredLength"])
         measure["properties"]["fd" if compact else "field"] = {"type": "string", "const": "placement_offset"}
+        # A quantity quote is just the number and unit. Its surrounding
+        # placement semantics remain available in the separate clause field.
+        measure["properties"]["qp" if compact else "phrase"] = {"type": "string", "const": q[0]}
+        measure["properties"]["vl" if compact else "value"] = {"type": "number", "const": number(q["number"].lower())}
+        measure["properties"]["un" if compact else "unit"] = {"type": "string", "const": ALIASES[q["unit"].lower()]}
         definition["properties"]["me" if compact else "measurement"] = measure
         definition["properties"][key] = {"type": "string", "const": basis}
         definition["required"] = list(dict.fromkeys([*definition.get("required", []), key]))
+        # An endpoint followed by a distance-only qualifier is one placement.
+        # Restrict just its relative add/move grammar; multi-action requests
+        # can still attach separate evidence to the relevant operation.
+        parts = [part.strip() for part in re.split(r"[,，;；。]|然后|接着|\bthen\b", instruction, flags=re.I)
+                 if part.strip()]
+        distance_qualifier = (len(parts) == 2 and q[0] in parts[1] and explicit_distance_basis(parts[1])
+                              and re.search(r"左|右|前面|前方|后面|后方|\b(?:left|right|behind|front)\b",
+                                            parts[0], re.I))
+        if compact and distance_qualifier and not re.search(
+                r"加|删|移|放|旋转|改|染|缩放|抓|\b(?:add|delete|move|put|turn|rotate|paint|place)\b", parts[1], re.I):
+            branches = schema["$defs"]["SceneEditIntent"]["anyOf"]
+            kept = []
+            for branch in branches:
+                props = branch["properties"]
+                if props["op"].get("const") in {"add", "move_relative"}:
+                    # Use the flat, paired representation here. Keeping an
+                    # unqualified add branch would let the grammar omit the
+                    # landing and place its relation on selection by mistake.
+                    if "rl" not in props or props["rl"].get("const") == "on":
+                        continue
+                    props["rl"] = {"type":"string", "enum":["left_of", "right_of", "front_of", "behind"]}
+                    branch["required"] = list(dict.fromkeys([*branch["required"], "pe"]))
+                    props.pop("pl", None)
+                kept.append(branch)
+            branches[:] = kept
 
 
 def reference_schema(schema, instruction, *, compact, focus=None, markers=None):

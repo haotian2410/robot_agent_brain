@@ -209,3 +209,12 @@ def test_source_validation_rejects_skipped_negation_or_quantity(original, quoted
     cursor = original.index("，" if "，" in original else ",")
     with pytest.raises(ValueError, match="decomposition_source_mismatch"):
         source_spans(original, [Subtask(kind="scene_edit", instruction=quoted)], cursor)
+
+
+def test_decomposition_defers_single_focus_question_to_grounding():
+    client, requests = provider(httpx.Response(200, json={"choices": [{"message": {
+        "content": '{"question":"你指的是哪个物体？"}'}, "finish_reason": "stop"}]}))
+    request = TaskDecompositionRequest(instruction="删除另一个零件", scene_context={
+        "reference_context": "[dialogue_exclude=part]"})
+    assert client.decompose(request) is None
+    assert len(requests) == 1

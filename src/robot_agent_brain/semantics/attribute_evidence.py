@@ -47,6 +47,16 @@ def preserve_edit_colors(turn, request):
     evidence = noun_colors(request.instruction, request.asset_catalog)
     edit = turn.scene_edit
     entities = {entity.entity_id: entity for entity in edit.entities}
+    # A colour demonstrative can qualify the only edit subject without a catalog noun.
+    subjects = {op.target for op in edit.operations if op.operation not in {"add", "replace"}}
+    if len(subjects) == 1:
+        subject = entities.get(next(iter(subjects)))
+        if subject and not evidence.get(subject.semantic_name.casefold()):
+            palette = "|".join(re.escape(k) for k in sorted({*ALIASES, *PALETTE}, key=len, reverse=True))
+            marks = list(re.finditer(r"(?<![a-z])(?P<c>" + palette + r")(?:的(?:那|这)(?:一)?个|\s+one\b)", request.instruction, re.I))
+            if len(marks) == 1 and not any(op.reference for op in edit.operations):
+                m = marks[0]
+                evidence[subject.semantic_name.casefold()] = [dict(modifier=m["c"], color=ColorResolver.resolve(m["c"]), text=m[0], start=m.start(), end=m.end())]
     operations = []
     applied = []
     # Bind a noun modifier to an existing entity only when both its semantic
@@ -87,6 +97,24 @@ def preserve_edit_colors(turn, request):
         if not colors:
             operations.append(operation)
             continue
+        if operation.operation == 'add' and len(colors) > 1 and len(edit.operations) == 1:
+            # In a relative add, only noun modifiers in the object of the add verb
+            # can describe the created instance. Earlier mentions qualify its anchor.
+            verb = list(re.finditer(r'添加|增加|新增|加|\b(?:add|create)\b', request.instruction, re.I))
+            if len(verb) == 1 and operation.reference and operation.reference != identifier:
+                following = [item for item in mentions if item['start'] >= verb[0].end()]
+                preceding = [item for item in mentions if item['end'] <= verb[0].start()]
+                ref = entities.get(operation.reference)
+                if len(following) == 2 and not preceding:
+                    connective = request.instruction[following[0]['end']:following[1]['start']]
+                    if re.fullmatch(r"\s*(?:(?:to|on) the (?:left|right) of|beside|near|next to|behind|in front of)\s+(?:the\s+)?", connective, re.I):
+                        following, preceding = following[:1], following[1:]
+                if len(following) == len(preceding) == 1 and ref and ref.semantic_name == entity.semantic_name:
+                    mentions, colors = following, {following[0]['color']}
+                    if ref.color and ColorResolver.resolve(ref.color) != preceding[0]['color']:
+                        raise BrainError('task_understanding_attribute_conflict', 'understanding', '参照物颜色冲突')
+                    entities[ref.entity_id] = type(ref).model_validate({**ref.model_dump(), 'color':preceding[0]['modifier']})
+                    applied.append({'entity_id':ref.entity_id,'field':'selection_color','source':'reference_noun_modifier','evidence':preceding})
         current = operation.properties.get('color') if operation.operation == 'add' else entity.color
         if current is None and operation.operation == 'add':
             current = entity.color
