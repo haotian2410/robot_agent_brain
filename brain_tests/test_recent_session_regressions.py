@@ -39,10 +39,11 @@ def test_relative_layout_candidate_and_collision_share_clearance(relation, sign)
     from robot_agent_brain.scene.editor import SceneEditor
     assets, scene = fixture()
     editor = SceneEditor(assets)
-    result = editor._placement(assets.resolve('basket'), scene, scene.objects[1],
+    model = assets.resolve('basket')
+    result = next(editor._placements(model, scene, scene.objects[1],
         SceneEditIntent(operation='add', target='new', relation=relation, reference='basket'),
-        LayoutDefaults(table_object_id=0, robot_object_id=99, clearance_m=.04), 2)
-    assert result[0] == pytest.approx(sign*(.2 + .2*editor.layout.clearance_ratio))
+        LayoutDefaults(table_object_id=0, robot_object_id=99, clearance_m=.04), 2, model.edit_placement_quaternion, .05))
+    assert result[0] == pytest.approx(sign*(.2 + .05))
     assert result[1] == pytest.approx(0)
 
 

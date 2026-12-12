@@ -77,7 +77,6 @@ class FinalModelsLibraryAdapter:
                 display_name_chinese = semantic.get("object_name_Chinese")
                 can_place = semantic.get("can_place", True)
                 placement_quat_raw = data.get("geometric_properties", {}).get("placement_quaternion_xyzw")
-                placement_quaternion_xyzw = tuple(placement_quat_raw) if placement_quat_raw else None
                 no_display = index.get("no_display", {}).get(str(identifier), False)
                 view = BrainAssetView(
                     **geometry.model_dump(), library_asset_id=identifier,
@@ -91,7 +90,7 @@ class FinalModelsLibraryAdapter:
                     grasp_properties=data.get("grasp_properties", {}),
                     display_name_chinese=display_name_chinese,
                     can_place=can_place,
-                    placement_quaternion_xyzw=placement_quaternion_xyzw,
+                    placement_quaternion_xyzw=placement_quat_raw,
                     no_display=no_display,
                 )
                 self._assets[key] = view

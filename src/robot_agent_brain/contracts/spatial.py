@@ -15,7 +15,7 @@ PLACEMENT_TARGET_KINDS: tuple[str, ...] = (
 )
 PlacementTargetKind = Literal[*PLACEMENT_TARGET_KINDS]
 # ``center`` is a hard constraint; ``any`` permits deterministic grid search.
-PLACEMENT_HINTS: tuple[str, ...] = ("center", "any")
+PLACEMENT_HINTS: tuple[str, ...] = ("center", "any", "touching")
 PlacementHint = Literal[*PLACEMENT_HINTS]
 
 

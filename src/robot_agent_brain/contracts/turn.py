@@ -228,6 +228,9 @@ class SceneEditIntent(BaseModel):
     @model_validator(mode="after")
     def paired_relation(self):
         import math
+        if self.placement_hint == "touching" and (self.operation != "add" or self.placement_offset
+                or self.relation not in {"near", "left_of", "right_of", "front_of", "behind"}):
+            raise ValueError("scene_edit_touching_requires_planar_add")
         if self.placement_offset and (self.operation not in {"add", "move_relative", "update"}
                 or self.relation not in {"left_of","right_of","front_of","behind","above","below"}
                 or self.placement_region or not self.reference):

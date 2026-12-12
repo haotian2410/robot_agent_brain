@@ -14,10 +14,10 @@ IDENTITY = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
 
 
 def make_object(identifier, name, reference, position, *, category=None, support=None, driver=None,
-                asset_type=None, force_override_color=None):
+                asset_type=None, force_override_color=None, quaternion=(0., 0., 0., 1.)):
     components = [
         SceneComponent(component_type="Transform", properties={
-            "position": list(position), "quaternion_xyzw": [0, 0, 0, 1],
+            "position": list(position), "quaternion_xyzw": list(quaternion),
             "scale": [1, 1, 1], "parent": None}),
         SceneComponent(component_type="MetadataRef", properties={"path": reference, **({"type": asset_type} if asset_type else {})}),
     ]

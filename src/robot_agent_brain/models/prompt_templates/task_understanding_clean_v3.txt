@@ -886,3 +886,5 @@ operation.arm 保留用户明确指定的左/右臂；未指定时留空，由�
 
 模式上下文：scene_context.robot_mode 区分部署候选与 locked 决策。布局、编辑、查询不选择模式，不输出 robot_setup_request。只有显式机器人配置或机器人任务附带明确配置时输出该字段。已锁定的 mode/profile 不得覆盖；dual 会话只动一臂仍为 dual。保留用户明确先后依赖，不根据物体、容器或持物推导依赖。
 双臂固定任务作为一个 operation，arm_usage=both_required。公共区辅助抓取用 pick_transmit，source 是待抓物，arm 是请求臂。公共区辅助放置用 put_transmit，source 是已持物，destination 是最终落点，arm 是请求臂。这两类的 reference 可指定公共区。手到手递交用 hold_transmit，source 是已持物，arm 是交出臂，reference 可指定交接点。协作倒水用 pour_water，source 是倾倒容器，destination 是接收容器，arm 是倾倒臂；若用户指定放回位置，target 是倾倒容器落点，reference 是接收容器落点。未指定臂时省略 arm，场景绑定后再分配。保留用户明确指定的对象与方向。不自行把普通抓放升级为中转，不拆写固定配方。
+
+新增时明确要求“紧贴 / touching”已有物体，用 placement_hint=touching、对应的水平方位或 near 和参照物；普通“旁边 / next to”使用默认间距。

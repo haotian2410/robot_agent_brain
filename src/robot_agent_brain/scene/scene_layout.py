@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import math
 
 from .geometry import as_world, world_bounds, world_corners
-from .scene_graph import WorldTransform, apply, inverse
+from .scene_graph import WorldTransform, apply, inverse, multiply
 from .layout_geometry import ContainerInteriorGeometry
 
 
@@ -95,7 +95,7 @@ class SceneLayoutPolicy:
 
     def surface_candidates(self, reference, reference_model, object_model, object_transform=None,
                            *, region=None, center_only=False, grid_size=None, workspace_min=None,
-                           workspace_max=None):
+                           workspace_max=None, prefer_full_region=False):
         """Deterministic 2-D candidates on a support surface.
 
         Candidates are generated in the reference world AABB (rather than a
@@ -162,6 +162,16 @@ class SceneLayoutPolicy:
                              low_y + (high_y - low_y) * iy / (n - 1))
                     if point not in points:
                         points.append(point)
+        if region and prefer_full_region:
+            # Prefer an object wholly within the requested half/quadrant. The
+            # centre-based region remains usable when a wide prop straddles it.
+            def crosses_midline(point):
+                x, y = point
+                return (("left" in region and x + half_x > mid_x + 1e-9)
+                        or ("right" in region and x - half_x < mid_x - 1e-9)
+                        or ("front" in region and y - half_y < mid_y - 1e-9)
+                        or ("back" in region and y + half_y > mid_y + 1e-9))
+            points.sort(key=crosses_midline)
         z = ref_max[2] - obj_min[2]
         return [WorldTransform((point[0] - obj_center[0], point[1] - obj_center[1], z), world.linear)
                 for point in points]
@@ -184,13 +194,19 @@ class SceneLayoutPolicy:
         return result
 
     @staticmethod
-    def inside_candidates(reference, object_model, object_transform, interior: ContainerInteriorGeometry):
+    def inside_candidates(reference, object_model, object_transform, interior: ContainerInteriorGeometry,
+                          *, align_spawn_to_floor=False):
         """Build center/quarter-point candidates in the verified local interior."""
         reference = as_world(reference)
         world = as_world(object_transform)
         low, high = interior.interior_aabb_min_m, interior.interior_aabb_max_m
         local_low, local_high = object_model.local_aabb_min_m, object_model.local_aabb_max_m
         object_center = tuple((local_low[i] + local_high[i]) / 2 for i in range(3))
+        # Express the placed footprint in container coordinates. A pitched asset
+        # or scaled container changes the vertical distance from centre to floor.
+        if align_spawn_to_floor:
+            in_container = WorldTransform((0., 0., 0.), multiply(inverse(reference.linear), world.linear))
+            local_low, local_high = world_bounds(object_model, in_container)
         object_height = local_high[2] - local_low[2]
         floor_center_z = interior.floor_z_m + object_height / 2
         center = ((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, floor_center_z)

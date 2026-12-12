@@ -2,7 +2,7 @@
 import math
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 LibraryAssetId = Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)]
@@ -70,6 +70,26 @@ class BrainAssetView(AssetGeometry):
     can_place: bool = True
     placement_quaternion_xyzw: tuple[float, float, float, float] | None = None
     no_display: bool = False
+
+    @field_validator("placement_quaternion_xyzw", mode="before")
+    @classmethod
+    def read_placement_rotation(cls, raw):
+        # Match the asset panel's handling of an absent or malformed orientation.
+        if not isinstance(raw, (tuple, list)) or len(raw) != 4 or not all(
+            type(v) in (int, float) and math.isfinite(v) for v in raw
+        ):
+            return None
+        return raw if any(raw) else None
+
+    @property
+    def edit_placement_quaternion(self):
+        if self.placement_quaternion_xyzw is None:
+            return (0., 0., math.sqrt(.5), math.sqrt(.5))
+        # Normalize for Scene v1 while preserving the OLS rotation.
+        maximum = max(map(abs, self.placement_quaternion_xyzw))
+        scaled = tuple(v / maximum for v in self.placement_quaternion_xyzw)
+        norm = math.hypot(*scaled)
+        return tuple(v / norm for v in scaled)
 
     @model_validator(mode="after")
     def valid_scale_range(self):
