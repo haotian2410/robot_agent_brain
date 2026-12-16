@@ -81,3 +81,18 @@ def test_legacy_digest_stays_strict_and_unknown_versions_fail_closed():
     envelope['digest_version'] = 99
     with pytest.raises(ValueError, match='GRASP_RESTORE_FAILED'):
         for_dispatch(session)
+
+
+@pytest.mark.parametrize("version,snapshot", [
+    (1, {"held_object_id": 8}),
+    (1, {"held_object_id": 7, "arms": {}}),
+    (1, {"held_object_id": 7, "schema_version": 99}),
+    (2, {"held_object_id": 7}),
+])
+def test_unversioned_snapshot_compatibility_only_for_legacy_single_arm(version, snapshot):
+    from robot_agent_brain.session.execution_checkpoint import scene_digest
+    scene = {"value": 1}
+    envelope = {"scene_digest": scene_digest(scene), "digest_version": version, "snapshot": snapshot}
+    session = SimpleNamespace(scene=scene, holding_object=7, execution_checkpoint=envelope)
+    with pytest.raises(ValueError, match="GRASP_RESTORE_FAILED"):
+        for_dispatch(session)
