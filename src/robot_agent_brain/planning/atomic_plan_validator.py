@@ -10,7 +10,7 @@ answer, is the authority -- see ``_pin_placement`` and ``_surface_carry``.
 from __future__ import annotations
 from ..perf_trace import timed
 
-from ..contracts.commands_atomic import (AtomicCommand, AtomicCommandsFile, AtomicSkillName,
+from ..contracts.commands_atomic import (DEFAULT_LINEAR_STROKE_M, AtomicCommand, AtomicCommandsFile, AtomicSkillName,
                                          MoveToParameters, ReleaseParameters)
 from ..contracts.grounded_task import GroundedTask
 from ..contracts.scene import SceneConfig
@@ -90,7 +90,7 @@ class AtomicPlanValidator:
         operations = list(task.operations)
         # One object may appear in several operations ("先把苹果放进篮子，再把它拿出来"),
         # so each object carries the operations that bind it in order and the cursor
-        # advances when an interaction with that object is closed by a retreat.
+        # advances when that object's interaction ends.
         operations_for_object: dict[int, list[int]] = {}
         placement_for_operation: dict[int, object] = {}
         destination_for_operation: dict[int, int] = {}
@@ -128,6 +128,15 @@ class AtomicPlanValidator:
                     if held is None:
                         self.fail("atomic_plan_nothing_pulled",
                                   f"第 {index + 1} 条 {skill.value} 之前没有夹持任何物体")
+                    if operations[last_position].task_type == "pick_and_place":
+                        self.fail("atomic_plan_unrequested_stroke",
+                                  f"抓放操作不包含 {skill.value}；需要改变机构时应有独立的开合操作")
+                    operation = operations[last_position]
+                    if operation.task_type in {"open", "close"}:
+                        distance = operation.distance_m or DEFAULT_LINEAR_STROKE_M
+                        if distance != command.parameters.distance:
+                            pinned[index] = command.model_copy(update={
+                                "parameters": command.parameters.model_copy(update={"distance": distance})})
                     actions[last_position].add(skill.value)
                 continue
             if isinstance(target, str):
@@ -150,11 +159,28 @@ class AtomicPlanValidator:
             if skill is AtomicSkillName.APPROACH:
                 if target in open_interaction:
                     self.fail("atomic_plan_duplicate_approach", f"target {target} 的 approach 尚未被交互消费")
+                # PickAndPlace hands the load from pick + lift straight to the
+                # same operation's destination approach. An explicit source
+                # retreat, when present, already closed the pick below.
+                if (open_interaction.get(held) is AtomicSkillName.PICK
+                        and operations[position].task_type == "pick_and_place"
+                        and destination_for_operation.get(position) == target
+                        and command_operations[interaction_index[held]] == position
+                        and interaction_index[held] + 2 == index
+                        and commands.commands[index - 1].skill_name is AtomicSkillName.LIFT_UP):
+                    del open_interaction[held], interaction_index[held]
+                    if cursor[held] + 1 < len(operations_for_object[held]):
+                        cursor[held] += 1
                 open_interaction[target] = skill
                 interaction_index[target] = index
             elif skill in {AtomicSkillName.PICK, AtomicSkillName.GRASP}:
                 if held is not None:
                     self.fail("atomic_plan_gripper_occupied", f"第 {index + 1} 条 pick 之前夹爪仍持有 {held}")
+                op = operations[position]
+                if op.task_type == "pick_and_place" and bindings.get(op.source) != [target]:
+                    self.fail("atomic_plan_pick_source_mismatch",
+                              f"{op.operation_id} 的 pick 只能抓取 source {bindings[op.source][0]}；"
+                              f"不能把目的地当作抓取对象或擅自增加机构操作（target={target}）")
                 if skill is AtomicSkillName.GRASP:
                     # This command closes in place; approach alone stops short of contact.
                     previous = commands.commands[index - 1] if index else None

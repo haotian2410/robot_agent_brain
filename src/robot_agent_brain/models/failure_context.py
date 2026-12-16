@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from ..contracts.spatial import SpatialRelationType
 
 
 class FailureContextHistoryItem(BaseModel):
@@ -75,5 +76,24 @@ class FailureContextDecision(BaseModel):
         return self
 
 
+class RecoverySpatialSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relation: SpatialRelationType
+    reference: str | None
+
+
+class _SelectionAmendment(FailureContextAmendment):
+    field: Literal["selection"]
+    value: RecoverySpatialSelection | str | int
+
+
+class _OtherAmendment(FailureContextAmendment):
+    field: Literal["quantity", "goal", "distance", "operation", "target", "reference", "color", "placement"]
+
+
+class _WireDecision(FailureContextDecision):
+    amendments: list[_SelectionAmendment | _OtherAmendment] = Field(default_factory=list)
+
+
 def failure_context_wire_schema() -> dict[str, Any]:
-    return FailureContextDecision.model_json_schema()
+    return _WireDecision.model_json_schema()

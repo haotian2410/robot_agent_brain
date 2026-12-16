@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from .planning.scene_arm_tasks import dual_bindings
 from collections.abc import Callable
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -607,7 +608,7 @@ class BrainPipeline:
     def process_turn(self, request_id: str, turn: BrainTurn, scene: SceneConfig | None, *,
                      dialogue=None, bindings_override=None, edit_defaults=None,
                      capture: Callable[[], CameraFrame] | None = None,
-                     held_object: SceneId | None = None,
+                     held_object: SceneId | None = None, holding_by_arm=None,
                      robot_profile=None, robot_setup_revision=0, arm_states=None,
                      assignment_capture: Callable[[], CameraFrame] | None = None,
                      seen_scene_object_ids=None, next_scene_object_id=None,
@@ -622,12 +623,13 @@ class BrainPipeline:
                 and turn.asset_catalog_revision != self.asset_catalog.revision):
             raise ValueError("asset_catalog_revision_conflict")
         dual = robot_profile is not None and robot_profile.setup.mode == "dual"
-        if not dual:
+        native_dual = robot_profile is None and locked_robot_mode != "single" and dual_bindings(scene)
+        if not dual and not native_dual:
             if (locked_robot_mode == "single" or robot_profile is not None and robot_profile.setup.mode == "single") and turn.task_intent is not None:
                 turn.task_intent.require_single_arm_compatible()
             else:
                 turn.require_legacy_execution()
-        elif turn.robot_setup_request is not None:
+        elif dual and turn.robot_setup_request is not None:
             request = turn.robot_setup_request
             if request.mode != "dual" or request.profile_id not in {None, robot_profile.setup.profile_id}:
                 raise ValueError("robot_setup_switch_required")
@@ -782,8 +784,10 @@ class BrainPipeline:
         # Do this immediately before grounding/planning so scene edits and
         # queries remain displayable on unsupported platforms, while robot
         # tasks cannot fall through to the fixed UR5e exporter.
-        self._validate_robot_platform(scene, robot_profile=robot_profile)
-        intent = turn.task_intent
+        if not native_dual:
+            self._validate_robot_platform(scene, robot_profile=robot_profile)
+        from .semantics.transfer_selection import bind_transfer_category
+        intent = bind_transfer_category(turn.task_intent, scene, self.asset_catalog, self.category_aliases)
         if robot_profile is not None and not dual:
             if arm_states is None or not arm_states.arms["single"].state_known:
                 raise ValueError("robot_runtime_state_unknown")
@@ -835,8 +839,17 @@ class BrainPipeline:
         # v4 schedules per-arm chains after assignment; the legacy global
         # barrier would incorrectly serialize independent opposite-arm work.
         grounded = self.expander.expand(grounded, scene,
-            serial_barriers=not (dual and robot_profile.commands_version == "4.1"))
+            serial_barriers=not (native_dual or dual and robot_profile.commands_version == "4.1"))
         grounded = self.motion.resolve(grounded)
+        if native_dual:
+            from .planning.scene_arm_tasks import plan_dual_scene
+            commands, trace = plan_dual_scene(request_id, grounded, scene, holding_by_arm,
+                                              assets=self.assets, arm_usage=intent.arm_usage)
+            self.skill_planner.last_trace = trace
+            return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands,
+                focus_object_ids=[e.scene_object_id for e in grounded.entities],
+                planner_used=trace.used_planner, planner_trace=trace.debug_payload(),
+                selection_decisions=list(self.grounder.last_selection_decisions))
         if dual:
             from .planning.cooperative_tasks import plan_dual_turn
             from .planning.dual_v4_planner import require_v4_contract

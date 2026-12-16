@@ -150,6 +150,10 @@ class BrainConfig(BaseModel):
     def control_skill_prompt_path(self) -> str | None:
         """Use the reviewed bundled contract unless a deployment pins another revision."""
         candidate = self.control_skill_prompt
+        if candidate is None and self.execution_control_root:
+            guide = Path(self.execution_control_root) / "skills" / "skill.md"
+            if guide.is_file():
+                return str(guide)
         if candidate is None:
             return str(files("robot_agent_brain.models.prompt_templates").joinpath("skill_planning_atomic_v1.txt"))
         path = Path(candidate).expanduser().resolve()

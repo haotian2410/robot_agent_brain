@@ -232,6 +232,13 @@ class SubprocessExecutionAdapter:
             raise BrainError("execution_scene_identity_mismatch", "execution",
                              f"命令文档写 {task['scene_id']}/{task['scene_version']}，"
                              f"场景文档写 {header.get('scene_id')}/{header.get('scene_version')}")
+        def project(rows):
+            if any(cmd.get("skill_name") in {"PickUp", "PlaceOn", "PickAndPlace", "Pour", "Open", "Close"}
+                   or cmd.get("arm") == "both" for cmd in task["commands"]):
+                return feedback.authored_steps(rows, task["commands"],
+                    dual=len((header.get("scene_config") or {}).get("arms", [])) == 2)
+            return rows
+
         source_header = header
         header = unique_named_document(header)
         build_started = perf_counter()
@@ -260,12 +267,41 @@ class SubprocessExecutionAdapter:
                             progress=(lambda report: progress([ExecutionStep(
                                 command_id=row["command_id"], skill_name=row["skill_name"],
                                 status=row["status"], error_code=row["error_code"],
-                                detail=row["detail"]) for row in feedback.steps(report, describe)]))
+                                detail=row["detail"]) for row in project(feedback.steps(report, describe))]))
                             if progress else None)
+        feedback_started = perf_counter()
+        received_id = result.report.get("request_id")
+        if received_id is None and result.report.get("error") == "control_output_invalid":
+            # Invalid step/state artifacts can prevent the bridge from reducing
+            # a real summary. Its request ID still certifies receipt.
+            try:
+                raw_summary = json.loads((ws.out / "summary.json").read_text(encoding="utf-8"))
+                if isinstance(raw_summary, dict):
+                    received_id = raw_summary.get("request_id")
+            except (OSError, ValueError):
+                pass
+        try:
+            outcome = self._reduce_report(result, commands, header, source_header, name_mapping,
+                                          feedback, describe, ws, project)
+        except Exception as exc:
+            outcome = ExecutionOutcome(ok=False, error_code="execution_dispatch_failed",
+                                       detail=f"{type(exc).__name__}: {exc}")
+        if received_id == commands.request_id:
+            outcome.received_request_id = commands.request_id
+        try:
+            outcome.timing = control_timing(result.report)
+        except (TypeError, ValueError, AttributeError) as exc:
+            # Optional telemetry cannot erase a confirmed receipt or execution outcome.
+            outcome.timing = {"stages_s": {}, "commands": [], "timing_error": str(exc)}
+        outcome.timing["request_id"] = commands.request_id
+        outcome.timing["stages_s"].update(workspace=child_started - build_started,
+            child_process=feedback_started - child_started, feedback=perf_counter() - feedback_started)
+        return outcome
+
+    def _reduce_report(self, result, commands, header, source_header, name_mapping, feedback, describe, ws, project):
         # The reduction reads poses back by object name, and only the scene
         # document carries those names: ``workspace.build`` returns the stamped
         # task document, which would reduce every moved object to nothing.
-        feedback_started = perf_counter()
         with span("control.feedback_parse", component="bridge", source="adapters/subprocess_execution.py:SubprocessExecutionAdapter.run"):
             # ``header`` is the unique ASCII transport document handed to the
             # control process.  Feedback reduction must therefore use those
@@ -281,6 +317,7 @@ class SubprocessExecutionAdapter:
             if final_scene_path is not None:
                 restore_final_scene_names(final_scene_path, name_mapping)
             summary = feedback.summarize(result, header, describe)
+        summary["steps"] = project(summary["steps"])
         if summary.get("final_scene") is not None:
             original_names = {item["object_id_in_scene"]: item["object_name_in_scene"]
                               for item in source_header["objects"]}
@@ -293,11 +330,32 @@ class SubprocessExecutionAdapter:
             summary.update(ok=False, error_code="execution_final_state_incomplete",
                            detail="控制端报告命令完成，但没有完整可恢复的最终关节、物体或持物状态；请核验后继续。")
         outcome = self.outcome(summary, result)
-        outcome.timing = control_timing(result.report)
-        outcome.timing["request_id"] = commands.request_id
-        outcome.timing["stages_s"].update(workspace=child_started - build_started,
-            child_process=feedback_started - child_started, feedback=perf_counter() - feedback_started)
+        outcome.isolated_workspace_discarded_verified = (
+            not outcome.ok and self.backend == "mujoco" and getattr(result, "workspace", None) is ws
+            and ws.root == Path(self.workspace_root).resolve() / commands.request_id
+            and not result.timed_out and result.report.get("success") is False
+            and result.report.get("request_id") == commands.request_id)
         return outcome
+
+    def has_failed_simulation_snapshot(self, request_id: str, scene_digest: str) -> bool:
+        """Corroborate a pending execution from before discard evidence was recorded."""
+        if self.backend != "mujoco" or not request_id or Path(request_id).name != request_id:
+            return False
+        root = Path(self.workspace_root).resolve()
+        workspace = (root / request_id).resolve()
+        if workspace.parent != root:
+            return False
+        out = workspace / "output"
+        try:
+            commands = json.loads((workspace / "commands.json").read_text(encoding="utf-8"))
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            return (isinstance(commands, dict) and commands.get("request_id") == request_id
+                    and commands.get("scene_digest") == scene_digest
+                    and isinstance(summary, dict) and summary.get("request_id") == request_id
+                    and summary.get("success") is False and summary.get("status") == "error"
+                    and (out / "runtime/mujoco/scene.mjcf.xml").is_file())
+        except (OSError, ValueError):
+            return False
 
     @staticmethod
     def outcome(summary: dict, result) -> ExecutionOutcome:
@@ -307,6 +365,7 @@ class SubprocessExecutionAdapter:
                                  status=step["status"], error_code=step["error_code"],
                                  detail=step["detail"]) for step in summary["steps"]],
             moved=summary["moved"], holding_object=summary["holding_object"],
+            holding_by_arm=summary.get("holding_by_arm", {}),
             execution_checkpoint=summary.get("execution_checkpoint"),
             articulated_joints=summary.get("articulated_joints", {}),
             active_joint_ids=summary.get("active_joint_ids", []),

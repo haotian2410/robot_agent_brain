@@ -1,5 +1,5 @@
 {
-  "revision": "brain.dual_task_graphs.v2",
+  "revision": "brain.dual_task_graphs.v4",
   "graphs": {
     "Pick": {
       "mode": "single",
@@ -106,7 +106,7 @@
         {
           "skill": "pull",
           "arguments": {
-            "distance": 0.12
+            "distance": 0.15
           }
         },
         {
@@ -138,7 +138,7 @@
         {
           "skill": "push",
           "arguments": {
-            "distance": 0.12
+            "distance": 0.15
           }
         },
         {

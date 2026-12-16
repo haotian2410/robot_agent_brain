@@ -50,7 +50,10 @@ def metadata_geometry(root: Path, kind: str, identifier: int, name: str):
     metadata_path = contained(root, base, f"{name}.json")
     data = json.loads(metadata_path.read_text(encoding="utf-8"))
     semantic = data.get("semantic_properties", {})
-    if semantic.get("object_id") != identifier or semantic.get("object_name") != name:
+    # OLS robot metadata uses a display label; the index supplies its canonical file name.
+    label = semantic.get("object_name")
+    if (semantic.get("object_id") != identifier or not isinstance(label, str) or not label.strip()
+            or kind == "model" and label != name):
         raise ValueError(f"ols_metadata_identity_invalid:{kind}:{identifier}")
     geometry = geometry_from_ols_aabb(data.get("geometric_properties", {}).get("AABB"))
     return base, json.loads((base / f"{name}_files.json").read_text(encoding="utf-8")), geometry

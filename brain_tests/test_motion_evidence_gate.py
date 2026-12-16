@@ -226,3 +226,13 @@ def test_whole_clause_measure_may_include_leading_sequence_connective():
             "operation_id": f"op-{i}", "field":"distance_m", "value":5, "unit":"cm",
             "clause":text, "phrase":"五厘米"}) for i,n in enumerate(("pen","mug"),1)])
     assert [op.distance_m for op in normalize_scene_motion(text, edit).operations] == [.05,.05]
+
+
+def test_stroke_distances_stay_bound_to_their_own_operations():
+    from robot_agent_brain.models.task_understanding import RobotOperationWire
+    from robot_agent_brain.semantics.motion_evidence import motion_bindings
+    ops = [RobotOperationWire(operation=kind, target="drawer") for kind in ("open", "close")]
+    bound = motion_bindings("拉开抽屉5厘米，然后推回抽屉", ops, "operation")
+    assert bound == {0: {"distance_m": .05}}
+    with pytest.raises(ValueError, match="motion_distance_evidence_missing"):
+        motion_bindings("推回抽屉", [ops[1].model_copy(update={"distance_m": .16})], "operation")

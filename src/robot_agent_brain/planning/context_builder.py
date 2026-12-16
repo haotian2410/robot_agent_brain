@@ -4,7 +4,8 @@ The control atomic-skill dialect addresses objects by their integer scene ID,
 so the planning round receives those IDs next to the semantic roles.  Geometry,
 poses and metadata references stay Python-only.
 """
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from ..contracts.scene import RobotDriverProperties
 from ..contracts.task_intent import PlacementTarget
 
 
@@ -12,11 +13,17 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class MechanismJoint(StrictModel):
+    current: FiniteFloat | None = None
+    limits: tuple[FiniteFloat, FiniteFloat] | None = None
+
+
 class PlannerEntity(StrictModel):
     id: str
     scene_object_id: int | None = None
     name: str
     category: str
+    mechanism_state: dict[str, MechanismJoint] | None = None
 
 
 class PlannerRoleBindings(StrictModel):
@@ -71,7 +78,33 @@ class PlannerContext(StrictModel):
     initial_state: PlannerInitialState
 
 
-def build_planner_context(task, held_object=None, *, include_scene_ids=True):
+def _mechanism_states(scene, object_ids):
+    states = {}
+    for obj in scene.objects:
+        if obj.object_id_in_scene not in object_ids:
+            continue
+        for component in obj.components:
+            if component.component_type != "RobotDriver" or component.properties.get("role") != "passive":
+                continue
+            # Scene v1 permits additional vendor fields. Validate only the
+            # portion of the driver that is published to semantic planning.
+            fields = ("role", "joint_sequence", "joint_limits", "now_joint_positions_rad")
+            driver = RobotDriverProperties.model_validate({
+                key: component.properties[key] for key in fields if key in component.properties
+            })
+            measured = driver.now_joint_positions_rad or {}
+            if not measured:
+                # A deployment range alone is not a measured mechanism state.
+                continue
+            limits = driver.joint_limits or {}
+            states[obj.object_id_in_scene] = {
+                name: MechanismJoint(current=measured.get(name), limits=limits.get(name))
+                for name in driver.joint_sequence
+            }
+    return states
+
+
+def build_planner_context(task, held_object=None, *, include_scene_ids=True, scene=None):
     """Project the grounded task for the planning round.
 
     ``include_scene_ids`` is on for the control atomic dialect, which addresses
@@ -86,6 +119,8 @@ def build_planner_context(task, held_object=None, *, include_scene_ids=True):
         bindings = {role: getattr(op, role) for role in roles}
         relevant.update(bindings.values())
         semantic = op.task_type.value + " " + " ".join(f"{k}={v}" for k, v in bindings.items())
+        if op.task_type in {"open", "close"} and op.distance_m is not None:
+            semantic += f" stroke_distance_m={op.distance_m:g}"
         operations.append(PlannerOperation(id=op.operation_id, type=op.task_type.value,
             semantic_intent=semantic, role_bindings=PlannerRoleBindings(**bindings),
             role_object_ids=PlannerRoleObjectIds(**{role: object_ids.get(entity_id) for role, entity_id in bindings.items()}) if include_scene_ids else PlannerRoleObjectIds(),
@@ -101,11 +136,13 @@ def build_planner_context(task, held_object=None, *, include_scene_ids=True):
     held_entity = next((e.entity_id for e in task.entities if e.scene_object_id == held_object), None)
     if held_entity:
         relevant.add(held_entity)
+    states = _mechanism_states(scene, {object_ids.get(key) for key in relevant}) if scene is not None else {}
     summary = [f"{op.id}: {op.semantic_intent}" for op in operations]
     summary.extend(f"goal: {g.subject} {g.relation} {g.reference or ''}".strip() for g in goals)
     return PlannerContext(instruction=task.instruction, semantic_summary="\n".join(summary), operations=operations,
         entities=[PlannerEntity(id=e.entity_id, scene_object_id=e.scene_object_id if include_scene_ids else None,
-                                name=e.semantic_name, category=e.category)
+                                name=e.semantic_name, category=e.category,
+                                mechanism_state=states.get(e.scene_object_id))
                   for e in task.entities if e.entity_id in relevant],
         goals=goals, initial_state=PlannerInitialState(held_entity=held_entity,
             held_scene_object_id=held_object if include_scene_ids else None,

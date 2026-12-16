@@ -133,6 +133,18 @@ def test_object_used_by_two_operations_is_allowed():
                             placement_target={"kind": "container_interior", "reference": "a", "relation": "inside"},
                             depends_on=["op-1"])])
     assert len(check(transfer(SOURCE, DESTINATION) + transfer(DESTINATION, SOURCE), value).commands) == 16
+    # With no source retreat, both objects must still advance to operation 2.
+    direct = without(3, 4)
+    reverse = transfer(DESTINATION, SOURCE)
+    assert len(check(direct + reverse[:3] + reverse[5:], value).commands) == 12
+
+
+def test_direct_transfer_still_requires_immediate_destination_retreat():
+    direct = without(3, 4)
+    with pytest.raises(BrainError, match="atomic_plan_missing_retreat"):
+        check(direct[:-1])
+    with pytest.raises(BrainError, match="atomic_plan_retreat_not_adjacent"):
+        check(direct[:-1] + [HOME, retreat(False)])
 
 
 def two_independent_places():
@@ -166,6 +178,69 @@ def test_collection_targets_reject_a_second_candidate():
 
 def test_named_home_target_is_not_a_scene_object():
     assert check(GOLDEN).commands[4].parameters.target == "home"
+
+
+@pytest.mark.parametrize("instruction,expected", [
+    ("把苹果放到抽屉里", "drawer01"),
+    ("打开上层抽屉", "drawer01"),
+    ("关上抽屉", "drawer01"),
+    ("把上层架子上的苹果放到抽屉里", "drawer01"),
+    ("把苹果放进下层抽屉", "drawer02"),
+    ("打开第二层抽屉", "drawer02"),
+    ("打开002号抽屉", "drawer02"),
+    ("打开下层抽屉和上层抽屉", None),
+])
+def test_stacked_drawer_selection(instruction, expected):
+    from xml.etree.ElementTree import fromstring
+    from robot_agent_brain.planning.atomic_planner import _select_drawer_layer
+
+    def joint(name, z):
+        return fromstring(f'<joint type="prismatic"><parent link="case"/><child link="{name}"/>'
+                          f'<origin xyz="0 0 {z}"/></joint>')
+
+    joints = [joint("drawer02", .14), joint("drawer01", .28)]
+    result = _select_drawer_layer(joints, instruction)
+    if expected is None:
+        assert result == joints
+    else:
+        assert [j.find("child").get("link") for j in result] == [expected]
+    side_by_side = [joint("drawer02", .14), joint("drawer01", .14)]
+    assert _select_drawer_layer(side_by_side, instruction) == side_by_side
+
+
+@pytest.mark.parametrize("joint_type,travel", [("revolute", {"angle_deg": -80.0}),
+                                              ("prismatic", {"distance": .15})])
+def test_handle_task_uses_scene_joint_and_model_child_link(tmp_path, joint_type, travel):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from robot_agent_brain.contracts.scene import parse_scene_document
+    from robot_agent_brain.planning.atomic_planner import AtomicPlanner
+
+    (tmp_path / "cabinet.urdf").write_text(
+        f'<robot><joint name="axis" type="{joint_type}"><child link="moving_panel"/></joint></robot>')
+    assets = Mock()
+    assets.resolve.return_value = SimpleNamespace(metadata_path=str(tmp_path / "cabinet.json"))
+    scene = parse_scene_document({
+        "scene_schema_version": 1, "scene_id": 1, "scene_version": 0,
+        "scene_config": {"arm_count": 1, "arms": [{"arm_name": "arm1", "object_id_in_scene": 2,
+                                                    "arm_in_robot": "arm1"}]},
+        "objects": [{"object_id_in_scene": SOURCE, "object_name_in_scene": "Cabinet", "components": [
+            {"component_type": "Transform", "properties": {}},
+            {"component_type": "MetadataRef", "properties": {"path": "$LIBRARY_SERVER/28", "type": "model"}},
+            {"component_type": "RobotDriver", "properties": {"role": "passive",
+                "joint_sequence": {"model": ["axis"]}, "joint_limits": {"axis": [-2, 0]}}}]}]}).view
+    value = task([Operation(operation_id="op-1", task_type="open", target="cabinet"),
+                  Operation(operation_id="op-2", task_type="close", target="cabinet")])
+    value.entities[0] = value.entities[0].model_copy(update={"entity_id": "cabinet"})
+    if joint_type == "prismatic":
+        for op in value.operations:
+            op.distance_m = .15
+    opened, closed = AtomicPlanner(mode="recipe", assets=assets).plan("test", value, scene).commands
+    assert [opened.skill_name, closed.skill_name] == ["Open", "Close"]
+    assert opened.parameters.model_dump(exclude_none=True) == {"target": SOURCE, "link": "moving_panel", **travel}
+    assert closed.parameters.link == "moving_panel"
+    if joint_type == "revolute":
+        assert closed.parameters.angle_deg == 80.0
 
 
 @pytest.mark.parametrize("relation,kind,code", [
@@ -284,9 +359,9 @@ def test_the_recipe_graph_grips_the_handle_and_drives_one_stroke():
 
     # The handle is the operation's reference, which is what the grip closes on.
     assert shape(drawer()) == [("approach", {"target": 102}), ("pick", {"target": 102}),
-                               ("pull", STROKE), ("release", {"target": 102}), ("retreat", {"target": 102})]
+                               ("pull", {"distance": 0.15}), ("release", {"target": 102}), ("retreat", {"target": 102})]
     assert shape(task([Operation(operation_id="op-1", task_type="close", target="a", reference="b")]))[2] == \
-        ("push", STROKE)
+        ("push", {"distance": 0.15})
 
 
 def test_scene_binding_is_checked_only_when_a_scene_is_given():
@@ -391,3 +466,28 @@ def test_explicit_put_projects_table_side_to_rotated_robot_base():
     placement.offset = placement.offset.model_copy(update={"basis":"edge_to_edge"})
     with pytest.raises(ValueError, match="anchor_unsupported"):
         control_landing(placement,scene,None,SOURCE,DESTINATION,SOURCE)
+
+
+def test_placement_cannot_pick_and_actuate_its_destination_first():
+    extra = [approach(False), pick(False), ("pull", STROKE),
+             ("release", {"target": DESTINATION}), retreat(False)]
+    with pytest.raises(BrainError, match="atomic_plan_pick_source_mismatch"):
+        check(extra + GOLDEN)
+    with pytest.raises(BrainError, match="atomic_plan_unrequested_stroke"):
+        check([*GOLDEN[:2], ("pull", STROKE), *GOLDEN[2:]])
+    combined = task([Operation(operation_id="op-open", task_type="open", target="cabinet", reference="b"),
+                     placement_task().operations[0]])
+    combined.entities.append(GroundedEntity(entity_id="cabinet", semantic_name="cabinet", scene_object_id=103,
+                                            metadata_ref="$DEMO_LIBRARY/3", category="furniture"))
+    assert len(check(extra + GOLDEN, combined).commands) == len(extra + GOLDEN)
+
+
+@pytest.mark.parametrize("kind,skill", [("open", "pull"), ("close", "push")])
+@pytest.mark.parametrize("explicit,expected", [(None, .15), (.05, .05)])
+def test_exported_stroke_uses_semantic_distance_or_default(kind, skill, explicit, expected):
+    op = Operation(operation_id="op-1", task_type=kind, target="a", reference="b", distance_m=explicit)
+    grounded = task([op])
+    recipe = expand_atomic_plan(grounded)
+    assert recipe[2].parameters.distance == expected
+    draft = [approach(), pick(), (skill, {"distance": .16}), retreat()]
+    assert check(draft, grounded).commands[2].parameters.distance == expected

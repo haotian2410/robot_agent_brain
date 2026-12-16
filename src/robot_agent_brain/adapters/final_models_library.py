@@ -49,7 +49,8 @@ class FinalModelsLibraryAdapter:
                 semantic = data["semantic_properties"]
                 if type(semantic.get("object_id")) is not int or semantic["object_id"] != identifier:
                     raise ValueError(f"asset_metadata_identity_mismatch: {kind}/{identifier}")
-                if semantic.get("object_name") != name:
+                label = semantic.get("object_name")
+                if not isinstance(label, str) or not label.strip() or kind == "model" and label != name:
                     raise ValueError(f"asset_metadata_name_mismatch: {kind}/{identifier}")
                 key = f"{kind}:{identifier}"
                 metadata_geometry = None

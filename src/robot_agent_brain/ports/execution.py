@@ -44,6 +44,7 @@ class ExecutionOutcome:
     no_effect_verified: bool = False
     isolated_workspace_discarded_verified: bool = False
     holding_object: int | None = None
+    holding_by_arm: dict[str, int | None] = field(default_factory=dict)
     execution_checkpoint: dict | None = None
     traj_path: str | None = None
     final_scene: dict | None = None
@@ -52,6 +53,7 @@ class ExecutionOutcome:
     detail: str | None = None
 
     timing: dict = field(default_factory=dict)
+    received_request_id: str | None = None
 
     @property
     def summary(self) -> dict:
@@ -63,6 +65,7 @@ class ExecutionOutcome:
                 "state_verified": self.state_verified,
                 "no_effect_verified": self.no_effect_verified,
                 "holding_object": self.holding_object,
+                **({"holding_by_arm": self.holding_by_arm} if self.holding_by_arm else {}),
                 "trajectory_available": self.traj_path is not None,
                 "error_code": self.error_code}
 

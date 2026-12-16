@@ -23,7 +23,8 @@ def without_colour(entity: TaskEntity) -> TaskEntity:
     return entity.model_copy(update={"color": None})
 
 
-def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, aliases=None, assets=None):
+def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, aliases=None, assets=None,
+                        strict_category=False):
     names = {key.strip().casefold(): value.strip().casefold() for key, value in (aliases or {}).items()}
     def canonicalize_name(value):
         normalized = canonical_name(value, names)
@@ -59,21 +60,30 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
         ref = index.metadata_ref(obj.object_id_in_scene)
         try:
             return assets.resolve(ref, kind) if kind else assets.resolve(ref)
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, LookupError):
             return None
 
     # Imported scenes often use the protocol-level category "graspable".
     # A category-only request must still see the catalog's fruit/container
     # classification. Never override an explicit, non-generic scene category.
-    if entity.category_only and assets is not None:
-        known_ids = {obj.object_id_in_scene for obj in available}
+    def category_members():
         for obj in all_available:
-            if obj.object_id_in_scene in known_ids or category(index.semantic(obj.object_id_in_scene).category) not in {"object", "graspable", "placement"}:
-                continue
+            scene_category = category(index.semantic(obj.object_id_in_scene).category)
+            if scene_category == category(entity.category):
+                yield obj
+            elif scene_category in {"object", "graspable", "placement"}:
+                asset = resolve_asset(obj)
+                asset_category = getattr(asset, "category", None)
+                if asset_category and category(asset_category) == category(entity.category):
+                    yield obj
+
+    if entity.category_only and strict_category:
+        def effective_category(obj):
             asset = resolve_asset(obj)
-            asset_category = getattr(asset, "category", None)
-            if asset_category and category(asset_category) == category(entity.category):
-                available.append(obj)
+            return category(getattr(asset, "category", None) or index.semantic(obj.object_id_in_scene).category)
+        available = [obj for obj in all_available if effective_category(obj) == category(entity.category)]
+    elif entity.category_only and assets is not None:
+        available = list(category_members())
 
     def paintable(value):
         from ..scene.colors import ColorResolver
@@ -122,7 +132,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
             # information here: the paint of a texture is not something this system
             # can measure.  Match the subject instead of refusing the turn -- an
             # untouched 红苹果 request is answered by 「哪个苹果?」, never by an error.
-            if candidates and colors and not saw_color_evidence:
+            if candidates and colors and not saw_color_evidence and not (entity.category_only and strict_category):
                 return features(candidates, ignore_colour=True)
             if candidates and other_tags and not saw_tag_evidence:
                 raise ValueError("grounding_evidence_missing: tags")
@@ -156,7 +166,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
 
     # Tag-based matching path: when semantic_name is empty but tags are present
     if not name and entity.tags:
-        return features(by_tags(available))
+        return features(by_tags(category_members()))
 
     # Scene v1 assets may use a broad protocol category such as ``object``
     # while the task parser uses a useful lexical category such as ``fruit``.
@@ -187,9 +197,17 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
     # The slug the parser used can still miss the scene: 「绿色苹果」 arrives as
     # ``green_apple`` while every instance carries ``apple``.  Tags widen what
     # the name gate could not reach, then still obey the colour/tag filters.
-    widened_ids = {obj.object_id_in_scene for obj in available}
-    widened_ids |= {obj.object_id_in_scene for obj in named}
-    pool = [obj for obj in all_available if obj.object_id_in_scene in widened_ids]
+    # A generic Scene category also occurs on imported named objects. For
+    # these new fallback candidates require an actual OLS noun tag, so a
+    # shared colour or style alone cannot substitute another model.
+    if not entity.tags:
+        return []
+    available_ids = {obj.object_id_in_scene for obj in available}
+    noun_tags = {tag.strip().casefold() for tag in entity.tags
+                 if canonicalize_name(tag) in requested_names}
+    pool = [obj for obj in category_members()
+            if obj.object_id_in_scene in available_ids
+            or noun_tags.intersection(getattr(resolve_asset(obj), "tags", ()))]
     return features(by_tags(pool))
 
 
@@ -206,7 +224,7 @@ class SemanticEntitySelector:
                                                          assets=assets, aliases=self.aliases)
 
     def select(self, entity_id, entities, relations, scene, *, bindings_override=None, resolved_relations=None,
-               allow_description_fallback=False):
+               allow_description_fallback=False, strict_category=False):
         overrides = bindings_override or {}
         by_entity = {entity.entity_id: entity for entity in entities}
         by_object = {obj.object_id_in_scene: obj for obj in scene.objects}
@@ -244,8 +262,9 @@ class SemanticEntitySelector:
                 return resolved[identifier]
             visiting.add(identifier)
             entity = by_entity[identifier]
-            eligible = discover_candidates(entity, scene, self.category_aliases, aliases=self.aliases, assets=self.assets)
-            if not eligible and entity.color and allow_description_fallback:
+            eligible = discover_candidates(entity, scene, self.category_aliases, aliases=self.aliases,
+                                           assets=self.assets, strict_category=strict_category)
+            if not eligible and entity.color and allow_description_fallback and not (entity.category_only and strict_category):
                 eligible = relax_colour(entity)
             if entity.scene_object_ids:
                 requested_ids = entity.scene_object_ids

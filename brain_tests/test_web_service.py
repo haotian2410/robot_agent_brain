@@ -168,6 +168,7 @@ def test_manual_edits_preserve_original_and_invalidate_exports(tmp_path):
     session=service._bind(sid)
     service.app.accept_browser_scene(sid,browser.scene)
     original=(tmp_path/sid/'original_scene.json').read_bytes()
+    revision = session.edit_notifications.revision
     session.dialogue.last_entity_id=1
     session.dialogue.last_entity_ids=[1,2]
     session.last_exported_request="old"
@@ -176,6 +177,7 @@ def test_manual_edits_preserve_original_and_invalidate_exports(tmp_path):
     browser.scene.scene_version+=1
     browser.scene.objects=[o for o in browser.scene.objects if o.object_id_in_scene!=1]
     service.app.accept_browser_scene(sid,browser.scene)
+    assert session.edit_notifications.revision == revision + 1
     assert session.dialogue.last_entity_id is None and session.dialogue.last_entity_ids==[2]
     assert not session.exported_commands
     assert (tmp_path/sid/'original_scene.json').read_bytes()==original
@@ -184,6 +186,7 @@ def test_manual_edits_preserve_original_and_invalidate_exports(tmp_path):
     browser.scene=reusing
     with pytest.raises(ValueError,match="reused"):
         service.app.accept_browser_scene(sid,reusing)
+    assert session.edit_notifications.revision == revision + 1
     service.tasks.close()
 
 
@@ -410,3 +413,15 @@ def test_effective_locale_pinned_per_queued_task_including_legacy_retry(tmp_path
             assert word in reply["reply"]
     finally:
         store.close()
+
+
+def test_browser_version_only_save_preserves_edit_notice(tmp_path):
+    service, browser = configured(tmp_path)
+    sid = service.activate(SessionRequest(browserID="b"))["sessionID"]
+    session = service._bind(sid)
+    service.app.accept_browser_scene(sid, browser.scene)
+    revision = session.edit_notifications.revision
+    browser.scene.scene_version += 1
+    service.app.accept_browser_scene(sid, browser.scene)
+    assert session.edit_notifications.revision == revision
+    service.tasks.close()

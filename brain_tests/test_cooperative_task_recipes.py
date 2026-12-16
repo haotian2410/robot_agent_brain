@@ -377,7 +377,7 @@ def test_drawer_graph_is_owned_by_brain(kind, stroke, tmp_path):
     rows = commands.commands
     assert [r.skill_name for r in rows] == ["approach", "pick", stroke, "release", "retreat"]
     assert all(r.arm == "left" and r.depends_on == [] for r in rows)
-    assert rows[2].parameters == {"distance": 0.12}
+    assert rows[2].parameters == {"distance": 0.15}
     assert rows[3].parameters == {"target": 11}
 
 

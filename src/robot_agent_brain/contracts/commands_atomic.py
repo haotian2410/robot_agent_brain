@@ -164,6 +164,9 @@ class ReleaseParameters(StrictModel):
     strategy_params: ReleaseStrategy | None = None
 
 
+DEFAULT_LINEAR_STROKE_M = 0.15
+
+
 class PullPushParameters(StrictModel):
     """A straight pull/push from the measured end-effector pose; the drawer is
     already held, so there is no ``target``, and the gripper keeps holding after the stroke.
@@ -226,6 +229,88 @@ class AtomicCommand(StrictModel):
         return data
 
 
+class PickupTaskParameters(PickParameters):
+    distance: float | None = Field(default=None, gt=0)
+    close_speed: float | None = Field(default=None, gt=0)
+
+
+class PlaceTaskParameters(PutParameters):
+    return_to_pickup: str | None = Field(default=None, min_length=1)
+
+
+class TransferTaskParameters(StrictModel):
+    PickUp: PickupTaskParameters
+    PlaceOn: PlaceTaskParameters
+
+
+class HandleTaskParameters(StrictModel):
+    target: SceneId
+    link: str = Field(min_length=1)
+    hold_force: float | None = Field(default=None, gt=0)
+    distance: float | None = Field(default=None, gt=0)
+    direction: tuple[float, float, float] | None = None
+    angle_deg: float | None = None
+
+    @model_validator(mode="after")
+    def valid_travel(self):
+        if (self.distance is None) == (self.angle_deg is None) or self.angle_deg == 0:
+            raise ValueError("handle task requires exactly one nonzero travel")
+        return self
+
+
+class PourTaskParameters(StrictModel):
+    source: SceneId
+    target: SceneId
+    receive_distance_m: float | None = Field(default=None, gt=0)
+    clearance_m: float | None = Field(default=None, gt=0)
+    start_tilt_deg: float | None = None
+    pour_tilt_deg: float | None = None
+    tilt_step_deg: float | None = Field(default=None, gt=0)
+    pour_speed_deg_s: float | None = Field(default=None, gt=0)
+    pour_hold_time_s: float | None = Field(default=None, ge=0)
+    gripper_configuration: Literal["opposed", "orthogonal"] | None = None
+
+
+TASK_PARAMETERS = {"PickUp": PickupTaskParameters, "PlaceOn": PlaceTaskParameters,
+                   "PickAndPlace": TransferTaskParameters, "Open": HandleTaskParameters,
+                   "Close": HandleTaskParameters, "Pour": PourTaskParameters}
+
+
+class ControlTaskCommand(StrictModel):
+    command_id: str = Field(min_length=1)
+    skill_name: Literal["PickUp", "PlaceOn", "PickAndPlace", "Open", "Close", "Pour", "move_to"]
+    parameters: PickupTaskParameters | PlaceTaskParameters | TransferTaskParameters | HandleTaskParameters | PourTaskParameters | MoveToParameters
+    arm: Literal["arm1", "arm2", "both"] | None = None
+    pouring_arm: Literal["arm1", "arm2"] | None = None
+    receiving_arm: Literal["arm1", "arm2"] | None = None
+    depends_on: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def bind_parameters(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        skill = data.get("skill_name")
+        model = MoveToParameters if skill == "move_to" else TASK_PARAMETERS.get(skill)
+        if model:
+            data["parameters"] = model.model_validate(data.get("parameters", {}))
+        return data
+
+    @model_validator(mode="after")
+    def check_arm_roles(self):
+        if self.skill_name == "Pour":
+            if self.arm or not self.pouring_arm or not self.receiving_arm or self.pouring_arm == self.receiving_arm:
+                raise ValueError("Pour requires two distinct arm roles")
+            if self.parameters.source == self.parameters.target:
+                raise ValueError("Pour requires distinct source and target")
+        elif self.pouring_arm or self.receiving_arm or not self.arm:
+            raise ValueError("command requires an arm")
+        if self.arm == "both" and (self.skill_name != "move_to" or self.parameters.target != "home"):
+            raise ValueError("both arms may only move home together")
+        return self
+
+
 class AtomicCommandsFile(StrictModel):
     schema_version: Literal["2.0"] = "2.0"
     request_id: str = Field(min_length=1)
@@ -234,7 +319,7 @@ class AtomicCommandsFile(StrictModel):
     # Optional only for historical replay; live session export binds this to
     # the committed, lossless Scene rather than a model-predicted snapshot.
     scene_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    commands: list[AtomicCommand] = Field(min_length=1)
+    commands: list[AtomicCommand | ControlTaskCommand] = Field(min_length=1)
     # Brain/bridge context for selecting the robot assembled in the Scene.
     # The control runner may ignore this metadata because it derives the
     # concrete kinematic model from the scene document, but retaining it in the

@@ -17,9 +17,22 @@ from ..contracts.feedback_v3 import ExecutionRecoveryContext
 from ..contracts.scene import SceneConfig, SceneId, parse_scene_document
 from ..scene.scene_manager import SceneManager
 from .dialogue_state import DialogueState
+from .edit_notifications import SceneEditNotifications
 from .original_scene_store import OriginalSceneManifest, OriginalSceneStore
 from .conversation_memory import ConversationMemory
 from .conversation_memory import StepLedgerEntry
+
+
+def _upgrade_atomic_rows(payload):
+    """Older flat 2.0 exports implicitly assigned every row to the single arm."""
+    if (payload is None or payload.get("schema_version") != "2.0"
+            or "robot" in payload or "operations" in payload
+            or not isinstance(payload.get("commands"), list)):
+        return payload
+    return {**payload, "commands": [
+        {"depends_on": [], **({} if row.get("skill_name") == "Pour" else {"arm": "single"}), **row}
+        if isinstance(row, dict) else row
+        for row in payload["commands"]]}
 
 
 class SessionState(BaseModel):
@@ -35,6 +48,8 @@ class SessionState(BaseModel):
     session_phase: Literal["setup", "agent_owned"] = "setup"
     camera_id: int | None = None
     holding_object: SceneId | None = None
+    holding_by_arm: dict[str, SceneId | None] = Field(default_factory=dict)
+    edit_notifications: SceneEditNotifications = Field(default_factory=SceneEditNotifications)
     execution_checkpoint: dict | None = None
     execution_reconciliation: dict | None = None
     robot_setup: RobotSetup | None = None
@@ -75,6 +90,16 @@ class SessionState(BaseModel):
     layout_request_receipts: dict[str, dict[str, str]] = Field(default_factory=dict)
     layout_id_reservations: dict[str, tuple[int, int]] = Field(default_factory=dict)
     composite_turn_records: list[dict] = Field(default_factory=list)
+
+    @field_validator("exported_commands", "stale_commands")
+    @classmethod
+    def upgrade_atomic_exports(cls, value):
+        return {key: _upgrade_atomic_rows(document) for key, document in value.items()}
+
+    @field_validator("pending_commands")
+    @classmethod
+    def upgrade_pending_atomic_export(cls, value):
+        return _upgrade_atomic_rows(value)
 
     @field_validator("layout_id_reservations", mode="before")
     @classmethod
@@ -299,7 +324,8 @@ class SessionStore:
             seen_scene_object_ids=session.seen_scene_object_ids, next_scene_object_id=session.next_scene_object_id,
             dialogue=session.dialogue, session_action=session.session_action, sync_state=session.sync_state,
             session_phase=getattr(session, "session_phase", "setup"), camera_id=getattr(session, "camera_id", None),
-            holding_object=session.holding_object, platform_rebind_revision=getattr(session, "platform_rebind_revision", 0),
+            holding_by_arm=session.holding_by_arm, holding_object=session.holding_object, platform_rebind_revision=getattr(session, "platform_rebind_revision", 0),
+            edit_notifications=session.edit_notifications,
             execution_checkpoint=getattr(session, "execution_checkpoint", None),
             execution_reconciliation=session.execution_reconciliation,
             robot_asset=getattr(session, "robot_asset", None), gripper_asset=getattr(session, "gripper_asset", None),
@@ -374,7 +400,7 @@ class SessionStore:
         else:
             session.seen_scene_object_ids = set(state.seen_scene_object_ids)
             session.next_scene_object_id = state.next_scene_object_id
-        for name in ("response_language", "dialogue", "session_action", "sync_state", "session_phase", "camera_id", "holding_object", "execution_checkpoint", "execution_reconciliation",
+        for name in ("edit_notifications", "response_language", "dialogue", "session_action", "sync_state", "session_phase", "camera_id", "holding_object", "holding_by_arm", "execution_checkpoint", "execution_reconciliation",
                      "platform_rebind_revision", "robot_asset", "gripper_asset", "camera_asset", "execution_capability", "last_exported_request",
                      "exported_commands", "dispatched_requests", "pending_commands", "pending_execution_request",
                      "stale_commands",

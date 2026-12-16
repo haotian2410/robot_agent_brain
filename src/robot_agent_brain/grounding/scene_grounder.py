@@ -72,7 +72,7 @@ class SceneGrounder:
             # with a wrong number instead of a miss.
             candidates = selector.select(entity_id, intent.entities, intent.spatial_relations, scene,
                                          bindings_override=bindings_override, resolved_relations=resolved_relations,
-                                         allow_description_fallback=True)
+                                         allow_description_fallback=True, strict_category=True)
             if not candidates:
                 raise ValueError("grounding_missing: " + entity_id)
             selection_relations = [relation for relation in intent.spatial_relations

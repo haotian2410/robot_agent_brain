@@ -895,9 +895,11 @@ class AgentService:
                     "committed" if after != scene_before_digest
                     else "none_confirmed"),
                 "execution_effect": "unknown" if effect_unknown else (
-                    "partial_confirmed" if (result.get("execution") or {}).get("effect") == "partial"
+                    "simulation_discarded" if (result.get("execution") or {}).get("simulation_discarded")
+                    else "partial_confirmed" if (result.get("execution") or {}).get("effect") == "partial"
                     else "completed" if result.get("executed") else "not_started"),
-                "execution_environment": "unknown",
+                "execution_environment": ("isolated_simulation" if (result.get("execution") or {}).get("simulation_discarded")
+                                          else "unknown"),
                 "holding_state": "unknown",
                 "publication_state": "unknown" if effect_unknown else (
                     "published" if result.get("artifacts") else "none"),
@@ -1551,6 +1553,11 @@ class AgentService:
         prior_arm_states = session.arm_states.model_copy(deep=True) if session.arm_states is not None else None
         prior_holding = session.holding_object
         session.mark_dispatched(commands)
+        notices = session.edit_notifications
+        notice = notices.prepare(commands.request_id)
+        commands = commands.model_copy(update={"runtime_context": {
+            **(commands.runtime_context or {}), "scene_edited": notice.scene_edited,
+            "session_id": report.session_id, "scene_edit_revision": notice.revision}})
         try:
             self.app._save_session(report.session_id)
         except Exception:
@@ -1559,6 +1566,7 @@ class AgentService:
             session.pending_execution_request = None
             session.pending_commands = None
             session.dispatched_requests.discard(commands.request_id)
+            notices.requests.pop(commands.request_id, None)
             raise
         control_started = False
         task_timing = self.task_timing.setdefault(identifier, {})
@@ -1584,6 +1592,10 @@ class AgentService:
             # the dispatch would stay pending for every later task.
             outcome = ExecutionOutcome(ok=False, error_code="execution_dispatch_failed",
                                        detail=f"{type(exc).__name__}: {exc}", no_effect_verified=not control_started)
+        if outcome.received_request_id == commands.request_id:
+            notices.acknowledge(commands.request_id)
+            # Delivery is independent of validation/publication of the final scene.
+            self.app._save_session(report.session_id)
         feedback_started = time.perf_counter()
         self.task_timing.setdefault(identifier, {}).setdefault("control_runs", []).append(outcome.timing)
         reported = {step.command_id for step in outcome.steps}
@@ -1610,13 +1622,13 @@ class AgentService:
                                                              status="success" if step.status == "success" else "failed")
                                             for step in outcome.steps]),
                 confirmed_scene=candidate, feedback_source="external",
-                execution_checkpoint=outcome.execution_checkpoint if success else None)
+                execution_checkpoint=outcome.execution_checkpoint if success else None,
+                holding_by_arm=outcome.holding_by_arm if success else None)
         else:
             session.sync_state = "unknown"
             session.execution_reconciliation = {"request_id": commands.request_id,
                 "input_scene_digest": digest(session.scene), "control_started": control_started,
                 "outcome": outcome.summary, "final_scene_path": outcome.final_scene_path}
-        self.app._save_session(report.session_id)
         if discarded:
             # Clear the execution transaction, then restore the exact
             # pre-dispatch Brain state. No Gateway write has occurred here.
@@ -1624,6 +1636,7 @@ class AgentService:
             session.arm_states = prior_arm_states
             session.holding_object = prior_holding
             result['scene_commit_status'] = 'unchanged'
+        self.app._save_session(report.session_id)
         outcome.timing["apply_feedback_and_commit_s"] = time.perf_counter() - feedback_started
         if candidate is not None:
             # Feedback returns only after the platform commit and snapshot
@@ -1749,7 +1762,8 @@ class AgentService:
                            if component.component_type == "RobotDriver"), None)
             if driver is None or not driver.properties.get("joint_sequence"):
                 raise ValueError(f"execution_object_without_articulated_driver: {object_id}")
-            expected = set(driver.properties["joint_sequence"])
+            from ..contracts.scene import ordered_joint_names
+            expected = set(ordered_joint_names(driver.properties["joint_sequence"]))
             if set(joints) - expected:
                 raise ValueError(f"execution_reported_unknown_joint: {object_id}")
             import math
@@ -1866,12 +1880,14 @@ class AgentService:
             ready, reason = True, None
         except ValueError:
             ready, reason = False, "control_planning_contract_missing_or_unsupported"
+        executable = self._probe_control()["control_status"] == "ready"
+        native = executable and (Path(self.config.execution_control_root) / "demo/dual_arm.py").is_file()
         return {"planning_protocols": ["2.0"] + (["4.1"] if ready else []),
-                "execution_protocols": ["2.0"] if self._probe_control()["control_status"] == "ready" else [],
-                "dual_planning_ready": ready, "dual_execution_ready": False,
+                "execution_protocols": ["2.0"] if executable else [],
+                "dual_planning_ready": native or ready, "dual_execution_ready": native,
                 "skill_contract_revision": contract.revision if ready else None,
-                "dual_planning_reason": reason,
-                "dual_execution_reason": "dual_arm_sequence_live_adapter_unavailable"}
+                "dual_planning_reason": None if native else reason,
+                "dual_execution_reason": None if native else "dual_arm_sequence_live_adapter_unavailable"}
 
     def health(self):
         status = {"service":"ready","protocol":PROTOCOL_VERSION,"executed":False,
@@ -1880,7 +1896,7 @@ class AgentService:
                 "requires_open_browser":True,"gateway_protocol":PROTOCOL_VERSION,"commands":["2.0"]}}
         status.update(self.planning_capabilities())
         status["control_source"] = "Auto_Robot_demo"
-        status["arm_modes"] = ["single_arm"]
+        status["arm_modes"] = ["single_arm", "dual_arm"] if status["dual_execution_ready"] else ["single_arm"]
         status["ols_catalog_revision"] = self.app.pipeline.asset_catalog.revision if self.app.pipeline.asset_catalog else None
         # Expose the same profile availability that the planner advertises.
         # Calling catalog() without the registry makes every arm look
@@ -1933,7 +1949,7 @@ class AgentService:
                    if not value or not Path(value).exists()]
         if missing:
             return {"control_status": "unavailable", "control_reason": "missing_runtime_paths:" + ",".join(missing)}
-        return {"control_status": "ready", "control_reason": "configured_single_arm"}
+        return {"control_status": "ready", "control_reason": "configured_scene_arms"}
 
     def _probe_model(self):
         client = self.probe_client
@@ -2371,6 +2387,10 @@ def create_http_app(service):
 
     async def resolve_uncertain(request):
         payload = await request.json()
+        async with service.mutex:
+            return await reconcile_session(payload)
+
+    async def reconcile_session(payload):
         browser_id = payload.get("browserID")
         session_id = payload.get("sessionID")
         if not browser_id or not session_id:
@@ -2394,17 +2414,33 @@ def create_http_app(service):
             session = service._bind(session_id)
         finally:
             service.binding = previous_binding
-        if (session.pending_execution_request is not None or session.execution_reconciliation is not None
-                or session.recovery_context is not None):
-            raise ValueError("control_reconciliation_required")
         rows = service.tasks.db.execute("SELECT id,terminal FROM tasks WHERE session=? ORDER BY id DESC", (session_id,)).fetchall()
         if not rows or any(not row["terminal"] for row in rows):
             return web.json_response({"state":"kept_locked","sessionID":session_id,
                                       "reason":"recovery_task_not_terminal"})
         identifier = rows[0]["id"]
         record = service.tasks.get(identifier)
+        result = record["result"] or {}
+        pending = session.pending_execution_request
+        if session.recovery_context is not None:
+            raise ValueError("control_reconciliation_required")
+        if pending is not None or session.execution_reconciliation is not None:
+            from ..adapters.subprocess_execution import SubprocessExecutionAdapter
+            runner = service.execution()
+            ledger = session.execution_reconciliation or {}
+            recovery = result.get("recovery_context") or {}
+            if not (pending and session.scene is not None and not session.pending_step_ledger
+                    and ledger.get("control_started") is True
+                    and pending == ledger.get("request_id") == (result.get("execution") or {}).get("request_id")
+                    and ledger.get("input_scene_digest") == digest(session.scene)
+                    and (session.pending_commands or {}).get("request_id") == pending
+                    and result.get("outcome") == "failed" and recovery.get("write_attempted") is False
+                    and not (transaction_id or recovery.get("transactionID"))
+                    and isinstance(runner, SubprocessExecutionAdapter)
+                    and runner.has_failed_simulation_snapshot(pending, ledger["input_scene_digest"])):
+                raise ValueError("control_reconciliation_required")
         if transaction_id is None:
-            transaction_id = ((record["result"] or {}).get("recovery_context") or {}).get("transactionID")
+            transaction_id = (result.get("recovery_context") or {}).get("transactionID")
         expected_scene = session.scene or service.validate_scene(record["payload"]["scene"], session)
         # The gateway itself fences the old task and reads the live target session. Neither
         # a caller-supplied receipt nor a boolean assertion can authorize this transition.
@@ -2426,16 +2462,25 @@ def create_http_app(service):
                 or resolution == "new_session" and evidence.get("retired") is not True):
             return web.json_response({"state": "kept_locked", "sessionID": session_id,
                                       "reason": evidence.get("reason", "uncertain_evidence_invalid")})
+        if pending is not None:
+            session.pending_execution_request = None
+            session.pending_commands = None
+            session.execution_reconciliation = None
+        chain = session.conversation_memory.active_failure_chain
+        if chain is not None and chain.state.value == "blocked_reconciliation" and chain.last_attempt_turn_id == f"web-{identifier}":
+            chain.state = type(chain.state).CANCELLED
+            chain.latest_question = None
+        session.sync_state = "synchronized"
+        session.session_phase = "setup"
+        session.platform.lease = None
+        session.platform.lease_state = "released"
+        session.platform.lease_uncertain = False
+        session.recovery_context = None
+        service.app._save_session(session_id)
         with service.tasks.lock, service.tasks.db:
             service.tasks.db.execute("UPDATE sessions SET uncertain=0 WHERE id=?", (session_id,))
             if resolution == "new_session":
                 service.tasks.db.execute("UPDATE sessions SET active=0 WHERE id=?", (session_id,))
-        session.sync_state = "synchronized"
-        session.session_phase = "setup"
-        session.platform.lease = None
-        session.platform.lease_uncertain = False
-        session.recovery_context = None
-        service.app._save_session(session_id)
         return web.json_response({"state":"resolved","sessionID":None if resolution == "new_session" else session_id,
             "transactionID":transaction_id,"resolution":resolution,
             "scene_id":expected_scene.scene_id,"scene_version":expected_scene.scene_version,

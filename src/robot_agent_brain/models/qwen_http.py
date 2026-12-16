@@ -1401,11 +1401,11 @@ class QwenHTTPProvider:
                     prompt = stage_request.prompt + (
                         "\n\n上一轮输出不被接受：" + str(exc) +
                         "\n请严格按规范重新输出一份完整文档，只返回 {\"commands\":[...]} JSON，"
-                        "不要解释文字：命令必须来自 approach/pick/lift_up/retreat/move_to/put/pull/push，"
+                        "不要解释文字。使用上方单臂技能规范与本轮实测机构状态，"
                         "参数只用规范表格里列出的名字，target 只用给定场景 ID 或 home/end_effector"
                         "（lift_up/pull/push 不写 target），put 的 relation 只在任务要求侧向落点时写，"
                         "不要写 distance_m（由 Brain 回填），"
-                        "pick 与 put 前后必须分别是同一 target 的 approach 与 retreat。")
+                        "检查每次 pick 前夹爪是否为空，并按技能规范完成交互。")
 
     def plan_layout(self, request):
         from .layout_planning import LayoutPlanningRequest, LayoutPatternDraft

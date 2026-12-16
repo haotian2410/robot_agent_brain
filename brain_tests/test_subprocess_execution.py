@@ -92,6 +92,23 @@ def test_the_reduction_reads_the_world_the_browser_is_showing(tmp_path, monkeypa
     assert link.seen["describe_root"] == "/tmp/control"
 
 
+@pytest.mark.parametrize(("backend", "reported_id", "timed_out", "discarded"), [
+    ("mujoco", "r-1", False, True), ("physical", "r-1", False, False),
+    ("mujoco", "stale", False, False), ("mujoco", "r-1", True, False),
+])
+def test_failed_run_identifies_its_isolated_simulation(tmp_path, monkeypatch, backend, reported_id, timed_out, discarded):
+    link = Link(dict(ok=False, steps=[], moved={}, holding_object=None, traj_path=None,
+                     error_code="GRASP_PRECHECK_FAILED", detail=None))
+    sub = adapter(tmp_path, link, monkeypatch, backend=backend)
+    build = link.workspace.build
+    link.workspace.build = lambda root, **kw: build(Path(root) / kw["request_id"], **kw)
+    link.runner.run = lambda ws, **kw: SimpleNamespace(
+        workspace=ws, timed_out=timed_out, report={"success": False, "request_id": reported_id})
+    outcome = sub.run(commands(), SCENE)
+    assert outcome.isolated_workspace_discarded_verified is discarded
+    assert outcome.received_request_id == ("r-1" if reported_id == "r-1" else None)
+
+
 def test_transport_name_is_restored_in_verified_final_scene(tmp_path, monkeypatch):
     import copy
     source = copy.deepcopy(SCENE)
@@ -166,3 +183,23 @@ def test_success_without_restorable_state_is_not_reported_complete(tmp_path, mon
     result = adapter(tmp_path, link, monkeypatch).run(commands(), SCENE)
     assert not result.ok
     assert result.error_code == "execution_final_state_incomplete"
+
+
+def test_matching_summary_confirms_delivery_even_when_artifacts_cannot_be_reduced(tmp_path, monkeypatch):
+    link = Link({})
+    sub = adapter(tmp_path, link, monkeypatch)
+
+    def run(ws, **_):
+        ws.out = ws.root / "output"
+        ws.out.mkdir()
+        (ws.out / "summary.json").write_text('{"request_id":"r-1","success":false}')
+        return SimpleNamespace(report={"error": "control_output_invalid"}, succeeded=False)
+
+    def invalid_feedback(*args, **kwargs):
+        raise ValueError("unreadable feedback")
+
+    link.runner.run = run
+    link.feedback.summarize = invalid_feedback
+    outcome = sub.run(commands(), SCENE)
+    assert not outcome.ok
+    assert outcome.received_request_id == "r-1"

@@ -42,6 +42,8 @@ class RobotModeLock(BaseModel):
 
     def check_setup(self, setup, revision):
         if setup is None:
+            if self.mode == "dual" and self.profile_id == "scene_dual" and self.setup_revision == revision:
+                return
             if self.mode == "single" and self.profile_id == "default_single" and self.setup_revision == revision:
                 return
             raise ValueError("robot_mode_lock_setup_mismatch")

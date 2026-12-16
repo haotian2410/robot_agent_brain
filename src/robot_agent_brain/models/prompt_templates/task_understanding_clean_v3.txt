@@ -641,6 +641,8 @@ operations=[{"operation":"grasp","target":"apple","arm":"left"},
 
 机器人任务使用顶层 `entities`、`relations` 和 `operations`。
 
+单臂按现实中一只夹爪能完成的顺序规划。放入带门或可抽拉的封闭空间时，若需先打开机构，operations 先列 open，再列依赖它的 pick_and_place；完成开合并松开把手后才能抓待搬物。用户已打开或现场有可用开口时直接抓放；普通敞口容器直接抓放。
+
 常用操作：
 
 - `grasp`、`release`、`locate`、`move`、`pick_and_place`、`press`、`open`、`close` 及下文的双臂任务；

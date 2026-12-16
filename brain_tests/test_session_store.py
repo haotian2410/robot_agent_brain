@@ -145,3 +145,29 @@ def test_a_rebuilt_set_is_not_reported_as_a_lost_checkpoint(tmp_path):
     saved = json.loads((tmp_path / "set-order" / "session_state.json").read_text(encoding="utf-8"))
     assert set(saved["dispatched_requests"]) == {"req-36", "req-37", "req-38", "req-39",
                                                  "keep-a", "keep-b", "keep-c"}
+
+
+def test_edit_notice_delivery_persists_per_session_and_revision(tmp_path):
+    app = application(tmp_path)
+    app.handle("two apples", session_id="a")
+    notices = app.get_session("a").edit_notifications
+    first = notices.prepare("before-edit")
+    assert first.scene_edited
+    notices.revision += 1
+    notices.acknowledge("before-edit")
+    app._save_session("a")
+
+    restarted = application(tmp_path)
+    notices = restarted.get_session("a").edit_notifications
+    assert notices.prepare("before-edit") == first
+    assert notices.prepare("after-edit").scene_edited
+    notices.acknowledge("after-edit")
+    notices.acknowledge("before-edit")  # A late duplicate cannot rewind delivery.
+    assert not notices.prepare("following").scene_edited
+    assert restarted.get_session("b").edit_notifications.prepare("following").scene_edited
+
+    path = tmp_path / "a" / "session_state.json"
+    checkpoint = json.loads(path.read_text())
+    del checkpoint["edit_notifications"]
+    path.write_text(json.dumps(checkpoint))
+    assert application(tmp_path).get_session("a").edit_notifications.prepare("legacy-first").scene_edited

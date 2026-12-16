@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 from pathlib import Path
 from importlib.resources import files
 from ..contracts.asset_catalog import AssetCatalogSnapshot
@@ -143,7 +144,7 @@ def build_atomic_skill_reference_tables() -> str:
     lines += ["",
               "- `move_to.target` 可以是整数场景 ID，也可以是命名目标 `home` 或 `end_effector`；其余技能的 `target` 只能是整数场景 ID。",
               "- `lift_up`、`pull`、`push` 没有 `target`。",
-              "- `approach.search` 默认 0.02～0.10 m、步长 0.005 m；`retreat.search` 默认 0.03～0.10 m、步长 0.005 m；省略即取默认。",
+              "- `approach.search` 和 `retreat.search` 默认 0.03～0.08 m、步长 0.01 m；省略即取默认。",
               "- `pick.hold_force` 默认 10.0 N；`lift_up.distance` 默认 0.02 m，必须大于 0。",
               "- `put.relation` 只能是 `at`、`front`、`behind`、`left`、`right`、`above`、`below`，省略等价于 `at`；"
               "`front`/`behind`/`left`/`right` 是目的地水平外侧、需要可见支撑面，`above`/`below` 是沿世界 Z 轴的空间释放点、可悬空。"
@@ -180,8 +181,12 @@ def build_atomic_draft_output_rules() -> str:
 禁止顶层出现 schema_version、request_id、scene_id、scene_version、metadata、explanation 或其他字段。
 文件级身份和版本字段由 Python 在校验后填写；不要从上下文复制这些字段到输出顶层。
 本次单臂草稿只生成 command_id、skill_name、parameters。Python 在导出时填 arm=single 和空依赖数组。
-按 Brain 当前 operation 顺序和已知持物规划，任务图由 Brain 维护。只使用附录列出的可执行技能。
-抓放动作保留相应的 retreat。开关抽屉按本次 Brain 任务图展开。
+草稿使用子任务技能表达各阶段，导出器将普通连续搬运编排为 PickAndPlace。按 Brain 当前 operation 顺序和已知持物规划，任务图由 Brain 维护。只使用附录列出的可执行技能。
+mechanism_state 按关节名给出当前场景实测的 current 和行程 limits（同一关节单位一致）。缺少 current 表示未知。
+按已绑定的操作与机构实际状态规划。已有开口可供放置时直接抓放；仅把可动机构作为放置目的地，不代表用户要求操作把手。
+pick_and_place 中只 pick 已绑定的 source，只 put 到 destination。行程上限不是目标开度；不得因尚有剩余行程而补拉到上限。
+独立的机构开合操作按 operations 顺序执行。需要先开机构再搬运时，先完成把手操作、释放并撤离，再抓取搬运物。
+抓放动作保留相应的 retreat。
 推拉成功后仍夹持同一把手，release 的 target 是该把手。
 不要输出 Markdown、解释文字或完整请求文件。不要因为省略文件级字段而省略必要动作。
 格式示例：{"commands":[{"command_id":"1","skill_name":"approach","parameters":{"target":17}}]}。
@@ -208,6 +213,9 @@ def _atomic_skill_interface(source_path):
 def build_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
     from ..contracts.task_recipes import load_task_graphs
     interface, sha = _atomic_skill_interface(source_path)
+    # Control documents both arm modes. Keep shared skill definitions and
+    # remove dual-arm example sections only from the single-arm projection.
+    interface = re.sub(r"^### 双臂示例[^\n]*\n.*?(?=^#{1,3} |\Z)", "", interface, flags=re.M | re.S)
     catalog = load_task_graphs()
     recipes = [f"{name} = " + " → ".join(step.skill for step in graph.steps)
                for name, graph in catalog.graphs.items() if graph.mode == "single"]

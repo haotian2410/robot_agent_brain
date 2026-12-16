@@ -75,7 +75,34 @@ class CameraProperties(StrictModel):
         return self
 
 
+def ordered_joint_names(sequence):
+    """Flatten the declared groups for joint comparisons; the scene keeps the wire format."""
+    if isinstance(sequence, list):
+        groups = [sequence]
+    elif isinstance(sequence, dict):
+        groups = []
+        for key, group in sequence.items():
+            if key in ("arms", "grippers"):
+                if not isinstance(group, dict):
+                    raise ValueError("invalid named joint group")
+                groups.extend(group.values())
+            else:
+                groups.append(group)
+    else:
+        raise ValueError("invalid joint sequence")
+    names = []
+    for group in groups:
+        if not isinstance(group, list) or not all(isinstance(n, str) and n for n in group):
+            raise ValueError("invalid joint names")
+        names.extend(group)
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate joint names")
+    return names
+
+
 class RobotDriverProperties(StrictModel):
+    arm_count: int | None = Field(default=None, ge=0)
+    gripper_count: int | None = Field(default=None, ge=0)
     joint_sequence: list[str] = Field(default_factory=list)
     joint_limits: dict[str, tuple[float, float]] | None = None
     initial_joint_positions_rad: dict[str, float] | None = None
@@ -86,6 +113,12 @@ class RobotDriverProperties(StrictModel):
     position: list[tuple[float, float, float]] | None = None
     quaternion_xyzw: list[tuple[float, float, float, float]] | None = None
     role: str = "arm"
+
+    @field_validator("joint_sequence", mode="before",
+                     json_schema_input_type=list[str] | dict[str, list[str] | dict[str, list[str]]])
+    @classmethod
+    def read_joint_groups(cls, sequence):
+        return ordered_joint_names(sequence)
 
     @model_validator(mode="after")
     def valid_joints(self):

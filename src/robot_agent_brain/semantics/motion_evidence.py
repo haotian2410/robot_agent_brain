@@ -100,7 +100,8 @@ def motion_bindings(instruction, operations, kind_field):
     """
     moves = [(i, op) for i, op in enumerate(operations)
              if getattr(op, kind_field) in {"move", "translate"}]
-    if not moves:
+    strokes = [(i, op) for i, op in enumerate(operations) if getattr(op, kind_field) in {"open", "close"}]
+    if not moves and not strokes:
         return {}
     # Python appends dialogue metadata after the user clause. Its comma-separated
     # entity names are not additional movement clauses or evidence of a length.
@@ -108,6 +109,30 @@ def motion_bindings(instruction, operations, kind_field):
     clauses = [s.strip() for s in _CLAUSE_BREAK.split(instruction) if s.strip()]
     # When D/U supplies one clause per operation, lengths on other
     # operations (for example a landing endpoint) belong to their own slots.
+    result = {}
+    for i, op in strokes:
+        operation_id = getattr(op, "operation_id", None) or f"op-{i+1}"
+        clause = clauses[i] if len(clauses) == len(operations) else None
+        if op.measurement is not None:
+            op.measurement.verify_binding(instruction, operation_id, "distance_m")
+            if clause is not None and op.measurement.phrase not in clause:
+                raise ValueError("measurement_binding_mismatch")
+            length = op.measurement.metres
+        else:
+            quantities = list(LENGTH.finditer(clause or ""))
+            if op.distance_m is None and not quantities:
+                continue
+            if len(quantities) != 1 or (op.distance_m is None and clause[quantities[0].end():].strip()):
+                raise ValueError("motion_distance_evidence_missing")
+            m = quantities[0]
+            length = MeasuredLength(operation_id=operation_id, field="distance_m", clause=clause,
+                                    phrase=m[0], value=number(m["number"].lower()),
+                                    unit=ALIASES[m["unit"].lower()]).metres
+        if op.distance_m is not None and not math.isclose(op.distance_m, length):
+            raise ValueError("measurement_normalization_mismatch")
+        result[i] = {"distance_m": length}
+    if not moves:
+        return result
     movement_clauses = [clauses[i] for i, _ in moves] if len(clauses) == len(operations) else clauses
     measured = [c for c in movement_clauses if LENGTH.search(c) or _AMPLITUDE.search(c)]
     # A single collective translation supplies one distance to distinct objects.
@@ -118,7 +143,6 @@ def motion_bindings(instruction, operations, kind_field):
               and len({op.target for _, op in moves}) == len(moves)
               and len({op.coordinate_frame for _, op in moves}) == 1
               and all(op.direction == spans[0].direction for _, op in moves))
-    result = {}
     last_start = -1
     used_clauses = set()
     for idx, (i, op) in enumerate(moves):

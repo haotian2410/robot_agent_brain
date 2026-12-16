@@ -32,6 +32,7 @@ def relative_session(side, axis, **region):
 ])
 def test_relative_layout_runs_through_pipeline_and_commits_once(side, axis, positive):
     session, turn, editor = relative_session(side, axis)
+    revision = session.edit_notifications.revision
     before = session.scene.model_copy(deep=True)
     result = session.process_turn("relative", turn)
     assert session.scene.scene_version == before.scene_version + 1
@@ -50,6 +51,7 @@ def test_relative_layout_runs_through_pipeline_and_commits_once(side, axis, posi
         assert facts.footprint_contains(obj, before.objects[0], session.scene)
     assert session.arrangement_index.get(turn.arrangement_spec.arrangement_id).slot_bindings == result.layout_resolution.slot_bindings
     assert session.process_turn("relative", turn) == result
+    assert session.edit_notifications.revision == revision + 1
     assert session.scene.scene_version == before.scene_version + 1
 
 
@@ -64,9 +66,11 @@ def test_relative_layout_failure_does_not_publish(region, error):
     data["region"].update(region)
     turn = turn.model_copy(update={"arrangement_spec": ArrangementSpec.model_validate(data)})
     before = session.scene.raw_document()
+    revision = session.edit_notifications.revision
     with pytest.raises(ValueError, match=error):
         session.process_turn("refused", turn)
     assert session.scene.raw_document() == before
+    assert session.edit_notifications.revision == revision
     assert not session.arrangement_index.snapshot()
     assert not session.layout_request_receipts
     assert not session.exported_commands

@@ -116,7 +116,7 @@ class Operation(StrictModel):
     @model_validator(mode="before")
     @classmethod
     def metric_move(cls, value):
-        if isinstance(value, dict) and value.get("task_type") == "move" and value.get("measurement"):
+        if isinstance(value, dict) and value.get("task_type") in {"move", "open", "close"} and value.get("measurement"):
             quantity = MeasuredLength.model_validate(value["measurement"])
             if quantity.field != "distance_m":
                 raise ValueError("measurement_binding_mismatch")

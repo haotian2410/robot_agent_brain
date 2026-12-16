@@ -4,6 +4,7 @@ import uuid
 import json
 import re
 import traceback
+from .planning.scene_arm_tasks import dual_bindings
 from pathlib import Path
 from pydantic import ValidationError
 from .config import BrainConfig
@@ -142,7 +143,7 @@ class BrainApplication:
         self.platform_factory = platform_factory
 
     @staticmethod
-    def _validate_recovery_u_conditions(turn, evidence, *, aliases=None):
+    def _validate_recovery_u_conditions(turn, evidence, *, aliases=None, reference_catalog=None):
         """Ensure ordinary U did not silently drop R's accepted fields."""
         amendments = (evidence or {}).get("accepted_amendments") or []
         if not amendments:
@@ -159,12 +160,25 @@ class BrainApplication:
             operations = list(scene_edit.operations)
             entities = list(scene_edit.entities)
             relations = list(scene_edit.relations)
+        query = getattr(turn, "scene_query", None)
+        layout = getattr(turn, "arrangement_spec", None)
+        if query is not None:
+            entities, relations = query.entities, query.relations
+        elif layout is not None:
+            entities, relations = layout.members, layout.selection_relations
         def text(value):
             return str(value).strip().lower() if value is not None else ""
         from .asset_name_normalization import canonical_name
         def subjects_for(role):
             # R describes the manipulated object as source. Scene edits use
             # target for that same role; do not apply this alias to robot goals.
+            if query is not None:
+                if role in {"source", "target"}:
+                    return {query.target}
+                if role == "reference":
+                    return {query.reference} - {None}
+            if layout is not None and role in {"source", "target", "member"}:
+                return {e.entity_id for e in layout.members}
             attribute = "target" if scene_edit is not None and role == "source" else role
             if attribute in {"source", "destination", "target", "reference"}:
                 return {text(getattr(op, attribute, None)) for op in operations} - {""}
@@ -202,15 +216,17 @@ class BrainApplication:
             elif field in {"target", "reference", "selection"}:
                 role = text(amendment.get("subject_role"))
                 subjects = subjects_for(role)
+                if field == "selection":
+                    from .semantics.recovery_selection import spatial_selection_matches
+                    spatial = spatial_selection_matches(amendment, relations, subjects, entities,
+                                                        aliases, reference_catalog)
+                    if spatial is False:
+                        raise ValueError("failure_context_u_condition_lost:selection")
+                    if spatial is True:
+                        continue
                 found = wanted in subjects or any(text(e.entity_id) in subjects and entity_matches(e, value)
                                                   for e in entities)
-                if not found and field == "selection":
-                    # Selection predicates live on spatial relations, not on
-                    # entity names. Match the accepted role AND exact relation;
-                    # a leftmost destination must not prove a leftmost source.
-                    found = found or any(text(getattr(r, "scope", None)) == "selection"
-                        and text(getattr(r, "subject", None)) in subjects
-                        and text(getattr(r, "relation", None)) == wanted for r in relations)
+                if field == "selection":
                     if wanted == "all":
                         found = found or any(text(e.entity_id) in subjects and (
                             text(getattr(e, "quantity_mode", None)) == "all"
@@ -806,6 +822,7 @@ class BrainApplication:
                 if single_mode and turn.task_intent is not None:
                     turn.task_intent.require_single_arm_compatible()
                 if (turn.turn_kind == "robot_task" and turn.task_intent is not None and not single_mode
+                        and not (session.robot_setup is None and dual_bindings(pending_import or session.scene))
                         and (turn.task_intent.requires_dual or any(op.arm in {"left", "right"}
                                                                   for op in turn.task_intent.operations))):
                     contract = self.pipeline.control_skill_contract
@@ -826,7 +843,8 @@ class BrainApplication:
                     require_v4_contract(contract)
                 if session.last_recovery_evidence is not None:
                     self._validate_recovery_u_conditions(turn, session.last_recovery_evidence,
-                        aliases=self.pipeline.grounder.aliases)
+                        aliases=self.pipeline.grounder.aliases,
+                        reference_catalog=self.pipeline.grounder.scene_reference_catalog)
                 session.check_turn(turn)
                 if pending_import is not None:
                     self._load_scene_object(session_id, pending_import)

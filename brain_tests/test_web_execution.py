@@ -166,7 +166,7 @@ def test_executed_poses_become_the_next_world(tmp_path):
     clip = tmp_path / "trajectory.traj"
     clip.write_bytes(b"TRAJ")
     service, browser, session, commands, record, identifier = world(tmp_path, ExecutionOutcome(
-        ok=True, steps=rows(), moved=MOVED, traj_path=str(clip)))
+        ok=True, steps=rows(), moved=MOVED, traj_path=str(clip), received_request_id="r-1"))
     started = pose(session.scene, APPLE)["position"]
     result, trajs = dispatch(service, tmp_path, session, commands, record["id"])
     assert result["outcome"] == "scene_updated" and result["executed"] is True
@@ -181,6 +181,7 @@ def test_executed_poses_become_the_next_world(tmp_path):
     assert browser.calls.count(("POST", "/commitWorld")) == 1
     assert session.scene.scene_version == commands.scene_version + 1
     assert pose(session.scene, APPLE)["position"] == MOVED[APPLE]["position"] != started
+    assert session.edit_notifications.prepare("after-robot-writeback").scene_edited is False
     assert "scene_sub_version" not in session.scene.raw_document()
     # The document handed to the runner is the world the plan was derived from.
     assert service.execution_port.calls[0][1]["scene_id"] == canonical_commands(commands)["scene_id"]
@@ -257,6 +258,8 @@ def test_a_service_that_forbids_execution_never_reaches_the_runner(tmp_path):
     with pytest.raises(ValueError, match="execution_disabled"):
         dispatch(service, tmp_path, session, commands, record["id"])
     assert service.execution_port.calls == []
+    assert not session.edit_notifications.requests
+    assert session.edit_notifications.acknowledged_revision is None
     assert session.pending_commands is None and session.pending_execution_request is None
     assert browser.calls.count(("POST", "/commitWorld")) == 0
     assert session.scene.scene_version == commands.scene_version
@@ -305,6 +308,37 @@ def test_physical_failure_policy_does_not_authorize_discard(tmp_path):
     result, _ = dispatch(service, tmp_path, session, commands, record['id'])
     assert result['scene_commit_status'] == 'unchanged'
     assert result['execution']['writeback_status'] == 'none'
+
+
+def test_second_request_executes_after_discarded_grasp_failure(tmp_path, monkeypatch):
+    failure = ExecutionOutcome(ok=False, steps=rows(1, "failed", "GRASP_PRECHECK_FAILED"),
+                               error_code="GRASP_PRECHECK_FAILED", isolated_workspace_discarded_verified=True)
+    service, browser, session, commands, first, sid = world(tmp_path, failure)
+
+    def prepared_plan(session, platform, request, identifier, instruction):
+        plan = commands.model_copy(update={'request_id': f'run-{identifier}'})
+        document = canonical_commands(plan)
+        path = tmp_path / f'{identifier}.json'
+        path.write_text(json.dumps(document))
+        session.exported_commands[plan.request_id] = document
+        report = SimpleNamespace(session_id=sid, request_id=plan.request_id, artifacts={'commands': str(path)})
+        result = {'request_id': plan.request_id, 'scene_commit_status': 'unchanged'}
+        return report, result, service.dispatch(session, platform, report, identifier, result)
+
+    monkeypatch.setattr(service, '_run_step', prepared_plan)
+    service.execute(first['id'])
+    result = service.tasks.get(first['id'])['result']
+    assert result['error']['code'] == 'GRASP_PRECHECK_FAILED'
+    assert result['execution']['simulation_discarded']
+    assert not service.tasks.binding(sid)['uncertain']
+    assert session.session_phase == 'setup'
+    assert session.conversation_memory.recent_turns[-1].effect_evidence.execution_effect == 'simulation_discarded'
+    service.app.sessions.clear()
+    second, _ = service.tasks.submit(StartTask.model_validate({**first['payload'], 'clientRequestID': 'new-attempt'}))
+    service.execution_port.outcome = ExecutionOutcome(ok=True, steps=rows(), moved=MOVED)
+    service.execute(second['id'])
+    assert service.tasks.get(second['id'])['result']['executed']
+    assert len(service.execution_port.calls) == 2
 
 
 def test_active_robot_joint_state_does_not_require_command_target(tmp_path):
@@ -368,6 +402,8 @@ def test_opaque_runner_exception_preserves_pending_for_reconciliation(tmp_path):
     assert result["error"]["code"] == "execution_dispatch_failed"
     assert result["execution"]["steps"] == []
     assert session.pending_execution_request == commands.request_id and session.sync_state == "unknown"
+    assert session.edit_notifications.acknowledged_revision is None
+    assert session.edit_notifications.requests[commands.request_id].scene_edited
     assert trajs == [] and browser.calls.count(("POST", "/commitWorld")) == 0
 
 
@@ -457,3 +493,17 @@ def test_a_body_and_tally_that_disagree_are_refused(tmp_path, field, count):
             platform._call("POST", "/updateTraj", params={"count": count},
                            files=[(field, ("clip.traj", handle, "application/octet-stream"))])
     assert browser.trajectories == []
+
+
+@pytest.mark.parametrize("receipt,expected_next", [("r-1", False), ("another", True), (None, True)])
+def test_scene_edit_notice_needs_matching_receipt_even_on_control_failure(tmp_path, receipt, expected_next):
+    service, _, session, commands, record, identifier = world(tmp_path, ExecutionOutcome(
+        ok=False, no_effect_verified=True, error_code="initial_collision", received_request_id=receipt))
+    result, _ = dispatch(service, tmp_path, session, commands, record["id"])
+    assert result["executed"] is False
+    context = service.execution_port.calls[0][0].runtime_context
+    assert context["scene_edited"] is True
+    assert context["session_id"] == identifier
+    assert context["scene_edit_revision"] == session.edit_notifications.revision
+    assert session.edit_notifications.prepare(commands.request_id).scene_edited is True
+    assert session.edit_notifications.prepare("next-request").scene_edited is expected_next

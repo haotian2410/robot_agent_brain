@@ -1,3 +1,4 @@
+from ..planning.scene_arm_tasks import dual_bindings
 from ..contracts.camera import CameraRequest
 from ..contracts.commands import ExecutionFeedback, canonical_commands
 from ..contracts.scene import SceneConfig
@@ -5,11 +6,14 @@ from ..scene.scene_manager import SceneManager
 from .dialogue_state import DialogueState
 from .conversation_memory import ConversationMemory, StepLedgerEntry
 from ..errors import SceneCommitRejected
+from .edit_notifications import SceneEditNotifications
+
 
 class BrainSession:
     """Local semantic state commits only after platform acknowledgement."""
     def __init__(self, scene, pipeline, platform, *, robot_profiles=None, reference_registry=None,
                  release_policy=None):
+        self.edit_notifications = SceneEditNotifications()
         self.scene_manager = None
         self.scene_id_bits = 53
         self.seen_scene_object_ids = set()
@@ -42,6 +46,7 @@ class BrainSession:
         self.sync_state = "synchronized"
         self.session_phase = "setup"
         self.holding_object = None
+        self.holding_by_arm = {}
         self.execution_checkpoint = None
         self.execution_reconciliation = None
         self.robot_setup = None
@@ -104,11 +109,12 @@ class BrainSession:
         except Exception:
             self.sync_state = "unknown"
             raise
-        self._commit_manager(candidate)
+        self._commit_manager(candidate, user_edit=True)
         self.sync_state = "synchronized"
         self.session_phase = "setup"
         self.dialogue = DialogueState()
         self.holding_object = None
+        self.holding_by_arm = {}
         self.execution_checkpoint = None
         # A generic import is not proof that the old deployed bindings still
         # apply. Restore/configuration paths must explicitly supply them again.
@@ -265,7 +271,7 @@ class BrainSession:
                 raise ValueError("browser_platform_rebind_required")
         self._check_snapshot(self.platform.adopt(candidate), candidate)
         manager.next_scene_object_id = max(manager.next_scene_object_id, self.platform.next_object_id)
-        self._commit_manager(manager)
+        self._commit_manager(manager, user_edit=True)
         if current is None:
             self.platform_object_ids = set(platform_object_ids)
         elif platform_rebind and self.robot_assembly_adapter is not None:
@@ -331,6 +337,8 @@ class BrainSession:
                        for obj in scene.objects]
             arms = [(object_id, None) for object_id, driver in drivers
                     if driver is not None and getattr(driver, "role", None) != "passive"]
+        if dual_bindings(scene):
+            return "supported", ""
         if len(arms) > 1:
             return "unsupported", f"single_arm_required: scene_has_{len(arms)}_arms"
         if self.robot_profiles and self.robot_profiles.profiles:
@@ -353,7 +361,8 @@ class BrainSession:
             from ..scene.component_access import SceneIndex
             actual = SceneIndex(scene).robot_driver(arms[0][0])
             expected_driver = expected.driver or {}
-            expected_sequence = [str(name) for name in expected_driver.get("joint_sequence", [])]
+            from ..contracts.scene import ordered_joint_names
+            expected_sequence = ordered_joint_names(expected_driver.get("joint_sequence", []))
             if actual is None:
                 return "unsupported", "scene_robot_driver_missing"
             actual_sequence = [str(name) for name in actual.joint_sequence]
@@ -372,7 +381,18 @@ class BrainSession:
             return "unsupported", f"assembly_check_failed: {type(exc).__name__}: {exc}"
         return "supported", ""
 
-    def _commit_manager(self, manager):
+    def _commit_manager(self, manager, *, user_edit=False):
+        if user_edit:
+            # A version-only save is not an edit. Compare lossless documents so
+            # browser edits to components outside the typed view are included.
+            def contents(scene):
+                document = scene.raw_document()
+                document.pop("scene_version", None)
+                document.pop("scene_sub_version", None)
+                return document
+
+            if self.scene_manager is None or contents(self.scene_manager.scene) != contents(manager.scene):
+                self.edit_notifications.revision += 1
         self.scene_manager = manager
         self.seen_scene_object_ids = set(manager.seen_scene_object_ids)
         self.next_scene_object_id = manager.next_scene_object_id
@@ -465,7 +485,7 @@ class BrainSession:
         except Exception:
             self.sync_state = "unknown"
             raise
-        self._commit_manager(manager)
+        self._commit_manager(manager, user_edit=True)
         # A platform swap may add or remove the OLS pedestal while arm,
         # gripper and camera ids remain stable.  Keep the session manifest in
         # lock-step with that candidate so the next browser report is not
@@ -514,7 +534,7 @@ class BrainSession:
             self.sync_state = "unknown"
             raise
         self.sync_state = "synchronized"
-        self._commit_manager(candidate)
+        self._commit_manager(candidate, user_edit=True)
         self._invalidate_plans()
         return self.scene
 
@@ -543,6 +563,8 @@ class BrainSession:
         if self.sync_state == "synchronized" and self.pending_execution_request is None:
             if self.arm_states:
                 confirmed = {side: arm.holding_object for side, arm in self.arm_states.arms.items() if arm.state_known}
+            elif self.holding_by_arm:
+                confirmed = dict(self.holding_by_arm)
             elif self.holding_object is not None:
                 confirmed["single"] = self.holding_object
         return {"confirmed_holding": confirmed, "locked": bool(self.robot_mode_lock and self.robot_mode_lock.locked),
@@ -585,6 +607,11 @@ class BrainSession:
             # in experimental fixtures, handled by the assembly path.  It is
             # not a legacy robot task and must not require a task profile.
             pass
+        elif (turn.turn_kind == "robot_task" and self.robot_setup is None and dual_bindings(self.scene)
+              and not (self.robot_mode_lock and self.robot_mode_lock.mode == "single")):
+            if any(oid is not None for oid in self.holding_by_arm.values()):
+                from .execution_checkpoint import for_dispatch
+                for_dispatch(self)
         elif (turn.turn_kind == "robot_task" and turn.task_intent is not None
                 and turn.task_intent.requires_dual
                 and not (self.robot_mode_lock and self.robot_mode_lock.locked)):
@@ -748,6 +775,7 @@ class BrainSession:
         # non-robot turns never decide mode, and no physical binding is guessed.
         if (turn.turn_kind == "robot_task" and turn.robot_setup_request is None
                 and turn.task_intent is not None and turn.task_intent.requires_dual
+                and not dual_bindings(self.scene)
                 and not (self.robot_mode_lock and self.robot_mode_lock.locked)
                 and (self.robot_setup is None or self.robot_setup.mode != "dual")):
             from ..contracts.robot_setup import RobotSetupRequest
@@ -856,7 +884,7 @@ class BrainSession:
                                            locked_robot_mode=self.robot_mode_lock.mode if self.robot_mode_lock and self.robot_mode_lock.locked else None,
                                            dialogue=self.dialogue, capture=self.capture,
                                            assignment_capture=self._capture_arm_assignment,
-                                           held_object=self.holding_object, bindings_override=effective_bindings, edit_defaults=edit_defaults,
+                                           held_object=self.holding_object, holding_by_arm=self.holding_by_arm, bindings_override=effective_bindings, edit_defaults=edit_defaults,
                                            seen_scene_object_ids=self.seen_scene_object_ids,
                                            next_scene_object_id=self.next_scene_object_id,
                                            reserve_layout_ids=lambda count, minimum: self._reserve_layout_ids(request_id, count, minimum),
@@ -975,7 +1003,7 @@ class BrainSession:
         except Exception:
             self.sync_state = "unknown"
             raise
-        self._commit_manager(manager)
+        self._commit_manager(manager, user_edit=True)
         self.robot_setup = prepared.setup
         surviving = {obj.object_id_in_scene for obj in prepared.scene.objects}
         focus = self.dialogue.last_entity_ids or ([self.dialogue.last_entity_id] if self.dialogue.last_entity_id is not None else [])
@@ -990,6 +1018,7 @@ class BrainSession:
             source="first_turn")
         self.arm_states = initial
         self.holding_object = None
+        self.holding_by_arm = {}
         self.execution_checkpoint = None
         self.platform_object_ids = (set(self.platform_object_ids or ()) - {self.profile_object_map[i] for i in current_profile.robot_object_ids}) | prepared.robot_object_ids
         self.profile_object_map = dict(prepared.template_id_map)
@@ -1159,7 +1188,7 @@ class BrainSession:
         except Exception:
             self.sync_state = "unknown"
             raise
-        self._commit_manager(manager)
+        self._commit_manager(manager, user_edit=True)
         self.arrangement_index = restored_arrangements
         self.robot_setup = remapped.robot_setup
         self.profile_object_map = ({int(k): remapped.id_map[v] for k, v in manifest.profile_object_map.items()}
@@ -1281,21 +1310,24 @@ class BrainSession:
             # Atomic commands are scene-bound.  Attach the resolved OLS arm
             # assembly at the last Brain-owned boundary so the bridge/control
             # path cannot silently use its default UR5e configuration.
-            if (getattr(result.commands, "schema_version", None) == "2.0"
-                    and self.robot_assembly_adapter is not None and self.scene is not None):
+            if getattr(result.commands, "schema_version", None) == "2.0" and self.scene is not None:
                 # Lightweight semantic fixtures may deliberately omit a robot;
                 # preserve their historical command-only behavior.  A real web
                 # execution is gated earlier by the platform capability check,
                 # so an initialized platform never silently loses this context.
-                try:
-                    runtime_context = self.robot_assembly_adapter.execution_context(self.scene)
-                except ValueError:
-                    runtime_context = None
+                runtime_context = result.commands.runtime_context
+                if self.robot_assembly_adapter is not None:
+                    try:
+                        assembly = self.robot_assembly_adapter.execution_context(self.scene)
+                    except ValueError:
+                        assembly = None
+                    if assembly is not None:
+                        runtime_context = {**(runtime_context or {}), **assembly}
+                from .execution_checkpoint import for_dispatch
+                checkpoint = for_dispatch(self)
+                if checkpoint is not None:
+                    runtime_context = dict(runtime_context or {}, execution_checkpoint=checkpoint)
                 if runtime_context is not None:
-                    from .execution_checkpoint import for_dispatch
-                    checkpoint = for_dispatch(self)
-                    if checkpoint is not None:
-                        runtime_context['execution_checkpoint'] = checkpoint
                     result = result.model_copy(update={
                         "commands": result.commands.model_copy(update={"runtime_context": runtime_context})
                     })
@@ -1305,7 +1337,8 @@ class BrainSession:
             self.last_exported_request = request_id
             self.last_request_id = request_id
         if result.scene_patch is not None:
-            if self.holding_object is not None and any(op.object_id_in_scene == self.holding_object for op in result.scene_patch.operations):
+            held_ids = {self.holding_object, *self.holding_by_arm.values()} - {None}
+            if any(op.object_id_in_scene in held_ids for op in result.scene_patch.operations):
                 raise ValueError("scene_edit_held_object_conflict")
             self.apply_scene_patch(result.scene_patch)
         if getattr(result, "layout_resolution", None) is not None:
@@ -1331,9 +1364,10 @@ class BrainSession:
         if decides_mode and not (self.robot_mode_lock and self.robot_mode_lock.locked):
             from ..contracts.robot_mode_lock import RobotModeLock
             setup = self.robot_setup
+            native = setup is None and dual_bindings(self.scene)
             self.robot_mode_lock = RobotModeLock(
-                mode=setup.mode if setup else "single",
-                profile_id=setup.profile_id if setup else "default_single",
+                mode=setup.mode if setup else "dual" if native else "single",
+                profile_id=setup.profile_id if setup else "scene_dual" if native else "default_single",
                 source=self.robot_mode_lock.source if self.robot_mode_lock else "default",
                 setup_revision=self.robot_setup_revision).accept(self.session_turn_index)
             self.first_robot_mode_turn_id = request_id
@@ -1404,7 +1438,7 @@ class BrainSession:
         self.pending_execution_request = commands.request_id
         self.dispatched_requests.add(commands.request_id)
 
-    def apply_execution_feedback(self, feedback: ExecutionFeedback, *, confirmed_scene=None, feedback_source="external", execution_checkpoint=None):
+    def apply_execution_feedback(self, feedback: ExecutionFeedback, *, confirmed_scene=None, feedback_source="external", execution_checkpoint=None, holding_by_arm=None):
         if self.pending_commands and self.pending_commands["schema_version"] == "3.0":
             from ..contracts.feedback_v3 import ExecutionFeedbackV3
             if not isinstance(feedback, ExecutionFeedbackV3):
@@ -1432,7 +1466,7 @@ class BrainSession:
         if feedback_source not in {"external", "simulated"}:
             raise ValueError("execution_feedback_source_invalid")
         from .execution_checkpoint import bind
-        checkpoint = (bind(execution_checkpoint, candidate, feedback.request_id, feedback.holding_object)
+        checkpoint = (bind(execution_checkpoint, candidate, feedback.request_id, feedback.holding_object, holding_by_arm)
                       if candidate is not None else None)
         self.sync_state = "unknown"
         if candidate is not None:
@@ -1442,6 +1476,7 @@ class BrainSession:
             self.sync_state = "synchronized"
         if candidate is not None:
             self.execution_checkpoint = checkpoint
+            self.holding_by_arm = dict(holding_by_arm or {})
         self.holding_object = feedback.holding_object
         if self.robot_setup is not None and self.robot_setup.mode == "single":
             from ..contracts.robot_setup import RobotRuntimeState

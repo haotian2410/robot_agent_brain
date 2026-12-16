@@ -34,3 +34,11 @@ def test_active_planner_separates_skill_interface_and_brain_task_graph():
         assert "depends_on 只填写必须先成功的异臂命令" in prompt
         assert "## 4. 常用任务级 Skill Graph" not in prompt
     assert "open = Pick → pull → release → retreat" in single
+
+
+def test_dual_examples_only_reach_the_dual_planner():
+    single, _ = build_atomic_skill_prompt()
+    dual, _ = build_dual_atomic_skill_prompt()
+    assert "### 双臂示例" in dual and '"arm": "right"' in dual
+    assert "### 双臂示例" not in single and '"arm": "right"' not in single
+    assert "mechanism_state" in single

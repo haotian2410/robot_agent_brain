@@ -228,6 +228,8 @@ def _compile_parent(op, names, args, primary, contract, graphs, facts, held, dep
         for side, step, path in rows:
             skill, params = step["skill_name"], step["parameters"]
             if skill in {"pull", "push"}:
+                if name in {"open", "close"} and op.distance_m is not None:
+                    params["distance"] = op.distance_m
                 if held[side] != obj or contract.skills[skill].holding_effect.action != "preserve":
                     raise ValueError("task_recipe_stroke_requires_held_handle: " + side)
             if skill == "move_to" and params.get("target") == "home" and (facts is None or side not in facts.home_arms):

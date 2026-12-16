@@ -1,11 +1,9 @@
 """Explicit material and quantity evidence for a layout's member phrase."""
 
-import json
 import re
-from functools import lru_cache
-from importlib.resources import files
 
 from ..planning.layout_constraints import _number
+from .category_aliases import default_category_aliases
 
 _LAYOUT = re.compile(
     r"摆|排成|排列|拼出|拼成|围成|布置|\b(?:arrange|spell|form|pattern)\b",
@@ -22,19 +20,13 @@ _COUNT_RANGE = re.compile(
 )
 
 
-@lru_cache(maxsize=1)
-def _category_aliases():
-    source = files("robot_agent_brain.resources").joinpath("assets.json")
-    return json.loads(source.read_text(encoding="utf-8"))["category_aliases"]
-
-
 def selection_evidence(instruction, catalog):
     if not catalog or not _LAYOUT.search(instruction):
         return {}
     categories = {asset.category for asset in catalog.models if asset.category} | set(
-        _category_aliases().values()
+        default_category_aliases().values()
     )
-    aliases = {**{name: name for name in categories}, **_category_aliases()}
+    aliases = {**{name: name for name in categories}, **default_category_aliases()}
     # Match a material noun, not a support ("在桌面上") or part of another noun.
     evidence = {}
     for name, category in aliases.items():

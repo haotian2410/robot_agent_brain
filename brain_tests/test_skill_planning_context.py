@@ -58,3 +58,35 @@ def test_atomic_catalog_is_self_contained_not_recipes():
     assert {d["name"] for d in definitions} == {"locate", "move", "grasp", "release", "press", "pull", "push"}
     assert all(d["description"] and d["prompt_signature"] and d["effects"] for d in definitions)
     assert "pick_and_place" not in REGISTRY.prompt_catalog()
+
+
+def test_only_bound_passive_joints_expose_current_state_and_limits():
+    from robot_agent_brain.contracts.scene import parse_scene_document
+
+    def mechanism(identifier, role, joints, current):
+        return {"object_id_in_scene": identifier, "object_name_in_scene": f"object-{identifier}",
+                "components": [{"component_type": "Transform", "properties": {}},
+                               {"component_type": "RobotDriver", "properties": {
+                    "role": role, "joint_sequence": joints, "joint_limits": {j: [0, 1] for j in joints},
+                    "initial_joint_positions_rad": {j: 0.5 for j in joints},
+                    "now_joint_positions_rad": current, "vendor_extension": "opaque"}}]}
+
+    document = {"scene_schema_version": 1, "scene_id": 1, "scene_version": 0,
+                "objects": [mechanism(101, "arm", ["arm_axis"], {"arm_axis": 0}),
+                            mechanism(102, "passive", ["slide", "hinge", "unknown"],
+                                      {"slide": 0.12, "hinge": 0.0}),
+                            mechanism(103, "passive", ["unrelated"], {"unrelated": 0.3})]}
+    scene = parse_scene_document(document).view
+    ctx = build_planner_context(placement_task(), scene=scene)
+    entities = [entity.model_dump(mode="json", exclude_none=True) for entity in ctx.entities]
+    assert "mechanism_state" not in entities[0]
+    assert entities[1]["mechanism_state"] == {
+        "slide": {"current": 0.12, "limits": [0, 1]},
+        "hinge": {"current": 0.0, "limits": [0, 1]},
+        "unknown": {"limits": [0, 1]},
+    }
+    assert "unrelated" not in ctx.model_dump_json()
+
+    document["objects"][1]["components"][1]["properties"].pop("now_joint_positions_rad")
+    unmeasured = build_planner_context(placement_task(), scene=parse_scene_document(document).view)
+    assert unmeasured.entities[1].mechanism_state is None
