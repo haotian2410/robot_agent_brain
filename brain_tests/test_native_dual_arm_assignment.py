@@ -83,3 +83,34 @@ def test_pour_still_gets_two_distinct_arm_roles(scene):
     commands = plan(scene, [op], usage="both_required")
     pour, = [row for row in commands if row["skill_name"] == "Pour"]
     assert (pour["pouring_arm"], pour["receiving_arm"]) == ("arm2", "arm1")
+
+
+@pytest.mark.parametrize("held", [{"arm1": 8}, {"arm2": 11}, {"arm1": 8, "arm2": 11}])
+def test_pour_reuses_only_confirmed_grips_without_old_command_ids(scene, held):
+    op = Operation(operation_id="op-1", task_type="pour_water", source="banana", destination="apple")
+    commands = plan(scene, [op], held=held)
+    picks = [c for c in commands if c["skill_name"] == "PickUp"]
+    assert {c["parameters"]["target"] for c in picks} == {8, 11} - set(held.values())
+    pours = [c for c in commands if c["skill_name"] == "Pour"]
+    assert len(pours) == 1
+    assert (pours[0]["pouring_arm"], pours[0]["receiving_arm"]) == ("arm1", "arm2")
+    assert pours[0]["depends_on"] == [c["command_id"] for c in picks]
+    releases = [c for c in commands if c["skill_name"] == "PlaceOn"]
+    assert len(releases) == len(picks)
+    for c in releases:
+        assert c["arm"] not in held
+        assert c["parameters"]["return_to_pickup"] == picks[0]["command_id"]
+    assert all(c["skill_name"] != "move_to" for c in commands)
+
+
+def test_dual_hardware_contract_does_not_mistake_one_root_for_one_arm(scene):
+    from robot_agent_brain.planning.scene_arm_tasks import unsupported_arm_topology
+    from types import SimpleNamespace
+    assert unsupported_arm_topology(scene) is None
+    assert unsupported_arm_topology(None) is None
+    config = {"arms":[{"arm_name":f"arm{i}", "object_id_in_scene":2,
+                      "arm_in_robot":f"arm{i}"} for i in (1, 2)], "arm_count":2}
+    shared = SimpleNamespace(raw_document=lambda: {"scene_config":config})
+    assert unsupported_arm_topology(shared)[0] == "dual_requires_distinct_roots"
+    config["arm_count"] = 4
+    assert unsupported_arm_topology(shared)[0] == "unsupported_arm_count"

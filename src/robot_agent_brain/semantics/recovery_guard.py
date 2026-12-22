@@ -74,6 +74,12 @@ def validate_recovery_scope(decision: FailureContextDecision, *, root_instructio
     """
     if not root_instruction.strip():
         raise ValueError("failure_context_root_instruction_missing")
+    if decision.decision == "append_task":
+        from ..models.failure_context import PendingAddition, addition_choices
+        if (not isinstance(decision, PendingAddition) or decision.amendments
+                or decision.instruction not in addition_choices(current_user_text or "")):
+            raise ValueError("failure_context_append_not_authorized")
+        return decision
     if decision.scope == "new_task" and decision.decision != "new_task":
         raise ValueError("failure_context_scope_new_task_mismatch")
     if decision.decision == "new_task" and decision.scope != "new_task":

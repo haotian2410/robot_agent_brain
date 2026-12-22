@@ -1,8 +1,11 @@
 """Public explanations; retain the original issue in per-turn diagnostic evidence."""
-from ..asset_name_normalization import canonical_name
+import re
+
+from ..asset_name_normalization import canonical_name, asset_name_for_object
+from .component_access import SceneIndex
 
 
-def _scene_contains_entity(scene, name):
+def _scene_contains_entity(scene, name, assets=None):
     """Return whether a scene contains a plausible semantic/name match.
 
     This is intentionally only a feedback aid; actual grounding remains the
@@ -12,14 +15,19 @@ def _scene_contains_entity(scene, name):
     if scene is None or not name:
         return False
     needle = canonical_name(name)
+    index = SceneIndex(scene)
     for obj in scene.objects:
+        if index.metadata_type(obj.object_id_in_scene) == "model" and getattr(assets, "typed_namespaces", False):
+            if needle == asset_name_for_object(obj, index, assets):
+                return True
+            continue
         values = [obj.object_name_in_scene or ""]
         for component in obj.components:
             if component.component_type == "Semantic":
                 values.append(str(component.properties.get("semantic_name") or ""))
         for value in values:
             normalized = canonical_name(value)
-            if needle == normalized or needle in normalized or normalized in needle:
+            if normalized and (needle == normalized or needle in normalized or normalized in needle):
                 return True
     return False
 
@@ -28,7 +36,24 @@ def _display_entity_name(name):
     return {"apple": "苹果", "banana": "香蕉", "basket": "篮子", "table": "桌面"}.get(name.casefold(), name)
 
 
-def explain_issue(issue, exc, scene, assets):
+def _public_reference(raw, turn):
+    """Look up a local role in the submitted payload, never re-parse the sentence."""
+    if not raw or raw in {"stale binding", "grounding_missing", "asset_missing"}:
+        return ""
+    if turn is not None:
+        for name in ("scene_edit", "scene_query", "task_intent", "arrangement_spec"):
+            payload = getattr(turn, name, None)
+            for entity in getattr(payload, "entities", getattr(payload, "members", ())):
+                if entity.entity_id == raw:
+                    raw = entity.semantic_name or ""
+                    break
+    if (raw.startswith(("dialogue_", "focused_", "focus_"))
+            or re.fullmatch(r"f[a-f0-9]{20}|(?:e|r|role|member)\d+(?:\.\w+)*", raw)):
+        return ""
+    return raw
+
+
+def explain_issue(issue, exc, scene, assets, *, turn=None):
     code = issue.code
     original = issue.message
     question = None
@@ -40,11 +65,15 @@ def explain_issue(issue, exc, scene, assets):
                     "若已开启上下文恢复且当前空会话尚未初始化，可直接补充型号，保留原任务继续处理；"
                     "系统不会自动猜测或替换型号。")
     elif code == "asset_missing" or (code == "grounding_missing" and original.split(":", 1)[-1].strip().casefold() in {"box", "盒子"}):
-        name = original.split(":", 1)[-1].strip()
+        name = _public_reference(original.split(":", 1)[-1].strip(), turn)
         candidates = assets.find_by_category("container") if name.casefold() in {"box", "盒子"} else []
         names = list(dict.fromkeys(m.semantic_name + ("（" + "/".join(m.tags) + "）" if m.tags else "") for m in candidates))
-        question = f"资产库中没有唯一对应“{name}”的模型。" + (
+        question = (f"资产库中没有唯一对应“{name}”的模型。" if name else "无法确定对应的资产型号。") + (
             "请明确选择：" + "、".join(names) + "；不会自动将盒子替换成篮子或糖盒。" if names else "请提供库中已有的具体模型名称。")
+    elif code == "grounding_binding_invalid" and "self_placement" in original:
+        question = "移动对象和参照物指向了同一个场景实例。请分别说明要移动哪个物体、要以哪个物体为参照。"
+    elif code == "grounding_missing" and original.endswith(": held_item"):
+        question = "当前夹爪没有已确认且符合描述的持物。请确认要操作手里哪件物体，或说明要从哪里抓取。"
     elif code.startswith(("grounding_ambiguous", "grounding_binding_invalid", "query_reference_ambiguous", "dialogue_")):
         candidates = getattr(exc, "candidates", [])
         try:
@@ -111,11 +140,12 @@ def explain_issue(issue, exc, scene, assets):
         question += "请补充颜色、比较级方位（如最左边/最右边）、位置或实例编号；已删除对象不能继续作为指代。"
     elif code.startswith("grounding_missing"):
         original_detail = original.split(":", 1)[-1].strip()
+        name = _public_reference(original_detail.removeprefix("insufficient members for ").strip(), turn)
         if original_detail.startswith("insufficient members for "):
-            name = original_detail.removeprefix("insufficient members for ").strip()
-            question = f"当前场景中“{_display_entity_name(name)}”的数量不足，无法完成本次操作。请先增加足够的对象，或减少数量。"
-        elif original_detail and original_detail != "stale binding" and not _scene_contains_entity(scene, original_detail):
-            question = f"当前场景中没有可绑定的“{_display_entity_name(original_detail)}”对象。请先增加该物体，或改用场景中已有的对象。"
+            label = f"“{_display_entity_name(name)}”" if name else "符合条件的对象"
+            question = f"当前场景中{label}的数量不足，无法完成本次操作。请先增加足够的对象，或减少数量。"
+        elif name and not _scene_contains_entity(scene, name, assets):
+            question = f"当前场景中没有可绑定的“{_display_entity_name(name)}”对象。请先增加该物体，或改用场景中已有的对象。"
         else:
             question = "当前场景无法确定所需对象或参照物。请说明场景中已有物体的名称、颜色或编号。"
     elif code in {"scene_reference_unresolved", "scene_reference_ambiguous"}:
@@ -124,8 +154,9 @@ def explain_issue(issue, exc, scene, assets):
             choices = "、".join(f"#{item}" for item in candidates)
             question = "当前场景中有多个可能的参照物" + (f"（{choices}）" if choices else "") + "，请明确参照物或编号。"
         else:
-            raw = issue.value or original
-            question = f"当前场景无法找到参照物“{raw}”。请说明场景中已有物体的名称、颜色或编号；不会猜测成桌面。"
+            name = _public_reference(str(issue.value or original.partition(":")[2]).strip(), turn)
+            label = f"“{_display_entity_name(name)}”" if name else ""
+            question = f"当前场景无法找到参照物{label}。请说明场景中已有物体的名称、颜色或编号。"
     elif code.startswith(("scene_edit_reference", "scene_relation_reference", "query_subject_reference")):
         question = "当前场景无法确定所需参照物。请说明场景中已有物体的名称、颜色或编号。"
     elif code in {"vision_output_schema_invalid", "vision_grounding_schema_invalid"}:
@@ -168,7 +199,13 @@ def explain_issue(issue, exc, scene, assets):
     elif code.startswith("unsupported_scene_layout_relation"):
         issue.message = "当前场景编辑关系暂不支持（" + original.split(":", 1)[-1].strip() + "），场景未改变。请使用左/右/前/后、旁边、桌面上或容器内部等明确表达。"
     elif code == "scene_edit_layout_collision":
-        issue.message = "编辑失败：目标位置存在碰撞或超出可用范围，场景未改变。"
+        conflicts = issue.details.get("conflict_object_ids")
+        if conflicts:
+            objects = "、".join(map(str, conflicts[:6])) + (" 等" if len(conflicts) > 6 else "")
+            issue.message = (f"目标位置与物体 {objects} 的包围盒重叠，未找到满足要求的位置。"
+                             "场景未改变，请换一个位置或先移开占位物体。")
+        else:
+            issue.message = "在指定区域内未找到满足边界、支撑和间距要求的位置，场景未改变。"
     elif code == "scene_layout_category_unavailable":
         issue.message = f"当前资产目录没有可用于此次布局的“{issue.details.get('requested_category', '')}”类物体，场景未改变。"
     elif code == "scene_layout_asset_category_mismatch":

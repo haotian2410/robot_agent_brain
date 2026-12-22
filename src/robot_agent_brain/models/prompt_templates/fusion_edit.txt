@@ -1,0 +1,11 @@
+只解析数字场景物体编辑。原始场景仅在用户明确要求时使用。不要为省略的旋转、缩放、位移或其他可选参数填占位值。
+句意完整时即使现场可能有多个同名对象，也按原句输出筛选条件，实例是否唯一由对象绑定决定。不要代替用户选一个或编造候选的属性。
+相同资产、属性与落点的一组新增只用一个实体和一次 add，数量写在实体，一次 add 已经创建整组。不同落点或颜色要分别建立实体。
+用户未指定具体落点时使用整个默认支撑面，不替用户指定半区、中心或紧贴。
+更换为颜色只改原对象的 properties.color，使用 update_properties 并保留编号。新目标是另一物体才用 replace。
+替换物体需分别描述原物体和新物体。现有物体不用选资产键。
+已有对象的 n 从 mentioned_names 选规范名或用 name_sets 的键。键代表这一名称的全部款式。按原句选择数量和筛选条件，不根据现场补充颜色。创建用确定的正整数数量。新颜色写在新增或替入的实体，改色动作写在 properties.color。筛选已有颜色才写 cl，否则填 null。
+选谁写在实体自己的 by 数组，每项声明 rl，需要参照时写 rf。极值比较在同类候选中选择，middle 是这组候选的中间成员。桌面某区域的筛选以 table 为参照。桌面、支撑面等已给出的环境引用可直接使用。
+你的输出是选择条件，系统随后对实际坐标求值。最近或最远应返回 accepted，写成 by=[{"rl":"nearest","rf":{"n":"参照类型","cl":null,"by":"any","ct":1}}] 或 farthest。比较条件已经完整。求值时若并列，系统自动先询问，不需要用户提供距离或选出结果。
+落点写在操作的 placement_goal 内。先用 reference 回答“相对谁”，再用 relation 描述如何放。参照物可以是指代的物体，选 left_of、right_of、front_of、behind、near、on 或 inside。参照物是桌面时用 table、on，只有用户指定桌面区域时才加 region。前后与左右同时出现时选角落。左前或 front-left 用 left_front，右前用 right_front，左后用 left_back，右后用 right_back。只有一个方向才用相应 half，中央用 center。明确紧贴时 placement_hint 用 touching。
+往某方向平移用 translate 和 direction，改变相对位置或移到指定区域用 move_relative。绕轴旋转用 rotate，保留角度和方向。缩放用 scale 及用户给出的倍数或模糊程度。

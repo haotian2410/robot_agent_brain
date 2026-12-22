@@ -1,0 +1,204 @@
+[scene_edit]
+再给这张桌子的右前角添一摞纸杯。|Add another stack of paper cups at the front right corner of this table.
+把靠近夹爪的那个玩具换成一艘蓝色小船。|Replace the toy by the gripper with a little blue boat.
+我想把这只杯子的颜色改得深一点。|I'd like to make this mug a slightly darker color.
+请把昨天存的场景里那两把尺都删掉。|Remove both rulers from the scene we saved yesterday.
+刚才选的两个物体，整体往北挪两指宽。|Shift the two selected items north by two finger widths as a unit.
+请在刻度尺两端各加一个黑色夹子。|Please add one black clip at each end of the ruler.
+把前面的西红柿和它后面的罐子一起移到左半边。|Move the front tomato and the can behind it to the left half together.
+把上面那块板绕自己的长轴转个四分之一圈。|Rotate the top plank a quarter turn about its long axis.
+先把蓝色的瓶子缩小到现在的一半。|First, scale the blue bottle to half its current size.
+中间那个篮子看起来太小了，给它放大一点。|The middle basket looks too small, make it a little bigger.
+把原始场景里的手电筒都移除。|Remove all flashlights from the original scene.
+在左后方新建一个放着三本书的书架。|Create a shelf with three books on it at the back left.
+把这几个绿色圆柱的直径都调大百分之五。|Increase the diameters of these green cylinders by five percent.
+小汽车的车头要向前，逆时针转九十度。|Rotate the toy car ninety degrees counterclockwise so it faces forward.
+在两只杯子之间加一颗糖，不用喊机器人。|Add a candy between the two cups without using the robot.
+那个离碗最近的球删了吧。|Please delete the ball closest to the bowl.
+桌上那堆骰子去掉一半。|Remove half of the dice on the desk.
+不要拿起来，只把胶带的外观改成黄色。|Don't pick it up, just change the tape to yellow.
+把取样管的颜色从蓝色改成绿色。|Change the sample tube from blue to green.
+请用蓝色马克笔替换掉桌上原来的黑笔。|Please replace the old black pen with a blue marker.
+把镜头前面那块挡板移动到桌面最右边。|Move the panel in front of the camera to the far right of the table.
+把离得最远的两把餐叉各往左平移十毫米。|Translate both of the farthest forks ten millimeters left.
+把刚加的那本书复制一份到另一边。|Duplicate the book we just added on the other side.
+帮我把里面的小盒子也涂成橙色。|Could you paint the little box inside orange too?
+让这几个小桶都变成灰色。|Make all of these little buckets gray.
+把海绵挪到红碗和黄碗之间的空隙里。|Slide the sponge into the gap between the red bowl and the yellow one.
+右手边的螺丝刀朝后挪五毫米就行。|Just nudge the screwdriver on the right back five millimeters.
+给砧板左边增加两块切好的面包。|Add two slices of bread to the left of the cutting board.
+从场景里删除除了绿色以外的所有小车。|Delete every toy car except the green ones from the scene.
+请把刚才留下的五个球都缩小一些。|Shrink the five remaining balls a little.
+不要用机械臂，把西兰花直接移动到盘子右边。|Move the broccoli straight to the right of the plate without using the arm.
+把最左边一列的物体全部改成白色。|Recolor every object in the leftmost column white.
+把那只蓝色夹子绕世界竖直轴转半圈。|Rotate that blue clip half a turn around the world's vertical axis.
+往抽屉旁边加一个关着的微波炉。|Add a closed microwave beside the drawer.
+把这副眼镜的朝向旋转到正对相机。|Rotate these glasses to face the camera.
+在同一位置把小罐替换成空杯，保持大小不变。|Replace the little can with an empty cup in the same spot and at the same size.
+删掉刚插进架子里的三支笔。|Delete the three pens that were just inserted into the holder.
+用原来的高度，把第一个托盘挪到新杯子旁边。|Reposition the first tray next to the new cup at the same height.
+我只要删掉其中一只红色的。|I only want to remove one of the red ones.
+桌面中间新增加一把张开的剪刀。|Add an open pair of scissors in the middle of the table.
+将圆盘直径改为十二厘米。|Set the disk diameter to twelve centimeters.
+把刚才那个长方体沿 X 轴放大到两倍。|Scale that cuboid by a factor of two along X.
+给托盘左上角增加一个脏盘子。|Add a dirty plate at the upper left corner of the tray.
+让图案最右边的那个苹果变成蓝色。|Change the rightmost apple in the pattern to blue.
+把刚才旋转过的量杯向东移动一小段。|Move the measuring cup we just rotated a short way east.
+涂红除去前排之外的所有瓶盖。|Paint all the bottle caps red except for those in the front row.
+删掉那个看起来像夹爪的零件。|Delete the component that looks like a gripper.
+把板上的几个字母块整体缩放到八成。|Resize the letter blocks on the board to eighty percent as a group.
+把两个蓝碗都换成同样颜色的托盘。|Replace both blue bowls with trays of the same color.
+请把桌上所有东西向右移三公分。|Please shift everything on the table three centimeters to the right.
+[scene_layout]
+拿六个青柠拼一个小箭头。|Make a small arrow out of six limes.
+把两种水果在餐盘上交替排好。|Arrange the two kinds of fruit in alternating order on the dish.
+沿托盘的长边把这几支签字笔排一列。|Line these pens up along the long side of the tray.
+用一堆骰子拼出单词 GO。|Spell out GO with a bunch of dice.
+我想要一个由红黄蓝三种颜色组成的三角形。|I want a triangle made of red, yellow and blue pieces.
+把抽屉里的六支笔按颜色分成两组。|Group the six pens in the drawer into two sets by color.
+给现有方块换个布局，改为四角对称。|Change the current block layout to a symmetric four-corner design.
+用十几颗球围出一个空心菱形。|Form a hollow diamond with a dozen or so balls.
+这些罐头按从矮到高的顺序摆成一排。|Arrange the cans in a row from shortest to tallest.
+把所有相同颜色的小车集中到一组，组间留空。|Group the toy cars by color, leaving space between groups.
+给我在桌面中间摆个数字八。|Lay out a figure eight in the middle of the desk.
+用整袋小方块组成两条相交的对角线。|Form two crossing diagonal lines with all of the little blocks.
+把左边的水果围成大圈，圈里不要放东西。|Arrange the fruit on the left in a big ring with an empty center.
+让每只杯子在这条弧线上均匀分布。|Space all the cups evenly along this arc.
+将托盘上的六个瓶盖排成三组，每组两个。|Arrange the six caps on the tray in three pairs.
+我想拿一些彩色按钮摆出一条波浪线。|I want to use some colorful buttons to outline a wavy line.
+用三个碗和三只盘子组成一个三行两列的阵列。|Form an array with three bowls and three plates in three rows and two columns.
+把所有汤勺都重新对齐，朝向要一样。|Realign all the spoons to face the same direction.
+用不同大小的球拼个笑脸给我看看。|Make a smiley face out of balls of different sizes.
+把那四个青色的也排到这排后面。|Arrange those four teal ones in another row behind this one.
+摆成一个不封口的圆，把缺口对着右边。|Arrange them in an open circle with the gap facing right.
+把那几个数字块排好，读起来是二零二六。|Arrange the number blocks so they read 2026.
+照刚才的间隔再排一行橘子。|Lay out another row of oranges with the same spacing as before.
+这次用笔拼出字母 M。|Use pens to form the letter M this time.
+把一组蓝色零件在中间均匀排开。|Distribute a set of blue components evenly in the center.
+想看一下十个橡皮围成椭圆的布局。|Create an oval layout using ten erasers.
+在桌上用十颗糖拼一朵小花。|Arrange ten candies into a little flower on the table.
+把碟子叠成两摞，高度一样。|Stack the saucers into two piles of equal height.
+让这些车像停车场里一样排整齐。|Line the cars up neatly as in a parking lot.
+让两排积木错开半个积木的距离。|Stagger the two rows of blocks by half a block.
+用这几个小瓶在前面摆一个 V，开口朝后。|Arrange these bottles in a V at the front, opening toward the back.
+把东西按从左边大到右边小排成直线。|Line the objects up from largest on the left to smallest on the right.
+把刚才那个环重新排列成两条平行线。|Rearrange that ring into two parallel lines.
+用品种不同的水果组成一个问号。|Form a question mark with several kinds of fruit.
+我希望盘子在中间，六只小勺环绕它摆一圈。|Arrange six small spoons in a circle around a plate at the center.
+用黄色和紫色小球摆一个棋盘格。|Lay out a checkerboard pattern with yellow and purple balls.
+将桌面现有的饼干按三角队形排列。|Arrange the existing cookies on the table in a triangular formation.
+帮我把这十块积木平均分成左右两排。|Split these ten blocks evenly between two rows, one left and one right.
+在刚才那组东西里挑一些拼出“平安”。|Use some items in the previous set to spell the characters for peace.
+这些夹子不要一排了，改成网格排列。|Rearrange the clips as a grid instead of a single row.
+用尽量少的棋子勾勒出一个正五边形。|Outline a regular pentagon using as few pieces as possible.
+把西红柿散开，摆成不规则的图案。|Spread out the tomatoes in an irregular pattern.
+这次沿着桌子前边缘排六只彩色杯。|This time line up six colorful cups along the front edge of the table.
+把这堆铅笔按相同间距排满整个宽度。|Space the pencils across the full width at equal intervals.
+在桌面左侧用剪刀和笔拼一个十字。|Arrange scissors and pens into a cross on the left of the table.
+将工具排成扇形，不要动水果。|Arrange the tools in a fan shape and leave the fruit alone.
+把原来的九宫格换成一圈。|Rearrange the original three by three grid into a ring.
+用十块积木拼出一条有两个转弯的路。|Use ten blocks to form a path with two bends.
+给这些红块换个排法，排成两列。|Change the arrangement of the red blocks into two columns.
+把绿色铅笔排成一条竖线，数量你来定。|Arrange green pencils in a vertical line, you decide how many.
+[scene_query]
+我想知道红色的方块旁边有没有空碗。|I want to know if there is an empty bowl next to the red block.
+刚才拿起的那一支笔是什么颜色的？|What color is the pen you just picked up?
+只报告两扇门的状态，先不要关门。|Only report the state of both doors, don't close them yet.
+能告诉我机器人左手还拿着东西吗？|Can you tell me if the robot is still holding anything in its left hand?
+盘子左边放了什么？|What was placed to the left of the plate?
+刚才移动到桌子前面的水果有几种？|How many kinds of fruit were moved to the front of the desk?
+现在夹爪和剪刀相隔多远？|How far apart are the gripper and the scissors now?
+还有几只杯子没被放进收纳箱？|How many cups haven't been put in the storage bin?
+桌上所有朝上的盘子都列一下。|List every plate on the table that faces up.
+说说剩下的水果分别在哪儿。|Tell me where each remaining fruit is.
+我只是问一下抽屉现在有没有拉开。|I'm only asking whether the drawer is pulled open.
+刚才是哪个机械臂抓了瓶子？|Which arm grabbed the bottle last time?
+帮我查查桌子中央有没有被挡住。|Check whether the center of the table is obstructed.
+想知道盒子的开口朝哪边，不要旋转它。|I just want to know which way the box opens, don't rotate it.
+哪个柜子是空的？|Which cabinet is empty?
+刚改成黄色的杯子离边缘有多远？|How far from the edge is the cup that just turned yellow?
+上边那个抽屉关严实了吗？|Is the upper drawer fully closed?
+罐子现在在牛奶盒的前面还是后面？|Is the can in front of the milk carton or behind it?
+那两只盘子离彼此近不近？|Are the two plates close together?
+能不能告诉我这根起子在桌面的坐标？|Could you tell me the coordinates of this screwdriver on the table?
+现在有没有杯子放倒了？|Are any of the cups lying on their side now?
+帮我看下哪支笔离相机最远。|Check which pen is farthest from the camera.
+分别数一数盘子里和托盘里的水果。|Count the fruit in the plate and the tray separately.
+我只想知道已经拿走了多少个，不用再拿。|I only want to know how many were taken, no need to pick up more.
+放在红球和绿球中间的是哪把勺子？|Which spoon is between the red and green balls?
+桌上现在还有玩偶吗？|Are there still any toys on the desk?
+查一下我删掉的那个名字还在不在。|Check if the name of the item I deleted is still there.
+那个橡皮比它旁边的积木高吗？|Is that eraser taller than the block next to it?
+我想了解一下这个场景里用了几台机器人。|I want to know how many robots are used in this scene.
+只要告诉我柜门有没有打开，别动手。|Just tell me if the cabinet door is open, don't touch it.
+这些新加的苹果是不是都是红的？|Are all the newly added apples red?
+现在两排杯子之间空了几厘米？|How many centimeters of space are there between the two rows of cups?
+桌子有多高，按毫米告诉我。|How high is the table in millimeters?
+我的工具是不是都在同一个托盘上？|Are all my tools on the same tray?
+哪个瓶子的瓶盖朝向左边？|Which bottle has its cap pointing left?
+帮我确认一下第一行一共排了几块饼干。|Check how many cookies are lined up in the first row.
+刚才那条放置指令真的执行了吗？|Was the previous placement instruction actually executed?
+下面是什么在托着杯子？|What is supporting the mug from underneath?
+看看相机正下方的盘子里有什么。|Show me what's on the plate directly below the camera.
+有没有跟那根笔同色的容器？|Is there a container the same color as that pen?
+那个收纳盒一共分几层？|How many levels does the storage box have?
+哪只碗是刚才被抬起来的？|Which bowl was just lifted?
+我希望了解放入盒子之前的物体数量。|I would like to know the item count before they were put into the box.
+左边那列最靠前的是什么？|What is at the front of the left column?
+目前右手空着还是有东西？|Is the right hand free or holding something?
+请告诉我水壶到蓝色杯子的水平距离。|Tell me the horizontal distance from the kettle to the blue cup.
+这里能看见哪些餐具？|Which utensils are visible here?
+两只小车里哪辆离左边缘更近？|Which of the two little cars is closer to the left edge?
+只回答我桌上有没有螺丝刀，不用去抓。|Only answer whether there's a screwdriver on the table, don't grab one.
+我说的红瓶子是最高的那个吗？|Is the red bottle I mentioned the tallest one?
+[robot_task]
+帮我拿起离桌边最近的那个木块。|Pick up the block closest to the table edge.
+把中间那把钳子放进蓝盒，不用整理其他工具。|Put the middle pair of pliers in the blue box, leave the rest alone.
+手里那支笔递给我。|Hand me the pen you're holding.
+用右臂把量杯里的水倒入小碗。|Use the right arm to pour the water from the measuring cup into the small bowl.
+把和刚才同色的苹果放回原位。|Put the apple of the same color as before back where it was.
+请让机械臂将盐罐向左移动两厘米。|Have the arm move the salt shaker two centimeters to the left.
+把白盘子上所有小番茄夹到玻璃碗里。|Transfer all the cherry tomatoes from the white plate into the glass bowl.
+请帮我拉开最下面那一层。|Could you pull out the bottom drawer for me?
+请把打开的柜门推回去。|Push the open cabinet door back into place.
+将夹爪里的那块海绵放到凹槽中间。|Place the sponge from the gripper in the center of the groove.
+捡起从盒子里掉出来的那颗珠子。|Pick up the bead that fell out of the box.
+让左手拿住量筒。|Hold the graduated cylinder with the left hand.
+把塑料瓶里的果汁倒到正前方的杯子里。|Pour the juice from the plastic bottle into the cup straight ahead.
+从左数第二个叉子放到碟子右边去。|Put the second fork from the left to the right of the saucer.
+把手里拿的罐头交给空闲的那只手。|Pass the can you're holding to the free hand.
+把刚才取出的勺放回餐具盒。|Return the spoon from earlier to the cutlery box.
+用空着的手拿起前面那只玻璃杯。|Use the free hand to pick up the glass in front.
+给我把这摞书上面的那本拿下来。|Take the top book off this stack.
+把杯子递到我的右手边。|Pass the cup to my right.
+将最下面一扇门打开到一半。|Open the bottom door halfway.
+把桌面上散落的零件都收进工具箱。|Collect all loose components on the table in the toolbox.
+把这两支记号笔各放进对应颜色的筒里。|Put each of the two markers in the holder of the same color.
+直接抓住离红球最近的绿色积木。|Grab the green block closest to the red ball.
+把刚才那组杯子里的第一个放到盘子上。|Place the first cup from that group on the plate.
+将左边那只碗交给右手，注意别洒出来。|Hand the left bowl to the right arm without spilling anything.
+帮我把这颗糖放进已经打开的抽屉。|Put this candy in the open drawer for me.
+给最右边的杯子倒一点水。|Pour a little water into the rightmost cup.
+把最大的勺子拿起来，继续拿着。|Lift the biggest spoon and hold on to it.
+请把门关好，尽量轻一点。|Gently close the door, please.
+帮我把这瓶水送到托盘旁边。|Bring this water bottle next to the tray.
+把杯子口那个盖子揭开。|Take the lid off the cup.
+请用夹爪把积木向前推三厘米。|Push the block three centimeters forward with the gripper.
+把朝上的红碗放到后排最左侧。|Place the upright red bowl on the far left of the back row.
+把磁贴从白板上取下来。|Take the magnet off the whiteboard.
+用两只手一起抬起那个大纸箱。|Lift that large carton with both hands.
+将相机下面那个扳手放在螺丝刀和胶带之间。|Put the wrench below the camera between the screwdriver and the tape.
+抓住抽屉旁边的毛绒玩具。|Grab the plush toy by the drawer.
+左手把瓶子里的水倒到右手的杯子里。|Pour from the bottle in the left hand into the cup in the right hand.
+把上一次用过的滴管放到烧杯后面。|Place the dropper we used last time behind the beaker.
+现在可以把手里的东西放下了。|You can put down what you're holding now.
+将盒子里的红色玩偶取出。|Retrieve the red doll from the box.
+用右手把第一个图案中的橙色球抓起来。|Use the right hand to pick up the orange ball in the first pattern.
+把夹着的电池放回它原来的槽位。|Return the battery being held to its original slot.
+请拉开冰箱上面的门。|Pull open the upper refrigerator door.
+把刚改成黄色的橙子装进篮子里。|Put the orange that was just recolored yellow into the basket.
+帮我把桌上的玩具收拾一下。|Tidy up the toys on the table for me.
+把那只浅盘端到水杯右边。|Carry that shallow plate to the right of the drinking glass.
+空出来的那只手去拿一下剪刀。|Have the free hand fetch the scissors.
+请把蓝色杯子放到上层隔板，不要关柜门。|Place the blue cup on the upper shelf, leaving the cabinet door open.
+把刚才拍照的积木抓起给我看一下。|Pick up the block we just photographed so I can see it.

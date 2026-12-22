@@ -12,13 +12,15 @@ dependencies = [
   "pydantic>=2.10,<3",
   "httpx>=0.28,<1",
   "jsonschema>=4.23,<5",
+  "rfc8785>=0.1,<1",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3,<9"]
-web = ["aiohttp>=3.10,<4", "rfc8785>=0.1,<1"]
+web = ["aiohttp>=3.10,<4"]
 batch = ["openpyxl>=3.1,<4"]
 layout = ["fonttools>=4.62,<5"]
+router = ["numpy>=1.26,<3"]
 
 [project.scripts]
 robot-brain = "robot_agent_brain.cli:main"

@@ -138,7 +138,7 @@ class TaskStore:
                 raise ValueError("idempotency_conflict")
             return self.get(existing["id"])
 
-    def submit(self, task):
+    def submit(self, task, *, turn_locale=False):
         value = self._payload(task)
         fingerprint = digest(value)
         with self.lock, self.db:
@@ -162,6 +162,9 @@ class TaskStore:
             locale = value.get("language") or binding["response_language"]
             if "language" in value:
                 self.db.execute("UPDATE sessions SET response_language=? WHERE id=?", (locale, task.sessionID))
+            if turn_locale:
+                from ..response_language import turn_language
+                locale = turn_language(task.command, locale)
             cursor = self.db.execute("INSERT INTO tasks(session,request_key,fingerprint,payload,state,created,updated,response_language,request_format) VALUES (?,?,?,?,?,?,?,?,1)",
                 (task.sessionID,task.clientRequestID,fingerprint,json.dumps(value,ensure_ascii=False),"已创建",now,now,locale))
             return self.get(cursor.lastrowid), True

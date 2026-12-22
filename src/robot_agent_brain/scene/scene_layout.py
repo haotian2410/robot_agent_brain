@@ -83,6 +83,29 @@ class SceneLayoutPolicy:
             position[2] = world.position[2]
         return [WorldTransform(tuple(position), world.linear)]
 
+    @staticmethod
+    def lateral_contacts(base, model, axis, obstacles, clearance):
+        """Candidate centres on either side of occupied intervals at a fixed approach axis.
+
+        The normal placement checks still validate every candidate, including
+        support, exact table edges and clearance to all other objects.
+        """
+        low, high = world_bounds(model, base)
+        along = 1 - axis
+        shifts = set()
+        for _, left, right in obstacles:
+            if (right[2] <= low[2] or left[2] >= high[2] or
+                    right[along] + clearance <= low[along] or
+                    left[along] - clearance >= high[along]):
+                continue
+            shifts.update((left[axis] - clearance - high[axis],
+                           right[axis] + clearance - low[axis]))
+        for shift in sorted(shifts, key=lambda v: (abs(v), v)):
+            if abs(shift) > 1e-9:
+                position = list(base.position)
+                position[axis] += shift
+                yield WorldTransform(tuple(position), base.linear)
+
     def on_transform(self, reference, reference_model, object_model, object_transform=None):
         reference = as_world(reference)
         world = as_world(object_transform) if object_transform is not None else WorldTransform(
@@ -95,7 +118,7 @@ class SceneLayoutPolicy:
 
     def surface_candidates(self, reference, reference_model, object_model, object_transform=None,
                            *, region=None, center_only=False, grid_size=None, workspace_min=None,
-                           workspace_max=None, prefer_full_region=False):
+                           workspace_max=None, prefer_full_region=False, require_full_region=False):
         """Deterministic 2-D candidates on a support surface.
 
         Candidates are generated in the reference world AABB (rather than a
@@ -120,14 +143,16 @@ class SceneLayoutPolicy:
         if table_low_x > table_high_x or table_low_y > table_high_y:
             return []
         mid_x, mid_y = (ref_min[0] + ref_max[0]) / 2, (ref_min[1] + ref_max[1]) / 2
+        # Restrict an aggregate footprint, rather than just its centroid.
+        margin_x, margin_y = (half_x, half_y) if require_full_region else (0., 0.)
         if region in {"left_half", "left_front", "left_back"}:
-            table_high_x = min(table_high_x, mid_x)
+            table_high_x = min(table_high_x, mid_x - margin_x)
         if region in {"right_half", "right_front", "right_back"}:
-            table_low_x = max(table_low_x, mid_x)
+            table_low_x = max(table_low_x, mid_x + margin_x)
         if region in {"front_half", "left_front", "right_front"}:
-            table_low_y = max(table_low_y, mid_y)
+            table_low_y = max(table_low_y, mid_y + margin_y)
         if region in {"back_half", "left_back", "right_back"}:
-            table_high_y = min(table_high_y, mid_y)
+            table_high_y = min(table_high_y, mid_y - margin_y)
         if table_low_x > table_high_x or table_low_y > table_high_y:
             return []
         if center_only:

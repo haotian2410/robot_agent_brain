@@ -178,6 +178,11 @@ class TaskIntent(StrictModel):
             unknown = {value for value in refs if not known_reference(value)}
             if unknown:
                 raise ValueError(f"task_semantic_invalid: operation references unknown entities: {sorted(unknown)}")
+            if operation.task_type in {TaskType.OPEN, TaskType.CLOSE} and not operation.reference:
+                from ..semantics.operation_contracts import mechanism_owner
+                entity = next((item for item in self.entities if item.entity_id == operation.target), None)
+                if entity is None or not mechanism_owner(entity.semantic_name):
+                    raise ValueError(f"task_semantic_invalid: {operation.task_type.value} requires target and reference")
             if not set(operation.depends_on) <= previous:
                 raise ValueError("task_semantic_invalid: invalid operation depends_on")
             previous.add(operation.operation_id)

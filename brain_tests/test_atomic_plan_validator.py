@@ -439,6 +439,17 @@ def test_a_side_onto_a_container_is_still_pinned_to_that_side():
     assert (command.parameters.relation, command.parameters.distance_m) == ("left", PLACEMENT_EDGE_OFFSET_M)
 
 
+def test_completed_pickup_ends_held_at_lift_without_a_separate_retreat():
+    job = task([Operation(operation_id="op-1", task_type="grasp", target="a")])
+    assert len(check([approach(), pick(), LIFT], job).commands) == 3
+    assert len(check([approach(), pick(), LIFT, retreat()], job).commands) == 4
+    for broken in [[approach()], [approach(), pick()], [approach(), pick(), LIFT, HOME]]:
+        with pytest.raises(BrainError, match="atomic_plan_missing_retreat"):
+            check(broken, job)
+    with pytest.raises(BrainError, match="atomic_plan_missing_retreat"):
+        check([approach(), pick(), LIFT], placement_task())
+
+
 def test_grasp_closes_at_current_grasp_pose():
     grasp = ("grasp", {"target": SOURCE, "strategy_params": {"close_width": .02},
                        "constraints": {"maximum_force": 15}})
@@ -466,6 +477,22 @@ def test_explicit_put_projects_table_side_to_rotated_robot_base():
     placement.offset = placement.offset.model_copy(update={"basis":"edge_to_edge"})
     with pytest.raises(ValueError, match="anchor_unsupported"):
         control_landing(placement,scene,None,SOURCE,DESTINATION,SOURCE)
+
+
+def test_native_grasp_cannot_guarantee_a_final_edge_gap_and_does_not_ask_s_to_fix_it():
+    from robot_agent_brain.contracts.measured_length import PlacementOffset
+    from robot_agent_brain.errors import BrainError
+    from robot_agent_brain.planning.atomic_planner import AtomicPlanner
+    job = placement_task("left", "relative_object")
+    job.operations[0].placement_target.offset = PlacementOffset(basis="edge_to_edge", measurement=dict(
+        operation_id="op-1", field="placement_offset", clause="leave a 4 cm gap",
+        phrase="4 cm", value=4, unit="cm"))
+    planner = AtomicPlanner(mode="qwen")
+    with pytest.raises(BrainError) as exc:
+        planner.plan("unsupported", job, scene_with_table("container"))
+    assert exc.value.issue.code == "placement_offset_final_object_anchor_unsupported"
+    assert exc.value.issue.category == "capability"
+    assert not planner.last_trace.model_calls
 
 
 def test_placement_cannot_pick_and_actuate_its_destination_first():

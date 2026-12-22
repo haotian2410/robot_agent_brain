@@ -69,6 +69,23 @@ def test_position_feedback_uses_actual_relation_not_hardcoded_right():
     assert "右边" not in issue.clarification_question
 
 
+def test_missing_role_explains_the_object_but_keeps_the_original_id_in_diagnostics():
+    from robot_agent_brain.contracts.turn import BrainTurn, SceneEditPlan
+    plan = SceneEditPlan(entities=[dict(entity_id="e1", semantic_name="apple", category="fruit")],
+                         operations=[dict(operation="remove", target="e1")])
+    turn = BrainTurn(instruction="Remove the red fruit", turn_kind="scene_edit", status="accepted",
+                     scene_edit=plan)
+    for raw, visible in (("grounding_missing: e1", "苹果"),
+                         ("grounding_missing: insufficient members for e1", "苹果"),
+                         ("grounding_missing: f12345678901234567890", "参照物"),
+                         ("asset_missing: ", "资产")):
+        issue = BrainIssue(code=raw.partition(":")[0], stage="scene_edit", message=raw)
+        explain_issue(issue, ValueError(raw), None, _Assets(), turn=turn)
+        assert issue.details["diagnostic_message"] == raw
+        assert visible in issue.message and issue.clarification_question == issue.message
+        assert "e1" not in issue.message and "f123" not in issue.message and "“”" not in issue.message
+
+
 def test_position_feedback_keeps_right_relation_when_requested():
     issue = BrainIssue(code="scene_edit_position_ambiguous", stage="scene_edit",
                        message="scene_edit_position_ambiguous",

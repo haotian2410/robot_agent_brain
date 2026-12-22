@@ -1,4 +1,5 @@
 from itertools import product
+from ..asset_name_normalization import asset_name_for_object
 from ..contracts.grounded_task import GroundedTask
 from ..contracts.task_intent import Operation
 from ..scene.component_access import SceneIndex
@@ -6,7 +7,10 @@ from ..scene.scene_graph import world_transform
 
 class TaskExpander:
     """Keep set membership stable across phases; zip equally sized roles."""
-    def expand(self, task: GroundedTask, scene=None, *, serial_barriers=True) -> GroundedTask:
+    def __init__(self, *, assets=None, aliases=None):
+        self.assets, self.aliases = assets, aliases
+
+    def expand(self, task: GroundedTask, scene=None, *, serial_barriers=True, origins=None) -> GroundedTask:
         objects = {o.object_id_in_scene: o for o in scene.objects} if scene else {}
         scene_index = SceneIndex(scene) if scene else None
         entities, members = [], {}
@@ -18,12 +22,15 @@ class TaskExpander:
                 if any(e.entity_id == concrete_id for e in entities):
                     raise ValueError("task_expansion_entity_id_collision")
                 members[entity.entity_id].append(concrete_id)
+                if origins is not None:
+                    origins.setdefault("entities", {})[concrete_id] = entity.entity_id
                 data = dict(entity_id=concrete_id, scene_object_id=object_id, scene_object_ids=[object_id])
                 if object_id in objects:
                     semantic = scene_index.semantic(object_id)
                     data.update(metadata_ref=scene_index.metadata_ref(object_id),
                                 metadata_type=scene_index.metadata_type(object_id),
-                                semantic_name=semantic.semantic_name,
+                                semantic_name=asset_name_for_object(objects[object_id], scene_index, self.assets,
+                                                                    self.aliases),
                                 category=semantic.category,
                                 model_scale=world_transform(scene, object_id).scale)
                 entities.append(entity.model_copy(update=data))
@@ -74,6 +81,11 @@ class TaskExpander:
             for index in range(size):
                 data = operation.model_dump()
                 data["operation_id"] = operation.operation_id if size == 1 else f"{operation.operation_id}__{index+1:02d}"
+                if origins is not None:
+                    owner=origins.setdefault("operations", {})
+                    if data["operation_id"] in owner:
+                        raise ValueError("task_expansion_operation_id_collision")
+                    owner[data["operation_id"]]=operation.operation_id
                 for role in ("source", "target", "destination", "reference"):
                     role_value = getattr(operation, role)
                     if distributed_pairwise and role_value == actor:

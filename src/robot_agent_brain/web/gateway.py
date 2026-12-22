@@ -40,14 +40,15 @@ class GatewayScenePlatformAdapter:
     restore_read_only = True
 
     def __init__(self, base_url, browser_id, *, camera_id=5, session_id=None, joint_inventory=None,
-                 reference_registry=None, journal_dir=None, client=None):
+                 reference_registry=None, journal_dir=None, client=None, read_timeout=20):
         self.base_url = loopback_url(base_url)
         self.browser_id, self.camera_id = browser_id, camera_id
         self.session_id = session_id
         self.original_camera_id = camera_id
         self.joints, self.references = joint_inventory, reference_registry
         self.journal_dir = Path(journal_dir) if journal_dir else None
-        self.client = client or httpx.Client(timeout=20, trust_env=False, follow_redirects=False)
+        self.client = client or httpx.Client(timeout=httpx.Timeout(20, read=read_timeout),
+                                             trust_env=False, follow_redirects=False)
         self.scene = None
         self.receipts = []
         self.commits = 0
@@ -159,7 +160,7 @@ class GatewayScenePlatformAdapter:
         return validate_web_scene(scene, self.joints, self.references)
 
     @timed("gateway.read_world", component="brain.web")
-    def read_live(self, *, lease_snapshot=True):
+    def read_live(self, *, lease_snapshot=True, remember_allocator=True):
         params = {"browser_id": self.browser_id}
         if lease_snapshot:
             params["lease_snapshot"] = "1"
@@ -187,7 +188,8 @@ class GatewayScenePlatformAdapter:
         allocator = response.headers.get("X-Next-Object-ID", "")
         if not allocator.isascii() or not allocator.isdigit() or not max((o.object_id_in_scene for o in scene.objects), default=-1) < int(allocator) <= 2**32 - 1:
             raise ValueError("gateway_object_allocator_invalid")
-        self.next_object_id = int(allocator)
+        if remember_allocator:
+            self.next_object_id = int(allocator)
         return scene
 
     def remap_camera(self, mapping):

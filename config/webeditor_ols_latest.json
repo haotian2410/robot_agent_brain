@@ -18,7 +18,7 @@
     "apple": "$LIBRARY_SERVER/1",
     "banana": "$LIBRARY_SERVER/2",
     "baseball": "$LIBRARY_SERVER/3",
-    "basket": "$LIBRARY_SERVER/4",
+    "basket": "$LIBRARY_SERVER/12",
     "pen": "$LIBRARY_SERVER/5",
     "screwdriver": "$LIBRARY_SERVER/7",
     "gum_bottle": "$LIBRARY_SERVER/8",
@@ -32,7 +32,7 @@
     "coffee_table": "$LIBRARY_SERVER/18",
     "sugar_box": "$LIBRARY_SERVER/19",
     "test_tube": "$LIBRARY_SERVER/21",
-    "toy_panda": "$LIBRARY_SERVER/22",
+    "carved_wooden_elephant": "$LIBRARY_SERVER/22",
     "drawer": "$LIBRARY_SERVER/25",
     "cabinet": "$LIBRARY_SERVER/28",
     "table": "$LIBRARY_SERVER/29",
@@ -109,7 +109,9 @@
       4,
       5,
       6,
-      7
+      12,
+      13,
+      14
     ],
     "piper_table_twist": [
       0,
@@ -119,7 +121,9 @@
       4,
       5,
       6,
-      7
+      7,
+      12,
+      13
     ],
     "ur5_table_push_pull": [
       0,
@@ -130,6 +134,18 @@
       5,
       6,
       7
+    ],
+    "panda_omron_workbench_wrenches": [
+      0, 1, 2, 4, 5, 7, 8, 15, 16, 17, 18, 19, 28
+    ],
+    "piper_ur3_four_arm_tabletop": [
+      0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 16, 17, 18
+    ],
+    "fr3_duo_table_grasp": [
+      0, 1, 2, 3, 4, 5, 6, 12, 13, 14
+    ],
+    "robocasa_kitchen_layout54": [
+      0, 1, 2, 15, 20, 26, 30, 35, 36, 37, 47, 49, 52, 53, 54, 55
     ]
   },
   "scene_id_bits": 32,

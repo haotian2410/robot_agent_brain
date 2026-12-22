@@ -19,7 +19,7 @@ from ..contracts.scene import SceneConfig
 from ..contracts.task_intent import TaskType
 from ..errors import BrainError
 from ..models.qwen_http import QwenProviderError
-from ..scene.component_access import SceneIndex
+from ..scene.component_access import SceneIndex, measured_open
 from .atomic_plan_validator import AtomicPlanValidator
 from .context_builder import build_planner_context
 from .skill_planner_router import PlanningTrace
@@ -136,14 +136,7 @@ def _select_drawer_layer(joints, instruction):
     return [ordered[rank][1]] if 0 <= rank < len(ordered) else joints
 
 
-def _handle_command(rows, operation, target, index, assets, instruction, predicted):
-    opening = operation.task_type == TaskType.OPEN
-    stroke = "pull" if opening else "push"
-    kinds = [row.skill_name.value for row in rows]
-    if (kinds not in (["approach", "pick", stroke, "release", "retreat"],
-                      ["approach", "pick", stroke, "retreat"])
-            or any(getattr(row.parameters, "target", target) != target for row in rows)):
-        raise BrainError("handle_plan_invalid", "skill_planning", "开合动作必须绑定同一机构的把手")
+def _handle_joint(target, index, assets, instruction):
     driver = index.robot_driver(target)
     if driver is None or driver.role != "passive" or assets is None:
         raise BrainError("handle_link_missing", "skill_planning", f"对象 {target} 缺少可解析的活动关节")
@@ -164,7 +157,55 @@ def _handle_command(rows, operation, target, index, assets, instruction, predict
     if len(joints) != 1:
         options = ", ".join(j.find("child").get("link") for j in joints)
         raise BrainError("handle_link_unresolved", "skill_planning", f"对象 {target} 无法唯一确定活动部件：{options}")
-    joint, = joints
+    return driver, joints[0]
+
+
+def resolve_access_goals(task, scene, assets):
+    """Satisfy an access prerequisite only after binding to the actual joint.
+
+    Never insert an action, remove a standalone command or infer state from
+    a past plan. A preceding operation on this joint shadows the input only
+    within this segment. Dependencies retain their original operation IDs.
+    """
+    ids = {e.entity_id: e.scene_object_id for e in task.entities}
+    index = SceneIndex(scene)
+    remaining, bypassed, audit, predicted = [], {}, [], {}
+    for i, op in enumerate(task.operations):
+        if bypassed:
+            deps = [x for dep in op.depends_on for x in bypassed.get(dep, [dep])]
+            op = op.model_copy(update={"depends_on": list(dict.fromkeys(deps))})
+        following = task.operations[i+1] if i+1 < len(task.operations) else None
+        if op.task_type in {TaskType.OPEN, TaskType.CLOSE} and following:
+            target = ids[op.reference or op.target]
+            driver, joint = _handle_joint(target, index, assets, task.instruction)
+            name = joint.get("name")
+            key = (target, name)
+            reading = (driver.now_joint_positions_rad or {}).get(name)
+            opened = measured_open(reading, (driver.joint_limits or {}).get(name))
+            if (op.task_type == TaskType.OPEN and op.distance_m is None
+                    and following.task_type == TaskType.PICK_AND_PLACE
+                    and ids.get(following.destination) == target and following.placement_target
+                    and following.placement_target.kind == "container_interior"
+                    and predicted.get(key, opened) is True):
+                audit.append({"operation_id": op.operation_id, "object_id": target, "joint": name,
+                              "basis": "preceding_open" if key in predicted else "observed",
+                              "current": reading})
+                bypassed[op.operation_id] = op.depends_on
+                continue
+            predicted[key] = op.task_type == TaskType.OPEN
+        remaining.append(op)
+    return (task.model_copy(update={"operations": remaining}) if audit else task), audit
+
+
+def _handle_command(rows, operation, target, index, assets, instruction, predicted):
+    opening = operation.task_type == TaskType.OPEN
+    stroke = "pull" if opening else "push"
+    kinds = [row.skill_name.value for row in rows]
+    if (kinds not in (["approach", "pick", stroke, "release", "retreat"],
+                      ["approach", "pick", stroke, "retreat"])
+            or any(getattr(row.parameters, "target", target) != target for row in rows)):
+        raise BrainError("handle_plan_invalid", "skill_planning", "开合动作必须绑定同一机构的把手")
+    driver, joint = _handle_joint(target, index, assets, instruction)
     name, link = joint.get("name"), joint.find("child").get("link")
     params = dict(target=target, link=link, hold_force=rows[1].parameters.hold_force)
     if joint.get("type") == "prismatic":
@@ -271,6 +312,11 @@ class AtomicPlanner:
                 # for an action the robot never performed.
                 raise BrainError("atomic_capability_unsupported", "skill_planning",
                                  "控制端原子技能无法表达: " + ",".join(sorted(set(unsupported))))
+            # A property of the requested endpoint, independent of the draft.
+            # Surface contract errors before they can become Qwen failures.
+            from ..scene.placement_offset import require_native_landing_basis
+            for op in task.operations:
+                require_native_landing_basis(op.placement_target)
             if self.mode == "qwen":
                 commands = self._plan_with_model(request_id, task, scene, trace, held_object)
             else:
@@ -317,11 +363,17 @@ class AtomicPlanner:
                        for index, command in enumerate(draft_commands, 1)]
             return self._envelope(request_id, scene, ordered)
 
-        # The guard runs on the exact document that will be exported, inside the
-        # provider call, so a violation costs one repair turn instead of a
-        # Python-side completion.
+        # Keep the normalized document and its operation map together. A
+        # provider may bypass the callback or change the returned draft. Only
+        # reuse a validated document for exactly the same command sequence.
+        validated = None
+
         def validate(draft):
-            validator.validate(finalize(draft.commands), task, scene, held_object=held_object)
+            nonlocal validated
+            validated = None
+            submitted = draft.model_dump(mode="json")
+            commands = validator.validate(finalize(draft.commands), task, scene, held_object=held_object)
+            validated = submitted, commands
 
         before = len(calls)
         # Count the attempt that is about to happen, so a timeout still reports
@@ -353,10 +405,9 @@ class AtomicPlanner:
         trace.model_calls = max(len(calls) - before, 1)
         trace.raw_output = getattr(self.provider, "last_raw_values", {}).get(
             "skill_planning", draft.model_dump(mode="json"))
-        # Run the guard once more for its return value: it pins every ``put``
-        # offset onto the landing the task declared, and the document it hands
-        # back is the one that ships.
-        commands = validator.validate(finalize(draft.commands), task, scene, held_object=held_object)
+        if validated is None or validated[0] != draft.model_dump(mode="json"):
+            validate(draft)
+        commands = validated[1]
         trace.validation = {"command_operation_map": validator.command_operation_map}
         return commands
 

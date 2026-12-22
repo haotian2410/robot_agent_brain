@@ -23,6 +23,8 @@ def test_service_batch_preflight_rejects_missing_qwen_assets_or_running_task(tmp
             return self.value
 
     cases = [
+        ({"qwen": "ready", "decision_router": {"status": "model_not_found"},
+          "asset_detail": {"matched": True}, "tasks": {}}, "batch_decision_router_unavailable"),
         ({"qwen": "unavailable", "asset_detail": {"matched": True}, "tasks": {}},
          "batch_qwen_unavailable"),
         ({"qwen": "ready", "asset_detail": {"matched": False}, "tasks": {}},
@@ -232,10 +234,16 @@ def test_service_batch_capture_uses_rgbd_and_validates_wire_identity(tmp_path, m
                                 gateway_url="http://127.0.0.1:8099", output_dir=tmp_path)
     seen = {}
     attempts = []
+    # Rendering the first frame may take more than the pairing interval.
+    from types import SimpleNamespace
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("robot_agent_brain.batch_service.time", SimpleNamespace(
+        monotonic=lambda: clock.now, sleep=lambda _: None))
     def capture(method, url, **kwargs):
         attempts.append(url)
         seen.update(kwargs)
         if pending and len(attempts) == 1:
+            clock.now += 30.0
             raise BatchHttpError(400, {"error": {"code": "camera_frame_scene_mismatch",
                 "message": "/captureScene reports sceneDigest=None against the held digest"}})
         return Response()
@@ -249,6 +257,31 @@ def test_service_batch_capture_uses_rgbd_and_validates_wire_identity(tmp_path, m
     assert metadata["digest_pending_retries"] == int(pending)
     assert len(attempts) == 1 + int(pending)
     assert destination.read_bytes() == png
+
+
+def test_expected_clarification_before_first_bootstrap_keeps_missing_frame_but_allows_reply(tmp_path):
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"sessions": [{
+        "name": "layout", "instructions": ["make a shape", "ten"],
+        "turn_expectations": [{"outcome": "clarification_required"}, {"outcome": "answered"}],
+    }]}))
+    empty = {"scene_schema_version": 1, "scene_version": 9, "scene_id": 0, "scene_name": "empty", "objects": []}
+    runner = ServiceBatchRunner(agent_url="http://agent", gateway_url="http://gateway", output_dir=tmp_path / "out")
+    calls = []
+    runner._resolve_browser = lambda **kwargs: ("browser-1", {"agent": {}, "gateway": {}})
+    runner._activate = lambda *args: {"sessionID": "session", "camera_id": None}
+    runner._load_empty = runner._world = lambda browser_id: empty
+    runner._start_task = lambda session_id, browser_id, instruction, world: (
+        calls.append((session_id, instruction)) or ("request", {"taskID": len(calls)}))
+    runner._wait_task = lambda task_id: ({"terminal": True}, {
+        "outcome": "clarification_required" if task_id == 1 else "answered",
+        "executed": False, "reply": "ok", "artifacts": []})
+    runner._download_artifacts = lambda result, turn_root: {}
+    summary, root = runner.run(cases)
+    assert summary["turns"][0]["screenshot"] == {"status": "blocked", "reason": "camera_not_bound"}
+    assert summary["turns"][0]["status"] == "blocked"
+    assert summary["sessions"][0]["status"] != "passed"
+    assert calls == [("session", "make a shape"), ("session", "ten")]
 
 
 def test_batch_results_workbook_has_required_columns_and_screenshot_link(tmp_path):

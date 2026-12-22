@@ -7,26 +7,32 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..contracts.decomposition import SubtaskKind, TaskDecomposition
+from ..semantics.sequence_text import sequence_text
 
 KINDS = [kind.value for kind in SubtaskKind]
 
 
-def execution_segments(steps):
+def execution_segments(steps, *, starts=()):
     """Plan adjacent robot clauses together, not as independently exported plans.
 
-    Scene reads/edits are hard boundaries. The full robot instruction is sent
+    Reads, edits and explicit message boundaries are hard boundaries.
+    The zero-based starts do not represent D's pagination breaks.
+    The full robot instruction is sent
     through understanding and Atomic planning once so later operations share
     object bindings and controller runtime state.
     """
     grouped = []
     sources = []
-    for step in steps:
-        if grouped and step.kind == SubtaskKind.ROBOT_TASK and grouped[-1].kind == step.kind:
+    starts = set(starts)
+    for pos, step in enumerate(steps):
+        if pos not in starts and grouped and step.kind == SubtaskKind.ROBOT_TASK and grouped[-1].kind == step.kind:
             sources[-1].append(step.instruction)
-            grouped[-1] = grouped[-1].model_copy(update={"instruction": "；然后".join(sources[-1])})
         else:
             grouped.append(step.model_copy(deep=True))
             sources.append([step.instruction])
+    for step, clauses in zip(grouped, sources):
+        if len(clauses) > 1:
+            step.instruction = sequence_text(clauses, segment=True)
     return grouped, sources
 
 class TaskDecompositionRequest(BaseModel):
@@ -36,7 +42,18 @@ class TaskDecompositionRequest(BaseModel):
     scene_context: dict[str, Any] = Field(default_factory=dict)
 
 
-def task_decomposition_wire_schema(page_limit: int | None = None) -> dict[str, Any]:
+class Clause(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    instruction: str = Field(min_length=1, strict=True)
+
+
+class SplitPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    steps: list[Clause] = Field(min_length=1)
+
+
+def task_decomposition_wire_schema(page_limit: int | None = None, *, split_only=False,
+                                   allow_single=False) -> dict[str, Any]:
     plan = {
         "type": "object",
         "additionalProperties": False,
@@ -59,9 +76,17 @@ def task_decomposition_wire_schema(page_limit: int | None = None) -> dict[str, A
         },
     }
 
+    if split_only:
+        item = plan["properties"]["steps"]["items"]
+        del item["properties"]["kind"]
+        item["required"] = ["instruction"]
     question = {"type": "object", "additionalProperties": False, "required": ["question"],
                 "properties": {"question": {"type": "string", "minLength": 1}}}
-    return {"anyOf": [plan, question]}
+    variants = [plan, question]
+    if split_only and allow_single and not page_limit:
+        variants.insert(0, {"type":"object", "additionalProperties": False,
+                            "required":["single"], "properties":{"single":{"type":"boolean","const":True}}})
+    return {"anyOf": variants}
 
 
 class DecompositionClarification(Exception):
@@ -95,6 +120,43 @@ def parse_decomposition(value: Any) -> TaskDecomposition:
     if isinstance(value, list):
         value = {"steps": value}
     return TaskDecomposition.model_validate(value)
+
+_KEEP_AS_IS = re.compile(
+    r"[^，,；;。]{0,42}(?:留在原(?:处|地|位|位置)|(?:保持|维持)(?:原状|原位)|(?:不变|不动)|不要动)"
+    r"(?:就行|即可|就好)?|"
+    r"(?:leav(?:e|ing)|keep(?:ing)?)\b[^,;.!?]{1,68}\b(?:unchanged|in place|where (?:it is|they are)|as (?:it is|they are))",
+    re.I)
+
+
+_ASK_FIRST = re.compile(
+    r"(?:如果|若是?|要是|万一|碰到|遇到)[^。！？;；]{1,55}?(?:问我|让我选|向我确认|请我确认)[^。！？;；]{0,32}|"
+    r"(?:(?:if|in case)\b[^.;?!]{1,75}?\b(?:ask|check with|confirm with) me\b"
+    r"|ask me (?:first )?(?:if|when)\b)[^.;?!]{0,56}", re.I)
+
+
+def isolated_constraint(text):
+    """Preservation and conditional clarification modify the governing step."""
+    clause = text.strip(" ，,。；;!！.")
+    return bool(_KEEP_AS_IS.fullmatch(clause) or _ASK_FIRST.fullmatch(clause))
+
+
+def bind_qualifiers(text, plan, spans, cursor):
+    """Keep a single goal and all its conditions together, verbatim.
+
+    This runs *after* source coverage. Never invent a governing verb or
+    drop a qualifier. With several possible parents or an unfinished page
+    D must supply the missing association before any routing or execution.
+    """
+    if not cursor and len(plan.steps) == 1:
+        return plan, spans
+    conditions = sum(isolated_constraint(s.instruction) for s in plan.steps)
+    if not conditions:
+        return plan, spans
+    if not cursor and conditions == len(plan.steps) - 1 and source_complete(text, spans[-1][1]):
+        single = SplitPage(steps=[Clause(instruction=text)])
+        return single, source_spans(text, single.steps, 0)
+    raise ValueError("keep each preservation or user-confirmation constraint WITH its governing action")
+
 
 def nominal_fragment(text, catalog):
     """Identify a coordinated catalog noun phrase that lacks its own action."""

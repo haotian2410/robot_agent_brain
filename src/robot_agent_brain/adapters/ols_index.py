@@ -9,6 +9,8 @@ the four call sites that need a scene's id, name or file.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 
@@ -38,3 +40,23 @@ def index_by_id(document: Any) -> dict[int, str]:
 def hidden_ids(document: Any) -> set[int]:
     """The ids ``/list`` withholds -- present in the index, absent from the browser."""
     return {identifier for identifier, _, hidden in _entries(document) if hidden}
+
+
+def editor_scene_file(asset_root, manifests, scene_name: str) -> Path:
+    """Resolve an editor title against the *installed and configured* presets.
+
+    The library index names the file. WebEditor sends the scene_name inside
+    the document, which can differ from the stem. Never build a filename
+    from the browser's string or assume the scene_id survives derivation.
+    """
+    folder = Path(asset_root) / "scenes"
+    index = index_by_id(json.loads((folder / "scene_index.json").read_text(encoding="utf-8")))
+    candidates = [folder / str(n) / (key + ".json") for n, key in index.items()
+                  if key in manifests and Path(key).name == key]
+    matches = [p for p in candidates if p.stem == scene_name]
+    if not matches:
+        matches = [p for p in candidates if p.is_file()
+                   and json.loads(p.read_text(encoding="utf-8")).get("scene_name") == scene_name]
+    if len(matches) != 1:
+        raise ValueError("web_platform_profile_unsupported")
+    return matches[0]

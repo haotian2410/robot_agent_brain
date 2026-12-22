@@ -70,6 +70,10 @@ class BrainApplication:
                 planner_max_completion_tokens=self.config.planner_max_completion_tokens,
                 skill_planning_response_format=self.config.skill_planning_response_format,
                 understanding_wire_format=self.config.understanding_wire_format,
+                fusion_router_url=self.config.fusion_router_url,
+                fusion_router_model=self.config.fusion_router_model,
+                fusion_router_weights=self.config.fusion_router_weights,
+                fusion_evidence_dir=self.config.fusion_evidence_dir,
                 atomic_skill_prompt_path=self.config.control_skill_prompt_path())
         self.provider = provider
         if hasattr(provider, "set_asset_catalog") and getattr(provider, "live_catalog", True):
@@ -95,8 +99,10 @@ class BrainApplication:
                              scale_policy=self.config.scale_policy(), scale_defaults=self.defaults,
                              table_metadata_ref=self.config.bootstrap_settings().get("default_table_metadata_ref"),
                              layout_interiors=layout_interiors,
+                             prefer_edge_clearance=bool(self.config.fusion_router_url),
                              scene_reference_catalog=scene_reference_catalog)
         self.pipeline = BrainPipeline(provider, self.assets, scene_editor=editor,
+                                      context_mode=getattr(self.config, "context_mode", "v2"),
                                       vision_provider=provider if self.config.vision else None,
                                       skill_planning_provider=provider if hasattr(provider, "plan") else None,
                                       planner_mode=self.config.planner, robot=self.config.robot,
@@ -144,110 +150,8 @@ class BrainApplication:
 
     @staticmethod
     def _validate_recovery_u_conditions(turn, evidence, *, aliases=None, reference_catalog=None):
-        """Ensure ordinary U did not silently drop R's accepted fields."""
-        amendments = (evidence or {}).get("accepted_amendments") or []
-        if not amendments:
-            return
-        operations = []
-        entities = []
-        relations = []
-        if getattr(turn, "task_intent", None) is not None:
-            operations = list(turn.task_intent.operations)
-            entities = list(turn.task_intent.entities)
-            relations = list(turn.task_intent.spatial_relations)
-        scene_edit = getattr(turn, "scene_edit", None)
-        if scene_edit is not None:
-            operations = list(scene_edit.operations)
-            entities = list(scene_edit.entities)
-            relations = list(scene_edit.relations)
-        query = getattr(turn, "scene_query", None)
-        layout = getattr(turn, "arrangement_spec", None)
-        if query is not None:
-            entities, relations = query.entities, query.relations
-        elif layout is not None:
-            entities, relations = layout.members, layout.selection_relations
-        def text(value):
-            return str(value).strip().lower() if value is not None else ""
-        from .asset_name_normalization import canonical_name
-        def subjects_for(role):
-            # R describes the manipulated object as source. Scene edits use
-            # target for that same role; do not apply this alias to robot goals.
-            if query is not None:
-                if role in {"source", "target"}:
-                    return {query.target}
-                if role == "reference":
-                    return {query.reference} - {None}
-            if layout is not None and role in {"source", "target", "member"}:
-                return {e.entity_id for e in layout.members}
-            attribute = "target" if scene_edit is not None and role == "source" else role
-            if attribute in {"source", "destination", "target", "reference"}:
-                return {text(getattr(op, attribute, None)) for op in operations} - {""}
-            return {text(e.entity_id) for e in entities
-                    if canonical_name(role, aliases) in {canonical_name(e.entity_id, aliases),
-                                                        canonical_name(e.semantic_name, aliases)}}
-        def entity_matches(entity, value):
-            names = [entity.entity_id, entity.semantic_name, *getattr(entity, "aliases", []),
-                     *getattr(entity, "tags", [])]
-            return canonical_name(value, aliases) in {canonical_name(n, aliases) for n in names}
-        for amendment in amendments:
-            field, value = text(amendment.get("field")), amendment.get("value")
-            wanted = text(value)
-            found = False
-            if field == "initial_robot_asset":
-                found = text(getattr(turn, "initial_robot_asset", None)) == wanted
-            elif field == "color":
-                found = any(text(getattr(item, "color", None)) == wanted for item in entities)
-                found = found or any(text((getattr(op, "properties", {}) or {}).get("color")) == wanted
-                                     for op in operations)
-            elif field == "quantity":
-                # R's value is an Any wire field: JSON "2" and 2 denote the
-                # same positive integral quantity, not an arbitrary phrase.
-                count = value if type(value) is int else (
-                    int(value) if isinstance(value, str) and value.isascii()
-                    and value.isdigit() and len(value) < 10 else None)
-                role = text(amendment.get("subject_role"))
-                subjects = subjects_for(role)
-                found = count is not None and count > 0 and any(
-                    text(item.entity_id) in subjects and getattr(item, "count", None) == count
-                    for item in entities)
-            elif field == "distance":
-                found = any(getattr(item, "distance_m", None) is not None
-                            and abs(float(item.distance_m) - float(value)) <= 1e-9 for item in operations)
-            elif field in {"target", "reference", "selection"}:
-                role = text(amendment.get("subject_role"))
-                subjects = subjects_for(role)
-                if field == "selection":
-                    from .semantics.recovery_selection import spatial_selection_matches
-                    spatial = spatial_selection_matches(amendment, relations, subjects, entities,
-                                                        aliases, reference_catalog)
-                    if spatial is False:
-                        raise ValueError("failure_context_u_condition_lost:selection")
-                    if spatial is True:
-                        continue
-                found = wanted in subjects or any(text(e.entity_id) in subjects and entity_matches(e, value)
-                                                  for e in entities)
-                if field == "selection":
-                    if wanted == "all":
-                        found = found or any(text(e.entity_id) in subjects and (
-                            text(getattr(e, "quantity_mode", None)) == "all"
-                            or getattr(e, "all_available", False) is True) for e in entities)
-                    id_match = re.fullmatch(r"(?:(?:object_?id|instance_?id|ID|对象编号)\s*[:=]?\s*)?([0-9]{1,9})", value.strip(), re.IGNORECASE) if isinstance(value, str) else None
-                    explicit_id = value if type(value) is int else (int(id_match.group(1)) if id_match else None)
-                    if explicit_id is not None:
-                        # This verifies that U preserved an explicit ID. Normal
-                        # grounding still verifies existence and admissibility.
-                        found = found or any(text(e.entity_id) in subjects
-                            and getattr(e, "scene_object_ids", []) == [explicit_id] for e in entities)
-            elif field == "operation":
-                found = any(text(getattr(op, "task_type", None)) == wanted
-                            or text(getattr(op, "operation", None)) == wanted for op in operations)
-            elif field == "placement":
-                found = any(text(getattr(getattr(op, "placement_target", None), "kind", None)) == wanted
-                            or text(getattr(getattr(op, "placement_target", None), "relation", None)) == wanted
-                            or text(getattr(op, "relation", None)) == wanted
-                            for op in operations)
-            if not found:
-                raise ValueError(f"failure_context_u_condition_lost:{field}")
+        from .semantics.recovery_frame import validate_reinterpreted_step
+        validate_reinterpreted_step(turn, evidence, aliases=aliases, reference_catalog=reference_catalog)
 
     def refresh_assets(self) -> bool:
         """Reload a changed OLS catalog without rebuilding sessions.
@@ -504,12 +408,6 @@ class BrainApplication:
         # an original-scene edit the scene id changes, so comparing the whole
         # scene to the template would incorrectly drop the editor defaults on
         # the second original-scene operation.
-        if manifest is not None and manifest.source == "uploaded":
-            scene_name = getattr(session.scene, "scene_name", None)
-            configured = self.config.editor_scene_manifests.get(scene_name, [])
-            imported_platform = set(manifest.platform_object_ids)
-            if configured and set(configured) == imported_platform:
-                return self.defaults
         if not self.config.editor_scene_manifests:
             return None
         from .scene.component_access import SceneIndex
@@ -517,6 +415,18 @@ class BrainApplication:
         identifier = self.defaults.table_object_id
         try:
             actual, template = SceneIndex(session.scene), SceneIndex(self.bootstrapper.template_scene)
+            if manifest is not None and manifest.source == "uploaded":
+                scene_name = getattr(session.scene, "scene_name", None)
+                manifests = self.config.editor_scene_manifests
+                if scene_name not in manifests and self.config.asset_library_root:
+                    from .adapters.ols_index import editor_scene_file
+                    scene_name = editor_scene_file(self.config.asset_library_root, manifests, scene_name).stem
+                configured = manifests.get(scene_name, [])
+                # Platform manifests also cover kitchens and workbenches.
+                # Their object at the default table ID might be a light!
+                if (identifier in configured and set(configured) == set(manifest.platform_object_ids)
+                        and actual.metadata_ref_properties(identifier) == template.metadata_ref_properties(identifier)):
+                    return self.defaults
             if (identifier in (session.platform_object_ids or set())
                     and actual.metadata_ref_properties(identifier) == template.metadata_ref_properties(identifier)
                     and world_transform(session.scene, identifier) == world_transform(self.bootstrapper.template_scene, identifier)):
@@ -782,16 +692,29 @@ class BrainApplication:
             understanding_calls = 0 if prepared_turn is not None else 1
             try:
                 if prepared_turn is None:
+                    fusion = getattr(self.pipeline.understanding, "fusion_router", None) is not None
+                    from .semantics.spatial_phrases import requests_original_scene
+                    include_original = not fusion or (
+                        expected_turn_kind != "robot_task" and requests_original_scene(instruction))
+                    predecessor = (getattr(session, "fusion_context", None) or {}).get("immediate_predecessor")
+                    cd = (getattr(session, "fusion_context", None) or {}).get("cd")
                     turn = self.pipeline.understand_turn(instruction, scene=pending_import or session.scene,
                         dialogue=session.dialogue, arrangement_index=session.arrangement_index,
-                        step_kind=expected_turn_kind, original_context=session.original_understanding_context(), mode_context=session.mode_context())
+                        step_kind=expected_turn_kind,
+                        **({"resolved_roles": cd.current.refs, **({"step_units":cd.current.step_units}
+                           if getattr(cd.current,"step_units",None) else {})} if cd else
+                           {"predecessor": predecessor} if fusion and predecessor and not pending_import else {}),
+                        original_context=session.original_understanding_context() if include_original else None,
+                        mode_context=None if fusion else session.mode_context())
                 else:
                     from .contracts.turn import BrainTurn
                     turn = BrainTurn.model_validate(prepared_turn.model_dump(mode="json"))
                     if turn.instruction != instruction:
                         raise ValueError("prepared_turn_instruction_mismatch")
                     from .pipeline import _action_route_hint, _check_action_route
-                    turn = _check_action_route(turn, instruction, _action_route_hint(instruction))
+                    route = (expected_turn_kind if getattr(session, "fusion_context", None) is not None
+                             else _action_route_hint(instruction))
+                    turn = _check_action_route(turn, instruction, route)
             except Exception:
                 # The uploaded document is an explicit initial import.  If
                 # understanding is unavailable there is no accepted platform
@@ -804,6 +727,10 @@ class BrainApplication:
                 raise
             if turn.status == "accepted" and expected_turn_kind and turn.turn_kind != expected_turn_kind:
                 raise ValueError(f"segment_route_mismatch: 预期 {expected_turn_kind}，得到 {turn.turn_kind}，本步未执行")
+            if (turn.status == "accepted" and
+                    (getattr(session, "fusion_context", None) or {}).get("revision_action") == "grasp_only"):
+                from .models.failure_context import hold_only_turn
+                turn = hold_only_turn(turn)
             report.turn_kind, report.turn_status = turn.turn_kind, turn.status
             if turn.status != "accepted":
                 if pending_import is not None:
@@ -816,6 +743,14 @@ class BrainApplication:
             else:
                 # A locked single-arm session can report the mode mismatch
                 # even when its deployment has no dual-arm capability contract.
+                if (self.config.fusion_router_url and turn.turn_kind == "robot_task"
+                        and session.robot_setup is None):
+                    from .planning.scene_arm_tasks import unsupported_arm_topology
+                    unsupported = unsupported_arm_topology(pending_import or session.scene)
+                    if unsupported:
+                        reason, explanation = unsupported
+                        raise BrainError("capability_unsupported", "planning", explanation,
+                                         category="capability_unsupported", reason=reason)
                 single_mode = ((session.robot_setup is not None and session.robot_setup.mode == "single")
                                or (session.robot_mode_lock is not None and session.robot_mode_lock.locked
                                    and session.robot_mode_lock.mode == "single"))
@@ -841,18 +776,23 @@ class BrainApplication:
                             category="capability_unsupported", task_graph_drafts=drafts)
                     from .planning.dual_v4_planner import require_v4_contract
                     require_v4_contract(contract)
-                if session.last_recovery_evidence is not None:
+                repair = getattr(session, "fusion_context", {})
+                if (session.last_recovery_evidence is not None and not repair.get("after_repaired_step")
+                        and not (prepared_turn is not None and prepared_turn is repair.get("amended_turn"))):
                     self._validate_recovery_u_conditions(turn, session.last_recovery_evidence,
                         aliases=self.pipeline.grounder.aliases,
                         reference_catalog=self.pipeline.grounder.scene_reference_catalog)
                 session.check_turn(turn)
+                if repair.get("cd") is not None:
+                    repair["cd"].current.check_turn(turn)
                 if pending_import is not None:
                     self._load_scene_object(session_id, pending_import)
                     report.scene_commit_status = "committed"
                     # All subsequent processing is against the acknowledged
                     # imported scene, not the temporary read-only candidate.
                     session = self.get_session(session_id)
-                bindings = None
+                bindings = (repair.get("ordered_bindings")
+                            if prepared_turn is not None and prepared_turn is repair.get("amended_turn") else None)
                 initial_robot = None
                 initial_edit = None
                 initial_layout = None
@@ -891,16 +831,13 @@ class BrainApplication:
                         # The old path published the default template and then
                         # performed a second platform write for the switch,
                         # leaving a wrong first manifest/original on failures.
-                        template = active_bootstrapper.template_scene.model_copy(
-                            update={"scene_id": randbits(self.config.scene_id_bits), "scene_version": 1, "scene_sub_version": 0})
                         candidate, binding = self.robot_assembly.rebind_scene(
-                            template, robot_asset=turn.robot_asset_switch.robot_asset,
+                            active_bootstrapper.template_scene, robot_asset=turn.robot_asset_switch.robot_asset,
                             gripper_asset=turn.robot_asset_switch.gripper_asset,
                             camera_asset=turn.robot_asset_switch.camera_asset,
-                            next_object_id=max((o.object_id_in_scene for o in template.objects), default=-1) + 1)
-                        candidate_payload = candidate.raw_document()
-                        candidate_payload["scene_sub_version"] = 0
-                        candidate = type(template).model_validate(candidate_payload)
+                            next_object_id=max((o.object_id_in_scene for o in active_bootstrapper.template_scene.objects),
+                                               default=-1) + 1)
+                        candidate = candidate.initial_copy(randbits(self.config.scene_id_bits))
                         session.initialize_scene(candidate)
                         session.robot_assembly_adapter = self.robot_assembly
                         session.robot_asset = binding.get("robot_asset")
@@ -935,11 +872,8 @@ class BrainApplication:
                             # model_copy updates only the typed identity, leaving
                             # SceneManager to reload the old template identity.
                             # Reparse the updated document so both views agree.
-                            from .contracts.scene import parse_scene_document
-                            template_document = active_bootstrapper.template_scene.raw_document()
-                            template_document.update(scene_id=randbits(self.config.scene_id_bits),
-                                                     scene_version=1, scene_sub_version=0)
-                            initial_layout = parse_scene_document(template_document, uint32=False).view
+                            initial_layout = active_bootstrapper.template_scene.initial_copy(
+                                randbits(self.config.scene_id_bits))
                             initial = None
                         elif turn.turn_kind == "robot_config":
                             if initial_profile is None:
@@ -986,6 +920,20 @@ class BrainApplication:
                 else:
                     result = session.process_turn(request_id, turn, bindings_override=bindings,
                                                   edit_defaults=self.defaults if report.scene_created else self._editor_defaults(session))
+                if repair.get("cd") is not None:
+                    from .context_v3.journal import capture
+                    capture(session, result)
+                if getattr(session, "fusion_context", None) is not None and turn.scene_edit:
+                    from .session.fusion_memory import RelativeEdit
+                    session.fusion_context["placement"] = RelativeEdit.from_result(turn, result)
+                if (getattr(session, "fusion_context", None) is not None and result.commands
+                        and turn.turn_kind == "robot_task" and not self.config.execution_enabled):
+                    from .session.fusion_memory import ProposedPlacement
+                    from .session.pending_proposal import PendingSequence, PendingTransfer
+                    session.fusion_context["proposed_placement"] = ProposedPlacement.from_intent(turn.task_intent)
+                    stamp = self._scene_digest(session.scene)
+                    session.fusion_context["planned_group"] = PendingTransfer.from_result(turn, result, stamp)
+                    session.fusion_context["planned_sequence"] = PendingSequence.from_result(turn, result, stamp)
                 if getattr(result, "assumptions", None):
                     report.assumptions.extend(result.assumptions)
                 report.run_status = "success"
@@ -1065,7 +1013,12 @@ class BrainApplication:
                     "message": "scene_edit_default_surface_missing",
                 })
             from .scene.user_feedback import explain_issue
-            explain_issue(report.error, exc, session.scene, self.assets)
+            explain_issue(report.error, exc, session.scene, self.assets, turn=turn)
+            from .grounding.scene_grounder import GroundingAmbiguous
+            if (getattr(session, "fusion_context", None) is not None and turn is not None
+                    and turn.status == "accepted" and isinstance(exc, GroundingAmbiguous)):
+                session.fusion_context["awaiting_selection"] = (
+                    turn, exc.entity.entity_id, [o.object_id_in_scene for o in exc.candidates])
             report.run_status = "blocked" if report.error.code.startswith(("scene_required", "grounding_", "bootstrap_", "asset_", "holding_", "plan_", "capability_", "dialogue_", "motion_", "execution_pending", "session_paused", "scene_sync_", "scene_reference_", "scene_edit_default_surface_missing", "semantic_protocol")) else "failed"
             if report.error.code.startswith("scene_scale_") or report.error.code == "scene_edit_color_unknown":
                 report.run_status = "blocked"

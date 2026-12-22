@@ -83,6 +83,7 @@ class SessionState(BaseModel):
     last_feedback_source: Literal["external", "simulated"] | None = None
     recovery_context: ExecutionRecoveryContext | None = None
     conversation_memory: ConversationMemory = Field(default_factory=ConversationMemory)
+    pending_conversation_turn_id: str | None = Field(default=None, min_length=1)
     response_language: str = "zh-CN"
     prefer_auto_resolve: bool = False
     pending_step_ledger: list[StepLedgerEntry] = Field(default_factory=list)
@@ -342,7 +343,8 @@ class SessionStore:
             exported_commands=session.exported_commands, dispatched_requests=session.dispatched_requests,
             stale_commands=getattr(session, "stale_commands", {}),
             pending_commands=session.pending_commands, pending_execution_request=session.pending_execution_request,
-            last_feedback_source=getattr(session, "last_feedback_source", None), recovery_context=session.recovery_context)
+            last_feedback_source=getattr(session, "last_feedback_source", None), recovery_context=session.recovery_context,
+            pending_conversation_turn_id=getattr(session, "pending_conversation_turn_id", None))
         state.conversation_memory = session.conversation_memory.model_copy(deep=True)
         state.response_language = session.response_language
         state.prefer_auto_resolve = bool(getattr(session, "prefer_auto_resolve", False))
@@ -355,6 +357,10 @@ class SessionStore:
         fd, temporary = tempfile.mkstemp(prefix=".state-", dir=parent)
         try:
             encoded = state.model_dump(mode="json")
+            # Keep ordinary checkpoints readable by previous V2 installations.
+            # An interrupted V3 write must instead be recovered by V3.
+            if state.pending_conversation_turn_id is None:
+                encoded.pop("pending_conversation_turn_id")
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(json.dumps(encoded, ensure_ascii=False, allow_nan=False))
                 stream.flush()
@@ -405,7 +411,7 @@ class SessionStore:
                      "exported_commands", "dispatched_requests", "pending_commands", "pending_execution_request",
                      "stale_commands",
                      "last_feedback_source", "recovery_context", "conversation_memory", "prefer_auto_resolve",
-                     "pending_step_ledger"):
+                     "pending_step_ledger", "pending_conversation_turn_id"):
             setattr(session, name, getattr(state.model_copy(deep=True), name))
         session.composite_turn_records = [dict(item) for item in state.composite_turn_records]
         session.layout_request_receipts = {key: dict(value) for key, value in state.layout_request_receipts.items()}

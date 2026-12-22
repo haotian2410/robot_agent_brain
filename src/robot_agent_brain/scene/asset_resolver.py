@@ -56,6 +56,16 @@ class AssetResolver:
         if getattr(self.catalog, "typed_namespaces", False) and category == "furniture_component":
             category = "furniture"
 
+        # An existing-instance family has no single semantic_name. For a
+        # fresh scene, select only *within* those canonical names. Never run
+        # a material-only lookup over the entire library or take the first
+        # variant just because of catalogue order.
+        if (allow_default and not entity.semantic_name and not entity.category_only
+                and not entity.scene_object_ids and entity.aliases):
+            family = tuple(sorted(set(entity.aliases)))
+            return self._resolve_by_name(entity, category, infer_category, allow_default,
+                                         allow_color_override, family=family)
+
         # Primary path: tag overlap matching when entity has tags
         if entity.tags:
             return self._resolve_by_tag_overlap(entity, category, infer_category, allow_default, allow_color_override)
@@ -143,7 +153,8 @@ class AssetResolver:
 
         return AssetBinding(model, assumptions, color_override)
 
-    def _resolve_by_name(self, entity, category, infer_category, allow_default, allow_color_override):
+    def _resolve_by_name(self, entity, category, infer_category, allow_default, allow_color_override,
+                         *, family=()):
         """Resolve asset by semantic_name (legacy path)."""
         name = canonical_name(entity.semantic_name, self.aliases)
 
@@ -151,10 +162,22 @@ class AssetResolver:
                 and not getattr(self.catalog, "supports_features", False)
                 and not (allow_color_override and entity.color and not entity.tags)):
             raise ValueError("asset_color_evidence_missing: " + str(entity.color))
-        candidates = (self.catalog.find_by_category(category) if entity.category_only
-                      else self.catalog.find_by_name(name))
+        label = ", ".join(family) if family else entity.semantic_name
+        candidates = (self.catalog.find_by_category(category) if entity.category_only else
+                      [model for term in (family or (name,)) for model in self.catalog.find_by_name(term)
+                       if not family or model.semantic_name == term])
+        # This resolver creates *new* objects. Existing instances can still
+        # reference hidden models via the scene index, but bootstrap must use
+        # the same visible set as the U asset_choices and tag-based paths.
+        candidates = [view for view in candidates
+                      if not getattr(view, "no_display", False) and getattr(view, "asset_type", "model") == "model"]
         if not candidates:
-            raise ValueError("asset_missing: " + entity.semantic_name)
+            raise ValueError("asset_missing: " + label)
+        if family:
+            choices = {model.semantic_name for model in candidates
+                       if model.semantic_name in self.default_refs}
+            if len(choices) == 1:
+                name, = choices
         color_override = None
         if entity.color or entity.tags:
             unfiltered = list(candidates)
@@ -164,13 +187,13 @@ class AssetResolver:
                     if len(unfiltered) == 1:
                         candidates = unfiltered
                     elif allow_default and name in self.default_refs:
-                        default_model = self.catalog.resolve(self.default_refs[name], asset_type="model")
+                        default_model = self._default_candidate(name, unfiltered)
                         candidates = [default_model]
                     else:
-                        raise ValueError("asset_feature_missing: " + entity.semantic_name)
+                        raise ValueError("asset_feature_missing: " + label)
                     color_override = ColorResolver.resolve(entity.color)
                 else:
-                    raise ValueError("asset_feature_missing: " + entity.semantic_name)
+                    raise ValueError("asset_feature_missing: " + label)
         named_typed = getattr(self.catalog, "typed_namespaces", False) and not entity.category_only
         if not infer_category and not named_typed:
             candidates = [model for model in candidates if model.category is None or model.category.casefold() == category]
@@ -179,11 +202,7 @@ class AssetResolver:
         if len(candidates) != 1:
             if (allow_default and not entity.color and not entity.tags and not entity.category_only
                     and name in self.default_refs):
-                ref = self.default_refs[name]
-                try:
-                    default_model = self.catalog.resolve(ref, asset_type="model")
-                except (AttributeError, ValueError) as exc:
-                    raise ValueError("default_asset_invalid: " + name) from exc
+                default_model = self._default_candidate(name, candidates)
                 alternatives = [f"{m.asset_type}:{m.library_asset_id} ({', '.join(m.tags)})" for m in candidates
                                 if m.metadata_ref != default_model.metadata_ref]
                 assumptions = [f"source=default_asset: {name} -> {default_model.asset_type}:{default_model.library_asset_id}"]
@@ -192,7 +211,14 @@ class AssetResolver:
                 if getattr(self.catalog, "demo_assets", False):
                     assumptions.append("demo_assets: metadata only; no real mesh or rendered material")
                 return AssetBinding(default_model, assumptions, color_override)
-            raise ValueError("asset_ambiguous: " + entity.semantic_name + "; 请补充颜色或款式: " +
+            raise ValueError("asset_ambiguous: " + label + "; 请补充颜色或款式: " +
                              ", ".join(f"{m.asset_type}:{m.library_asset_id} ({' '.join(m.tags)})" for m in candidates))
         assumptions = ["demo_assets: metadata only; no real mesh or rendered material"] if getattr(self.catalog, "demo_assets", False) else []
         return AssetBinding(candidates[0], assumptions, color_override)
+
+    def _default_candidate(self, name, candidates):
+        ref = self.default_refs[name]
+        for candidate in candidates:
+            if candidate.metadata_ref == ref:
+                return candidate
+        raise ValueError("default_asset_invalid: " + name)

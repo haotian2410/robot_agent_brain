@@ -13,6 +13,48 @@ _RELATIVE_AXES = dict(left_of="left", right_of="right", front_of="front",
 _LEGACY_SIDES = {f"{axis}_{suffix}": axis.value for axis in HALF_SPATIAL_RELATIONS
                  for suffix in ("side", "half")}
 
+# R records the user's selector. U sees the complete resolved command. They
+# must agree on the comparison word even when the user repeats the noun.
+COMPARISON_CUES = tuple(
+    (cue, direction + "most")
+    for direction, markers in (
+        ("left", ("左边的", "左边那个", "左面的", "the left ")),
+        ("right", ("右边的", "右边那个", "右面的", "the right ")),
+        ("front", ("前面的", "前面那个", "the front ")),
+        ("back", ("后面的", "后面那个", "the back ")),
+    )
+    for cue in markers
+)
+
+
+def bare_comparison(user_text, *, asset_names=()):
+    """Match a complete unanchored answer, never a placement or a half-region."""
+    text = user_text.strip().casefold().strip("。.!！?？ ")
+    text = re.sub(r"^(?:不对[,， ]*|(?:no|actually)[, ]+)?(?:改成|换成|选择|选|"
+                  r"(?:use|choose|switch to)\s+)?", "", text)
+    if re.fullmatch(r"(?:left|right|front|back) one", text):
+        text = "the " + text
+    # A demonstrative and a singular counter can replace 的 before the
+    # same noun. Do not discard numerals or prepositions introducing an anchor.
+    text = re.sub(r"^((?:最)?[左右前后][边面])那[个只根件支本张块把颗瓶台册条辆]", r"\1的", text)
+    text = re.sub(r"^(?:the )?(left|right|front|back)most ", r"the \1 ", text)
+    names = {str(label).strip().casefold() for label in asset_names if label}
+    if text.startswith("最"):
+        text = text[1:]
+    for cue, comparison in COMPARISON_CUES:
+        if not text.startswith(cue):
+            continue
+        noun = text[len(cue):].strip()
+        if noun in {"", "one", "那个"}:
+            return comparison, None
+        if noun in names:
+            return comparison, noun
+    return None
+
+
+# Historical wire values are compared as recorded. Current revisions use
+# the predicate and explicit frame selected in the R response.
+
 
 def _legacy_anchor(quote, predicate):
     # Old R stored only the predicate in value. Recover the anchor from the quoted
@@ -52,6 +94,38 @@ def _identity(name, entities, aliases, catalog):
     if len(ids) > 1:
         return None
     return ("entity", ids[0]) if ids else ("reference", key)
+
+
+def existing_anchor(value, quote, entities, aliases, catalog=None):
+    """Resolve only a named, attested reference in this frame or the environment."""
+    if not isinstance(value["relation"], str) or value["relation"] not in (
+            BINARY_SPATIAL_RELATIONS | HALF_SPATIAL_RELATIONS):
+        return None
+    anchor = value["reference"]
+    if not isinstance(anchor, str) or not anchor.strip():
+        return None
+    catalog = catalog or SceneReferenceCatalog()
+    identity = _identity(anchor, entities, aliases, catalog)
+    if identity is None:
+        return None
+    kind, key = identity
+    if kind == "reference":
+        spec = catalog.lookup(key)
+        if spec is None:
+            return None
+        labels = [spec.canonical_id, *spec.aliases]
+    else:
+        ent = next(e for e in entities if e.entity_id == key)
+        labels = [ent.semantic_name, *ent.aliases, *ent.tags]
+        # A name shared by several catalogue assets becomes a variant set
+        # (empty canonical noun, several concrete aliases). Quote matching
+        # must use the same identity as _identity, not the empty name.
+        labels.extend(k for k,v in (aliases or {}).items()
+                      if v in (ent.semantic_name, *ent.aliases))
+    from .noun_index import term_spans
+    if any(term_spans(quote, {label for label in labels if label})):
+        return key
+    return None
 
 
 def spatial_selection_matches(amendment, relations, subjects, entities, aliases, catalog=None):

@@ -8,6 +8,21 @@ from __future__ import annotations
 import re
 
 
+def matched_term(value, vocabulary):
+    """One spelling policy for a user quote and the matched OLS term.
+
+    Exact names win. A regular English plural is usable only when it has
+    one possible *registered* stem. No partial names or free translation.
+    """
+    key = value.strip().casefold()
+    if key not in vocabulary and key.isascii() and key.endswith("s"):
+        stems = [key[:-len(end)] for end in ("s", "es")
+                 if key.endswith(end) and key[:-len(end)] in vocabulary]
+        if len(stems) == 1:
+            return stems[0]
+    return key
+
+
 DEFAULT_ALIASES = {
     "熊猫": "toy_panda", "玩偶熊猫": "toy_panda", "熊猫玩偶": "toy_panda",
     "熊猫玩具": "toy_panda", "玩具熊猫": "toy_panda",
@@ -29,6 +44,20 @@ def canonical_name(value, aliases=None):
     merged.update({str(k).strip().casefold().replace("-", "_"): str(v).strip().casefold()
                    for k, v in (aliases or {}).items()})
     return merged.get(key, key)
+
+
+def names_existing_asset(tag: str, matched_name: str) -> bool:
+    """Recognize a redundant English noun on an already matched OLS identity.
+
+    The singular noun at the end of a compound model name may also occur
+    in the model's tag list. It is not a second material/style constraint.
+    Never use this predicate to *discover* candidates or score a category.
+    """
+    stem = re.sub(r"_\d+$", "", matched_name.casefold())
+    _, sep, noun = stem.rpartition("_")
+    if not sep or not noun.isascii() or not noun.isalpha():
+        return False
+    return tag.strip().casefold() in {noun, noun + "s"}
 
 
 def asset_name_for_object(obj, index, assets=None, aliases=None):

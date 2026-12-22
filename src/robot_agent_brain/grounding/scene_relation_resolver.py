@@ -44,7 +44,7 @@ class SceneRelationResolver:
         return blow[2] - _INSIDE_TOLERANCE_M <= clow[2] < bhigh[2]
 
     def resolve(self, candidates: list[SceneObject], relations: list[ResolvedSelectionRelation],
-                scene: SceneConfig, entity_id: str | None = None) -> list[SceneObject]:
+                scene: SceneConfig, entity_id: str | None = None, *, result_count=1) -> list[SceneObject]:
         # entity_id is only a diagnostic context, not a concrete reference.
         selected = list(candidates)
         index = SceneIndex(scene)
@@ -56,9 +56,10 @@ class SceneRelationResolver:
             return positions[identifier]
         halves = {"left": (0, -1), "right": (0, 1), "front": (1, 1),
                   "back": (1, -1), "up": (2, 1), "down": (2, -1)}
-        extrema = {"leftmost": (0, min), "rightmost": (0, max),
-                   "frontmost": (1, max), "backmost": (1, min),
-                   "highest": (2, max), "lowest": (2, min)}
+        extrema = {"leftmost": (0, 1), "rightmost": (0, -1),
+                   "frontmost": (1, -1), "backmost": (1, 1),
+                   "highest": (2, -1), "lowest": (2, 1)}
+        ranking = []
         for relation in relations:
             if not isinstance(relation, ResolvedSelectionRelation):
                 raise TypeError("scene_relation_requires_resolved_reference")
@@ -75,9 +76,14 @@ class SceneRelationResolver:
                             if (reference is None or obj.object_id_in_scene != reference.object_id_in_scene)
                             and (position(obj)[axis] - origin) * sign > 0]
             elif kind in extrema:
-                axis, choose = extrema[kind]
-                value = choose(position(obj)[axis] for obj in selected)
-                selected = [obj for obj in selected if math.isclose(position(obj)[axis], value, rel_tol=0, abs_tol=1e-9)]
+                axis, sign = extrema[kind]
+                ranking.append({o.object_id_in_scene: sign * position(o)[axis] for o in selected})
+            elif kind == "middle":
+                # Centre of this candidate set, not the table or world
+                # origin. Two candidates (and symmetric ties) stay ambiguous.
+                coordinates = [position(obj) for obj in selected]
+                centre = [(min(axis) + max(axis)) / 2 for axis in zip(*coordinates)]
+                ranking.append({obj.object_id_in_scene: math.dist(position(obj), centre) for obj in selected})
             else:
                 try:
                     reference = index.object(relation.reference_object_id)
@@ -110,8 +116,8 @@ class SceneRelationResolver:
                     # ``neighbors`` relation remains the AABB-boundary
                     # threshold query; this branch is only for selecting one
                     # subject for an edit/task.
-                    value = min(scores.values()) if kind in {"nearest", "near"} else max(scores.values())
-                    selected = [obj for obj in selected if math.isclose(scores[obj.object_id_in_scene], value, rel_tol=0, abs_tol=1e-9)]
+                    sign = -1 if kind == "farthest" else 1
+                    ranking.append({identifier: sign * score for identifier, score in scores.items()})
                 elif kind == "on":
                     semantics = [(obj, index.semantic(obj.object_id_in_scene)) for obj in selected]
                     if any(semantic is None for _, semantic in semantics):
@@ -123,4 +129,22 @@ class SceneRelationResolver:
                     selected = [obj for obj in selected if (position(obj)[axis] - position(reference)[axis]) * sign > 0]
                 else:
                     raise ValueError("scene_relation_evidence_missing: " + kind)
-        return selected
+        if not ranking or not selected:
+            return selected
+        # Rank after all membership filters. Keep *every* member tied with
+        # the last requested one so the caller can ask instead of choosing
+        # by insertion order or object ID. Ties inside the chosen set are OK.
+        def score(obj):
+            return tuple(metric[obj.object_id_in_scene] for metric in ranking)
+        ordered = sorted(selected, key=score)
+        if len(ordered) <= result_count:
+            return ordered
+        last = score(ordered[result_count-1])
+        def tied(obj):
+            return all(math.isclose(x, y, rel_tol=0, abs_tol=1e-9)
+                       for x, y in zip(score(obj), last))
+        if tied(ordered[result_count]):
+            # Unresolved sets stay in scene order. A sub-nanometre
+            # difference must not appear as a preferred selection.
+            return [obj for obj in selected if score(obj) < last or tied(obj)]
+        return ordered[:result_count]

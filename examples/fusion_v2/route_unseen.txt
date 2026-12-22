@@ -1,0 +1,104 @@
+[scene_edit]
+不用机械臂，把右手边那只碟子挪远一点|Without moving the arm, move the saucer on the right a little farther away.
+给桌上添三节电池|Add three batteries to the table for me.
+把剩下的两个玩偶都染成紫色|Recolor both remaining toys purple.
+把螺丝刀加到篮子旁边|Add a screwdriver beside the basket.
+让那本书绕着自身的竖直轴转半圈|Rotate that book half a turn around its own vertical axis.
+把挡住相机的空盒移走|Move the empty box out of the camera's way.
+左后方能不能再加个座钟|Could you add another desk clock in the back left?
+刚才多出来的去掉一只|Remove one of the extras from just now.
+请把离水壶最近的苹果换成梨子|Replace the apple nearest the kettle with a pear.
+把原场景里的茶壶往前移动半个壶身|In the original scene, move the teapot forward by half its length.
+把桌面上的旧杂志删了吧|Please delete the old magazine on the tabletop.
+能把那个绿色零件放大到原来的两倍吗|Could you scale that green part up to twice its size?
+不要用机器人，直接在场景中把苹果放进碗里|Edit the scene directly to put the apple in the bowl, without using the robot.
+把刚才那俩换成橙色|Change the last two to orange.
+向西平移第二个球十五毫米|Translate the second ball fifteen millimeters west.
+在两本书之间插入一个新的马克杯|Insert a new mug between the two books.
+那个改得再小一点儿|Make that one a bit smaller.
+最北面的两个移到桌子中央|Move the two northernmost ones to the center of the table.
+把碗和咖啡杯的颜色都设成白色|Set both the bowl and coffee cup colors to white.
+我想加一个打开的盒子|I'd like to add an open box.
+空场景里生成一只拿着胡萝卜的兔子玩偶|Create a toy rabbit holding a carrot in the empty scene.
+让前排最右边那罐逆时针转九十度|Rotate the rightmost can in the front row ninety degrees counterclockwise.
+只删掉里面的螺母，盒子保留|Delete only the nuts inside and leave the box there.
+把它的宽度缩小百分之五|Reduce its width by five percent.
+将夹爪旁边的红块移动到蓝块西边|Move the red block by the gripper to the west of the blue one.
+[scene_query]
+机械臂现在握着的是什么颜色的东西|What color is the item the robot is holding now?
+有没有东西放在红盒子里面|Is anything inside the red box?
+告诉我刚才有没有把杯子放进托盘|Tell me whether the cup was just placed in the tray.
+把桌上的水果名称列一下|List the names of the fruit on the table.
+第三个抽屉现在开着还是关着|Is the third drawer open or closed right now?
+数数左边一排有多少蓝色东西|Count the blue objects in the left row.
+现在夹爪里还有东西吗|Is the gripper still holding something?
+刚新增的三个球是不是一样大|Are the three newly added balls the same size?
+查一下搁板上已经摆好的东西|Check what is already arranged on the shelf.
+那两样之间的距离是多远|How far apart are those two?
+白色容器在哪个角落|Which corner is the white container in?
+现在柜门是否已经打开|Has the cabinet door been opened?
+显示一下左后方的物品清单|Show me a list of the items in the back left.
+刚才倒水用的杯子还在原地吗|Is the cup used for pouring still in its original spot?
+目前有几只杯子没有放进盒子|How many cups are still outside the box?
+告诉我把手附近有啥|Tell me what's near the handle.
+最前面的扳手比哪个螺丝刀更靠左|Which screwdriver is to the right of the frontmost wrench?
+桌上到底还剩多少可以拿走的东西|How many items are left on the desk to pick up?
+看看台面右侧有没有空碗|Check if there is an empty bowl on the right side of the tabletop.
+刚才删掉的那一类现在还有吗|Are any items of the kind we just deleted still present?
+上一轮换色之后香蕉是什么颜色|What color is the banana after the last recoloring?
+篮子里装的是橙子还是苹果|Does the basket contain oranges or apples?
+你把小汽车移到哪里了|Where did you move the toy car?
+帮我看看有几个盘子叠在一起|Check how many plates are stacked together.
+相机和机械臂之间有哪些东西|Which items are between the camera and the arm?
+[scene_layout]
+用一堆糖果做出个螺旋形|Make a spiral out of candies.
+我想让这些球沿桌边均匀分布|Distribute the balls evenly along the edge of the table.
+把积木摆成一个空心方框|Lay the blocks out in a hollow square.
+现有的水果按大小从左到右排好|Arrange the existing fruit from left to right by size.
+拿桌上的圆片拼个笑脸|Make a smiling face with the disks on the table.
+新增五个盒子，排成梅花形|Add five boxes in a quincunx pattern.
+把剩下的茶杯挪成两列|Move the remaining teacups into two columns.
+把三角形的尖头朝北摆好|Arrange them as a triangle pointing north.
+沿一条弯曲的线摆十个积木|Lay ten blocks along a curved line.
+把螺丝按颜色分到两堆|Group the screws by color into two clusters.
+把桌上的笔排得整齐点，笔尖都冲前|Line up the pens on the table with the tips pointing forward.
+用一些玩偶拼一个字母组合|Arrange some toys into a pair of letters.
+四个角各摆一个小碗，组成矩形|Form a rectangle of four small bowls, one per corner.
+把原来的三排改成两排|Rearrange the three existing rows into two.
+沿盘子外面围一圈小球|Surround the plate with a ring of little balls.
+再来一组镜像对称的排列|Make another mirror-symmetric arrangement.
+把空盒子排成品字|Arrange the empty boxes in a triangular pattern.
+把那一列变成从前到后的两列|Rearrange that column into two running front to back.
+将所有螺母摆出字母 T 的轮廓|Outline a letter T with all the nuts.
+我需要一排间隔两厘米的标记物|I need a line of markers spaced two centimeters apart.
+把现有十个物品放成一个五角星|Put the ten existing items in a star pattern.
+在右半边用八个苹果拼数字七|Form the numeral seven from eight apples on the right half.
+让那三件彼此等距成三角形|Arrange the three in an equilateral triangle.
+红蓝交替排成两行|Make two rows alternating red and blue.
+将一整列的顺序反过来重新排|Reverse the order of the whole column.
+[robot_task]
+把装牛奶的杯子拿到我这边来|Bring the cup of milk over to me.
+让左臂把那本书移动到架子上|Use the left arm to move the book onto the shelf.
+把盘子里的苹果放回碗中|Put the apples from the plate back in the bowl.
+我需要你拉出柜子下方那个抽屉|I'd like you to pull out the bottom drawer of the cabinet.
+两只手一边一个同时拿起圆筒|Have both arms pick up a cylinder each.
+帮我把它搁在盘子后方|Set it down behind the plate for me.
+请把左边那瓶水倒一点进杯子|Pour a little water from the bottle on the left into the cup.
+把抽屉再往里推三厘米|Push the drawer in three more centimeters.
+可以帮忙盖上这个盒子吗|Could you close this box for me?
+让机器人按一下红色开关|Have the robot press the red switch once.
+把小螺丝从托盘里取出来|Take the small screw out of the tray.
+不要编辑场景，用夹爪拿起改成蓝色的香蕉|Do not edit the scene. Pick up the banana that was changed to blue with the gripper.
+用机械臂把桌面中间的杯子旋转半圈|Use the robot arm to rotate the cup in the middle by half a turn.
+把水杯递给另一只手|Pass the drinking glass to the other hand.
+先松开你夹住的夹子|Release the clip you're holding first.
+把手里的工具留在托盘上|Leave the tool you are holding on the tray.
+夹紧右边那个绿色方块|Grasp the green block on the right firmly.
+从桌子左上角把球抓回来|Pick up the ball in the top left corner of the table.
+把最小的梨放到茶杯前面|Place the smallest pear in front of the teacup.
+把它放在之前那排苹果的后面|Put it behind the row of apples from before.
+请把新加的杯子放到左边的柜子里|Please put the newly added cup in the cabinet on the left.
+把盒子挪过来，用机械臂操作|Move that box over here using the robot arm.
+替我关好还开着的门|Close any doors that are still open.
+打开中间的抽屉就可以了|Just open the middle drawer.
+把剩下的也收进那只篮子里|Put the rest into that basket as well.

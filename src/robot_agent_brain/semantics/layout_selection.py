@@ -204,6 +204,11 @@ def specialize_items(schema, evidence, compact):
 
 def bind_existing_category(turn, scene, pipeline):
     """Expand an explicitly unrestricted category on the actual scene branch."""
+    from ..models.layout_roles import typed_layout
+    if typed_layout(pipeline):
+        # Snapshot references were expanded by the sealed layout decoder.
+        # ArrangementIndex still checks the actual scene and slot membership.
+        return turn
     from ..contracts.arrangement import ArrangementItem
     from ..contracts.task_intent import TaskEntity
     from ..scene.component_access import SceneIndex

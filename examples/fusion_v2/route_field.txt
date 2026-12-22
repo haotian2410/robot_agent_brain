@@ -1,0 +1,204 @@
+[scene_edit]
+加个东西作参照，用蓝色马克杯就行|Add a blue mug as a reference.
+在最靠左边的那辆车后方加一个红球|Add a red ball behind the car farthest left.
+给最小那支铅笔换成绿色|Change the smallest pencil to green.
+这个盘子再大一点好吗|Can you make this plate a bit larger?
+把刚出现的叉子移到距离刀三厘米的地方|Move the new fork to a spot three centimeters from the knife.
+右下角再添一个空盒子吧|Put a new empty box in the lower right corner.
+把上一轮生成的三个积木都改成黑色|Recolor all three blocks from last turn black.
+我想删掉右边的所有杯子|I want to delete all the cups on the right.
+帮我复制两份这个齿轮|Duplicate this gear twice.
+把桌子上那颗橙子移去左上角|Move the orange on the table to the top left corner.
+我要把这个长方体的长度缩短一半|Reduce the length of this cuboid by half.
+朝后挪半个盘子的宽度|Shift it back by half a plate width.
+把这四个球同时移动六厘米，间距不变|Move these four balls six centimeters together without changing the spacing.
+在两个橘子中间增加第三个|Add a third orange in between the first two.
+删除最前面和最后面的两块饼干|Delete the frontmost and backmost cookies.
+把最早加的水果替换成西兰花|Replace the first fruit we added with broccoli.
+那个深色的螺丝刀挪得靠里面一点|Nudge the dark screwdriver further in.
+想把台面右侧的物体都变白|Make everything on the right of the counter white.
+把黑色按钮顺时针转个三十度|Turn the black button thirty degrees clockwise.
+新建一个金属笔筒，朝上放|Create an upright metal pencil holder.
+把草绿色杯子的尺寸增加百分之二十|Increase the size of the lime green cup by twenty percent.
+在红色书本正前方二十厘米处增加一枚硬币|Add a coin twenty centimeters directly in front of the red book.
+蓝色那组别改，把红色那组移到右边|Leave the blue group alone and move the red group to the right.
+刚刚那个物体删掉就好了|Just remove that last item.
+把前面的玩偶旋转到跟后面的同向|Rotate the front toy to match the one at the back.
+把红色罐子全都替换成黄色的|Replace every red can with a yellow one.
+只给空篮子上色，改成淡紫色|Only paint the empty basket light purple.
+把桌上最大那个箱子缩小到现在的八成|Shrink the largest box to eighty percent of its current size.
+在左手旁边加个鸭子模型|Create a model duck next to the left hand.
+把这排中间两只杯子删除|Remove the two cups in the middle of this row.
+清掉刚才新增的空容器|Delete the empty containers you just added.
+请在方块上面加一个比它小的球|Please add a smaller ball on top of the cube.
+把最后一个香蕉改为橘子|Change the last banana into an orange.
+把四角的瓶子往桌心各移两厘米|Move the bottles at the corners two centimeters towards the center.
+让后面的瓶子旋转半周|Rotate the rear bottle half a revolution.
+把放在书上的剪刀改成红色|Color the scissors lying on the book red.
+把这只锅放大百分之十五|Scale this pot up by fifteen percent.
+桌面上追加一块白板|Add a whiteboard on the tabletop.
+先把橙色积木挪开一小段|First move the orange block out of the way a little.
+请帮忙生成一对没装东西的盘子|Please generate a pair of empty plates.
+在原有场景中移除中间的闹钟|Remove the alarm clock in the middle from the original scene.
+把盖子沿着世界 Z 轴逆时针转四分之一圈|Rotate the lid a quarter turn counterclockwise around world Z.
+桌面不要再留旧的那几把钳子了，删除吧|Delete those old pliers from the desktop.
+改成黑色的圆球，位置照原来|Replace it with a black sphere at the same position.
+把充电盒移动到显示器旁边|Move the charging case next to the monitor.
+只改一下封面朝上的书本颜色|Just change the color of the book with its cover facing up.
+再往屏幕右边移动三十厘米|Move it another thirty centimeters toward screen right.
+把那块粉色橡皮擦删去，不是蓝色的|Remove the pink eraser, not the blue one.
+给场景加上两只棕色木碗|Add two brown wooden bowls to the scene.
+把之前改小了的那个还原到初始尺寸|Resize the one we shrank to its initial size.
+[scene_layout]
+把所有杯子排成一个倒三角|Arrange all the cups in an upside-down triangle.
+用桌上的小方块拼出 2026|Spell 2026 with the small blocks on the desk.
+用不同颜色的硬币摆成三角形|Use coins of different colors to form a triangle.
+把中间的那几个重新排成一条横线|Rearrange the middle ones in a horizontal line.
+帮我把两类东西按类别排好|Arrange the two types by category for me.
+用面前的棋子摆出星座图案|Form a constellation pattern using the pieces in front of you.
+将蓝色铅笔排成字母 M 的形状|Create the letter M with the blue pencils.
+托盘旁边用纸杯拼个大写的 A|Arrange paper cups in a capital A beside the tray.
+最上面那排重新等距排列|Space the top row evenly again.
+一共十二个物件，分成四组放在桌子四角|Split twelve objects into four groups at the four corners.
+用十五个小球摆成一片树叶|Make a leaf shape from fifteen little balls.
+所有工具按长度排一列，最长的在前面|Arrange all the tools in a column by length with the longest in front.
+把后面那些杯子摆好一条直线|Line up the cups at the back in a straight line.
+用已有物体拼一个房子的轮廓|Create the outline of a house with what's already there.
+以中间的杯子为中心摆成同心圆|Arrange them in concentric circles around the middle cup.
+按体积把积木分三堆|Group the blocks into three piles by volume.
+把这些球排成左右对称的阵列|Arrange these balls in a grid with mirror symmetry.
+用现有苹果摆出两只相连的圆环|Form two linked rings with the apples we have.
+把剩下的牌分成两摞|Split the remaining cards into two stacks.
+能把它们排得更整齐一些吗|Could you line them up more neatly?
+现在把这些盒子排成向右拐的队形|Arrange the boxes in a formation that bends to the right.
+用六个圆形物体拼一个箭头|Make an arrow out of six round objects.
+只把蓝的和红的交替排成波浪线|Arrange only the blue and red ones in an alternating wave.
+把玻璃珠排在桌子的边框上，围成矩形|Line up the marbles along the edges in a rectangle.
+把红色零件排成 V 形，尖端朝上|Arrange the red pieces in a V with the tip up.
+让桌上的水果排成三条平行的线|Lay out the fruit on the table in three parallel lines.
+用小积木拼出窗户图案|Create a window pattern with small blocks.
+把这六个杯子按两行三列摆好|Arrange the six cups in two rows and three columns.
+帮我将图钉排成一个笑脸|Arrange the thumbtacks into a smiley face.
+把桌上的玩具分为四组，每组离远一些|Split the toys on the desk into four groups separated by a gap.
+想用这些按钮摆个有缺口的圆|I'd like a circle of buttons with a gap.
+排出两列一模一样的花纹|Form two columns with identical patterns.
+让最外面那几个重新排成一个框|Rearrange the outermost items to form a frame.
+能把积木按三种颜色分开排列吗|Can you arrange the blocks separately by their three colors?
+用小方块拼出中文的山字|Spell the Chinese character for mountain with the small blocks.
+按照屏幕宽度均匀分布所有棋子|Distribute the pieces evenly across the screen width.
+把每个积木之间的间隔拉大一些，保持一排|Space the blocks further apart in the same row.
+请用工具围成一个心形|Arrange the tools in a heart shape.
+把新加的那些排列出一个数字八|Form the number eight with the new items.
+那三种餐具按使用顺序各排一行|Arrange the three kinds of cutlery in rows by order of use.
+把桌子中间的积木重新布局成圆弧|Rearrange the center blocks in an arc.
+希望把剩余的糖果分布在一个椭圆上|Distribute the remaining candy along an oval.
+摆个双螺旋图案，用多少随你|Make a double spiral pattern with as many as you like.
+用红块在左边拼出一个加号|Form a plus sign with the red blocks on the left.
+用现有零件组成不规则星形|Arrange the existing parts as an irregular star.
+把苹果排在一起成一列，从近往远|Line the apples up in a column from near to far.
+在画面中心用一批钢笔拼出圆形表盘|Arrange some pens into a clock face in the center of the view.
+把绿色小汽车分两排面对面排列|Arrange the green cars in two rows facing each other.
+我想让这几个东西排成阶梯状|I want these objects arranged like stairs.
+用蓝色和黄色的球搭配摆出一个蝴蝶结|Form a bow with blue and yellow balls.
+[scene_query]
+能告诉我抹布现在放在哪吗|Can you tell me where the rag is now?
+空着的盘子和杯子分别还有几个|How many empty plates and glasses are left?
+刚才转动了多少度？|How many degrees did it turn?
+刚才修改过颜色的是这支笔吗|Is this the pen we recolored earlier?
+请问左手能看到的物体有哪些|What objects are visible to the left hand?
+你拿起来的那个原来在谁上面|What was under the object you picked up?
+能数一下图案里所有绿色物体吗|Can you count all the green objects in the pattern?
+目前几只手是空闲的|How many hands are free at the moment?
+有哪些零件掉在了最下面那层|Which parts fell onto the bottom shelf?
+水杯的杯口朝哪个方向|Which way is the opening of the cup facing?
+别执行，我只需要知道抽屉拉了多远|Just tell me how far the drawer was pulled, no action needed.
+帮我看看这两把扳手是不是同一个型号|Check if these two wrenches are the same model.
+最短那支画笔被放进哪个盒子了？|Which box did the shortest paintbrush end up in?
+中间那排有比周围大的东西吗|Is anything in the middle row bigger than those around it?
+你能看出右边那两个杯子是空的吗|Can you tell whether the two cups on the right are empty?
+哪些东西比刚捡起来的那个低|Which objects are lower than the one just picked up?
+量杯的旁边还放着苹果吗|Is there still an apple beside the measuring cup?
+靠前的橙子旁边是一把刀吗|Is there a knife next to the front orange?
+如果不抓它，能看出来是哪一款螺丝刀吗|Without grabbing it, can you identify which model of screwdriver that is?
+请把目前的桌面布局描述给我听|Please describe the current table layout.
+我需要知道最大齿轮的尺寸|I need to know the dimensions of the biggest gear.
+是绿色笔离红色杯子近还是蓝色笔近|Which pen is closer to the red cup, green or blue?
+上一个指令里你删掉了哪些东西|What objects did you delete in the last command?
+我想了解刚才的排序依据|Tell me how they were ordered last time.
+列出在花盆右边的工具|List the tools to the right of the flowerpot.
+谁在刚才新加的积木后面|What's behind the block we just added?
+门还开着对吗|The door is still open, right?
+现在的抓取目标是苹果还是柠檬？|Is the current pick target an apple or a lemon?
+那边的两个筐装着什么不同的东西|What's different about the contents of those two baskets?
+除了钢笔还有几样文具|How many other stationery items are there besides the pen?
+我只想知道还能看到几层抽屉|I only want to know how many drawers are still visible.
+桌上有棕色的马克杯吗|Is there a brown mug on the desk?
+离机械臂基座最近的是哪件物品|Which object is closest to the base of the robot arm?
+刚才哪支机械臂按了开关|Which arm pressed the switch earlier?
+是否已经把杯子移出了托盘|Has the cup been moved off the tray?
+抽屉里还有几个红色方块|How many red cubes are left in the drawer?
+说一下上次旋转的方向|Tell me the direction of the last rotation.
+我刚才要的是哪个目标的编号|Which object's ID did I ask for earlier?
+这组里有几种不一样的水果|How many different kinds of fruits are in this group?
+最后调用的是开门还是关门|Was the last operation to open or close the door?
+那个倒着放的瓶子是透明的吗|Is the upside-down bottle clear?
+桌上哪些物品有相同的颜色|Which items on the table share the same color?
+请确认一下中间有没有空位|Please check if there is an empty spot in the middle.
+刚刚有没有漏掉哪支铅笔|Did you leave out any pencils just now?
+抽屉柜两边一共放了多少东西|How many things are there on both sides of the drawer unit combined?
+帮我看下两个杯子都放在托盘里了吗|Can you check whether both cups are in the tray?
+是在螺丝刀左边吗|Is it on the left of the screwdriver?
+现在最左边还是什么都没有吗？|Is the far left still empty?
+盘子里面一共放了几颗葡萄|How many grapes have been placed in the plate?
+刚刚把积木挪了几毫米？|How many millimeters did you just move the block?
+[robot_task]
+我需要你拿起第二个抽屉里的绿色苹果|Pick up the green apple inside the second drawer.
+把刚抓着的那支铅笔放到纸盒右边|Place the pencil you're holding to the right of the carton.
+请把底下的柜门关紧|Shut the lower cupboard door firmly.
+把右边的水壶递给我|Hand me the kettle on the right.
+轻轻拉出最上层的抽屉|Gently pull out the top drawer.
+拿那把橙色的剪刀|Take the orange scissors.
+请帮我把水果装进蓝色筐子|Put the fruit in the blue basket for me.
+用双臂一边拿杯子一边拿瓶子|Hold the cup with one arm and the bottle with the other.
+把它们从空盘子旁放到小车上|Put them on the cart from beside the empty plate.
+帮我按下桌上最大的绿色按钮|Press the biggest green button on the table.
+请用右手拿起弯的那个|Pick up the bent one with your right hand.
+把中间的瓶子放到右边空白处，离边缘远些|Place the middle bottle in the open space to the right away from the edge.
+给我把那个蓝色收纳盒打开|Open that blue storage box for me.
+帮忙合上微波炉门|Close the microwave door for me.
+把最远那本书从架子上拿下来|Take the farthest book off the shelf.
+要左边的黄色盘子，夹起来|Grab the yellow plate on the left.
+用机械臂移动台面正中的三角块|Use the arm to move the triangular block at the center.
+将黑色开关往下按|Press the black switch down.
+请把奶壶里的奶倒进右边杯子|Pour milk from the jug into the cup on the right.
+抓起笔筒里面最长的那根铅笔|Grasp the longest pencil in the pencil holder.
+从架子上取一只空碗|Fetch an empty bowl from the shelf.
+把最厚的三本书都放到箱子里面|Put the three thickest books inside the box.
+把夹爪里面的小球放到蓝块左边|Place the ball in the gripper on the left of the blue block.
+再用右臂把橘子递给左臂|Pass the orange from right arm to left arm next.
+让机械臂把左前方那块往右推几厘米|Have the arm push the front left block a few centimeters right.
+把手里的东西先放到最近的托盘上|Set what you're holding down on the closest tray first.
+把装着红豆的盒子搬到左侧的平台|Carry the box of red beans to the platform on the left.
+帮我把剩下的液体倒光|Pour the rest of the liquid out for me.
+把铁勺放回它本来的位置|Put the metal spoon back where it came from.
+请把刚刚对齐好的两支笔装进笔袋|Put both pens that you just aligned into the pencil case.
+把被杯子挡住的那个黑色方块拎起来|Lift the black block hidden behind the cup.
+拉开右边的门就行|Just pull the right door open.
+拿一个苹果，哪种都行|Grab an apple, any kind will do.
+让左手把水瓶传给右手|Have the left hand pass the bottle to the right.
+只操作靠近你的那个开关，按下去|Press only the switch closest to you.
+把所有红色的小玩具放到前面的托盘里|Put all the little red toys in the tray at the front.
+请把那个没盖的塑料盒推到桌面中间|Push the uncovered plastic box to the middle of the table.
+把右后方那两个瓶子放到抽屉里面|Place the two bottles at the back right in the drawer.
+左边的机器人去抓右边的魔方|Have the robot on the left grab the cube on the right.
+把挡在门口的柠檬拿走|Take away the lemon blocking the doorway.
+把瓶子从另一个手里接过来|Take the bottle from the other hand.
+把纸杯拿在手里别放手|Pick up the paper cup and hold onto it.
+把左边打开的那扇关起来|Close the one on the left that's open.
+你可以把这些苹果放到原先放梨的位置吗|Could you put these apples in the spot where the pears were?
+先帮忙整理桌上那些散落的工具|First tidy up the loose tools on the desk.
+把一直夹着的积木松开|Release the block you have been holding.
+夹起靠最外面的一只饼干|Pick up the cookie on the outside edge.
+把小汽车放在铲子和塑料桶之间|Place the toy car between the shovel and the bucket.
+抬起刚才抓的那个模型|Lift the model you just grabbed.
+旋开前面那个阀门|Twist the front valve open.

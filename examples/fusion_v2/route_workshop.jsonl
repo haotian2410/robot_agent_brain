@@ -1,0 +1,400 @@
+{"expected": "scene_query", "text": "请报告一下拉开抽屉的结果", "lang": "zh", "source_row": 136}
+{"expected": "robot_task", "text": "取出键盘下边的那张卡", "lang": "zh", "source_row": 189}
+{"expected": "robot_task", "text": "拿走放错抽屉的那本笔记本", "lang": "zh", "source_row": 169}
+{"expected": "scene_edit", "text": "朝右挪动两只水瓶各四厘米", "lang": "zh", "source_row": 14}
+{"expected": "robot_task", "text": "再帮我把这个递回左手", "lang": "zh", "source_row": 190}
+{"expected": "robot_task", "text": "给我把水瓶从右手换到左手", "lang": "zh", "source_row": 194}
+{"expected": "scene_layout", "text": "拿那些棋子帮我摆个省略号图案", "lang": "zh", "source_row": 59}
+{"expected": "scene_query", "text": "你说的前排指的是哪一排", "lang": "zh", "source_row": 133}
+{"expected": "robot_task", "text": "Lift the tray under the beaker.", "lang": "en", "source_row": 192}
+{"expected": "scene_edit", "text": "再把它换成一只高杯，保持原来的位置", "lang": "zh", "source_row": 50}
+{"expected": "robot_task", "text": "Put the eraser in the middle compartment of the pencil case.", "lang": "en", "source_row": 172}
+{"expected": "scene_layout", "text": "Form the Chinese character 米 with eight pens of the same color.", "lang": "en", "source_row": 75}
+{"expected": "scene_query", "text": "What's in the container at the back right corner at the moment?", "lang": "en", "source_row": 113}
+{"expected": "scene_layout", "text": "Space the books evenly beside the shelf.", "lang": "en", "source_row": 55}
+{"expected": "scene_edit", "text": "Recolor the open door wood brown.", "lang": "en", "source_row": 28}
+{"expected": "scene_layout", "text": "让这几个在刻度尺的两边交错排列", "lang": "zh", "source_row": 66}
+{"expected": "robot_task", "text": "Pick up the smaller of the two apples.", "lang": "en", "source_row": 176}
+{"expected": "scene_layout", "text": "以瓶子为中心，八个橙子做对称布局", "lang": "zh", "source_row": 95}
+{"expected": "robot_task", "text": "Take the small supply bin off the top shelf.", "lang": "en", "source_row": 178}
+{"expected": "scene_edit", "text": "Please erase the four yellow blocks underneath.", "lang": "en", "source_row": 42}
+{"expected": "scene_query", "text": "Which areas of the tabletop are clear right now?", "lang": "en", "source_row": 124}
+{"expected": "scene_edit", "text": "在两个红瓶子之间创建三个灰色小碗", "lang": "zh", "source_row": 30}
+{"expected": "scene_edit", "text": "Replace it with a tall cup in the same place.", "lang": "en", "source_row": 50}
+{"expected": "scene_edit", "text": "I'd like to add a new mouse beside the keyboard.", "lang": "en", "source_row": 4}
+{"expected": "scene_layout", "text": "把不同种类的积木按颜色交替排列", "lang": "zh", "source_row": 83}
+{"expected": "robot_task", "text": "只拉开写着一号的那只抽屉", "lang": "zh", "source_row": 160}
+{"expected": "robot_task", "text": "抓起那两个苹果里小一点的", "lang": "zh", "source_row": 176}
+{"expected": "robot_task", "text": "把卷尺从笔筒里拿出来", "lang": "zh", "source_row": 200}
+{"expected": "scene_query", "text": "现在哪几个桌面区域是空的", "lang": "zh", "source_row": 124}
+{"expected": "scene_edit", "text": "画面最下面的黑盒绕竖直轴转 180 度", "lang": "zh", "source_row": 34}
+{"expected": "scene_layout", "text": "Form a square out of the four covers.", "lang": "en", "source_row": 73}
+{"expected": "scene_edit", "text": "把离空杯最近的盒子改成天蓝色", "lang": "zh", "source_row": 40}
+{"expected": "scene_edit", "text": "Nudge the suitcase blocking the door slightly left.", "lang": "en", "source_row": 18}
+{"expected": "scene_layout", "text": "Group the remaining buttons by color.", "lang": "en", "source_row": 60}
+{"expected": "scene_edit", "text": "Create another card just like the top one.", "lang": "en", "source_row": 5}
+{"expected": "scene_query", "text": "I want to know how many washers there are in the first and second rows.", "lang": "en", "source_row": 117}
+{"expected": "scene_query", "text": "最高的盒子是原来就有的还是新增的", "lang": "zh", "source_row": 152}
+{"expected": "robot_task", "text": "把手里夹着的先放进最前面的小盘", "lang": "zh", "source_row": 184}
+{"expected": "robot_task", "text": "Put the loose playing cards into the small empty wooden box.", "lang": "en", "source_row": 197}
+{"expected": "scene_edit", "text": "Please replace the spoon closest to an edge with a fruit knife.", "lang": "en", "source_row": 31}
+{"expected": "scene_layout", "text": "现在把这些调料罐按从小到大的顺序排好", "lang": "zh", "source_row": 100}
+{"expected": "scene_edit", "text": "Set the tool tray color to navy blue.", "lang": "en", "source_row": 10}
+{"expected": "scene_edit", "text": "Replace the original mat with a square bin in the same spot.", "lang": "en", "source_row": 6}
+{"expected": "robot_task", "text": "把图里桌子上的餐具都收进收纳盒", "lang": "zh", "source_row": 168}
+{"expected": "robot_task", "text": "Close the top drawer now.", "lang": "en", "source_row": 162}
+{"expected": "scene_layout", "text": "请排出一个有间断的箭头指向门口", "lang": "zh", "source_row": 80}
+{"expected": "robot_task", "text": "Pull open only the drawer marked number one.", "lang": "en", "source_row": 160}
+{"expected": "scene_edit", "text": "Rotate the black box at the bottom of the view 180 degrees about the vertical axis.", "lang": "en", "source_row": 34}
+{"expected": "robot_task", "text": "Pass the water bottle from the right hand to the left.", "lang": "en", "source_row": 194}
+{"expected": "scene_query", "text": "How many balls were used to form that circle?", "lang": "en", "source_row": 142}
+{"expected": "scene_query", "text": "左手刚才有没有给右手递东西", "lang": "zh", "source_row": 134}
+{"expected": "scene_edit", "text": "我想把装笔的盒子再放大百分之八", "lang": "zh", "source_row": 24}
+{"expected": "robot_task", "text": "两只手一起把壶里的水倒到杯子里", "lang": "zh", "source_row": 165}
+{"expected": "robot_task", "text": "Hold the mug that looks like it's about to fall.", "lang": "en", "source_row": 203}
+{"expected": "scene_layout", "text": "Form a flock of birds with the blue beads.", "lang": "en", "source_row": 56}
+{"expected": "scene_query", "text": "你刚才把三号卡片转了多少度", "lang": "zh", "source_row": 109}
+{"expected": "scene_layout", "text": "把这四块盖板围成一个正方形", "lang": "zh", "source_row": 73}
+{"expected": "scene_edit", "text": "I don't want these long clips, delete them all.", "lang": "en", "source_row": 9}
+{"expected": "scene_edit", "text": "Paint the plates that aren't stacked yet matte black.", "lang": "en", "source_row": 46}
+{"expected": "scene_query", "text": "我想知道第一排和第二排各有几枚垫片", "lang": "zh", "source_row": 117}
+{"expected": "scene_layout", "text": "把夹子排成两排，中间留够一只盒子的空隙", "lang": "zh", "source_row": 57}
+{"expected": "robot_task", "text": "Pour a little water from the kettle into the red mug.", "lang": "en", "source_row": 159}
+{"expected": "scene_layout", "text": "把骰子排列成方阵，间隔半个骰子", "lang": "zh", "source_row": 94}
+{"expected": "scene_edit", "text": "Delete the white one between the cabinet and the table edge.", "lang": "en", "source_row": 36}
+{"expected": "scene_layout", "text": "Form a plus sign near the wall with the toy balls there.", "lang": "en", "source_row": 101}
+{"expected": "robot_task", "text": "Have each hand grasp the handle in front of it.", "lang": "en", "source_row": 198}
+{"expected": "scene_edit", "text": "Add a standing folder in the back left corner.", "lang": "en", "source_row": 2}
+{"expected": "scene_layout", "text": "Make two columns from ten paper clips over on the right.", "lang": "en", "source_row": 67}
+{"expected": "robot_task", "text": "Use your left hand to put what it's holding on the scale.", "lang": "en", "source_row": 175}
+{"expected": "scene_layout", "text": "Arrange the four small lights in a rectangle on either side of the desk.", "lang": "en", "source_row": 84}
+{"expected": "scene_query", "text": "所有场景物体里哪一个最靠左上角", "lang": "zh", "source_row": 139}
+{"expected": "robot_task", "text": "Hand what you picked up to the opposite arm.", "lang": "en", "source_row": 166}
+{"expected": "robot_task", "text": "给我抓一瓶和前面那瓶一样的饮料", "lang": "zh", "source_row": 173}
+{"expected": "scene_layout", "text": "用这些瓶盖给我摆出字母 XYZ", "lang": "zh", "source_row": 85}
+{"expected": "scene_query", "text": "剩下这几瓶有一样高的吗", "lang": "zh", "source_row": 149}
+{"expected": "robot_task", "text": "First put the object in your gripper in the frontmost dish.", "lang": "en", "source_row": 184}
+{"expected": "scene_query", "text": "想确认一下原场景里有没有黑色 U 盘", "lang": "zh", "source_row": 110}
+{"expected": "robot_task", "text": "Retrieve the notebook that is in the wrong drawer.", "lang": "en", "source_row": 169}
+{"expected": "robot_task", "text": "Pass me the pen closest to the mouse.", "lang": "en", "source_row": 167}
+{"expected": "scene_query", "text": "右后角的容器里现在有什么东西", "lang": "zh", "source_row": 113}
+{"expected": "robot_task", "text": "Grab a drink just like the bottle in front.", "lang": "en", "source_row": 173}
+{"expected": "robot_task", "text": "麻烦把散落的螺丝全收进最浅的盘子", "lang": "zh", "source_row": 157}
+{"expected": "robot_task", "text": "把三号罐放在四号罐的左边，离开点", "lang": "zh", "source_row": 170}
+{"expected": "scene_query", "text": "Is the tray in front of the large bin or behind it now?", "lang": "en", "source_row": 121}
+{"expected": "robot_task", "text": "Retrieve the card under the keyboard.", "lang": "en", "source_row": 189}
+{"expected": "scene_edit", "text": "Shift the two water bottles four centimeters each to the right.", "lang": "en", "source_row": 14}
+{"expected": "scene_query", "text": "Please report the result of pulling the drawer open.", "lang": "en", "source_row": 136}
+{"expected": "scene_edit", "text": "不调用机械臂，把那个大纸箱缩小四分之一", "lang": "zh", "source_row": 51}
+{"expected": "scene_query", "text": "纸箱的中心点到最远那支笔有多远", "lang": "zh", "source_row": 140}
+{"expected": "scene_query", "text": "How far is the farthest pen from the center of the carton?", "lang": "en", "source_row": 140}
+{"expected": "scene_edit", "text": "Shrink the bag near the window to half size.", "lang": "en", "source_row": 25}
+{"expected": "scene_layout", "text": "Group the chopsticks in pairs.", "lang": "en", "source_row": 70}
+{"expected": "scene_query", "text": "Tell me the dimensions of all the gears in this scene.", "lang": "en", "source_row": 137}
+{"expected": "scene_query", "text": "How many forks are in this row of cutlery?", "lang": "en", "source_row": 131}
+{"expected": "scene_edit", "text": "把办公用品箱的宽度缩小一半", "lang": "zh", "source_row": 44}
+{"expected": "scene_query", "text": "Which is taller, the printer or the monitor?", "lang": "en", "source_row": 132}
+{"expected": "scene_query", "text": "List what's on the plate in ID order.", "lang": "en", "source_row": 150}
+{"expected": "scene_layout", "text": "Rearrange the small tiles in three rows and four columns.", "lang": "en", "source_row": 65}
+{"expected": "scene_edit", "text": "能把该物体向北移动十六毫米吗", "lang": "zh", "source_row": 15}
+{"expected": "robot_task", "text": "Pick up the dark calculator.", "lang": "en", "source_row": 155}
+{"expected": "robot_task", "text": "请把最左面一列的最后一个物体放到托盘后面", "lang": "zh", "source_row": 186}
+{"expected": "scene_query", "text": "Which containers can hold pens?", "lang": "en", "source_row": 106}
+{"expected": "scene_layout", "text": "给我拼一个扳手形状的图案，用金属小球", "lang": "zh", "source_row": 90}
+{"expected": "scene_edit", "text": "把工具盘的颜色设为海军蓝", "lang": "zh", "source_row": 10}
+{"expected": "robot_task", "text": "右手把空瓶放到有盖子的罐子旁", "lang": "zh", "source_row": 199}
+{"expected": "scene_query", "text": "I'd like to check if the original scene had a black flash drive.", "lang": "en", "source_row": 110}
+{"expected": "scene_layout", "text": "Replace the old row with a symmetric layout.", "lang": "en", "source_row": 92}
+{"expected": "scene_edit", "text": "Copy item three to the far left.", "lang": "en", "source_row": 35}
+{"expected": "scene_edit", "text": "把螺丝刀架移到前面两堆物品中间", "lang": "zh", "source_row": 17}
+{"expected": "scene_layout", "text": "桌面最右边那些瓶子重新分组，每组三个", "lang": "zh", "source_row": 89}
+{"expected": "scene_query", "text": "Is there anything blocking the drawer at the moment?", "lang": "en", "source_row": 126}
+{"expected": "robot_task", "text": "Place jar three to the left of jar four with a little space.", "lang": "en", "source_row": 170}
+{"expected": "scene_layout", "text": "把最矮的十个物体排出向右的箭头", "lang": "zh", "source_row": 86}
+{"expected": "scene_layout", "text": "那三个螺母在两把扳手之间等距摆放", "lang": "zh", "source_row": 93}
+{"expected": "scene_layout", "text": "Arrange the clips in two rows with a box width gap.", "lang": "en", "source_row": 57}
+{"expected": "scene_query", "text": "Which books are closer to the arm than the one we discussed?", "lang": "en", "source_row": 146}
+{"expected": "scene_layout", "text": "再摆一排一模一样的杯子在原来那排后面", "lang": "zh", "source_row": 99}
+{"expected": "scene_layout", "text": "Form an ellipsis pattern with those counters.", "lang": "en", "source_row": 59}
+{"expected": "scene_edit", "text": "请把桌上最靠边的勺子替换成水果刀", "lang": "zh", "source_row": 31}
+{"expected": "robot_task", "text": "用手臂把尺子挪到桌边", "lang": "zh", "source_row": 191}
+{"expected": "scene_edit", "text": "Reduce the width of the office supplies box by half.", "lang": "en", "source_row": 44}
+{"expected": "robot_task", "text": "把刚才找到的那块拼图放在台面正中", "lang": "zh", "source_row": 195}
+{"expected": "scene_edit", "text": "让刚加的半圆积木转过九十度", "lang": "zh", "source_row": 22}
+{"expected": "scene_layout", "text": "让小汽车排成车队，最前面是黑色的", "lang": "zh", "source_row": 72}
+{"expected": "scene_layout", "text": "Alternate the different blocks by color in a row.", "lang": "en", "source_row": 83}
+{"expected": "scene_layout", "text": "想拼个大写的 A，材料就用刚才的圆饼", "lang": "zh", "source_row": 69}
+{"expected": "scene_edit", "text": "把最长的工具逆时针旋转六十度", "lang": "zh", "source_row": 23}
+{"expected": "scene_query", "text": "你刚才新增的两个杯子都在托盘上吗", "lang": "zh", "source_row": 135}
+{"expected": "scene_edit", "text": "Move the other pen behind the tray to the front.", "lang": "en", "source_row": 37}
+{"expected": "scene_query", "text": "What's the progress of step four?", "lang": "en", "source_row": 153}
+{"expected": "scene_query", "text": "检查一下左边两个文件夹是不是挨着的", "lang": "zh", "source_row": 119}
+{"expected": "scene_layout", "text": "Make a ring of cookies around the cup, leaving the center free.", "lang": "en", "source_row": 76}
+{"expected": "scene_query", "text": "请告诉我最小的那个瓶子是什么颜色", "lang": "zh", "source_row": 123}
+{"expected": "robot_task", "text": "把我刚才提过的那个柜门关上", "lang": "zh", "source_row": 185}
+{"expected": "robot_task", "text": "拿住那个摇摇欲坠的水杯", "lang": "zh", "source_row": 203}
+{"expected": "scene_layout", "text": "空杯子均匀分布在右后方", "lang": "zh", "source_row": 63}
+{"expected": "scene_edit", "text": "Recolor the red pen in the middle black.", "lang": "en", "source_row": 11}
+{"expected": "scene_edit", "text": "把刚才那两只杯子移回桌面中央", "lang": "zh", "source_row": 19}
+{"expected": "robot_task", "text": "机器人，帮我把小车往前推 3 厘米", "lang": "zh", "source_row": 188}
+{"expected": "scene_edit", "text": "把柜子和桌边中间那个白色的删了", "lang": "zh", "source_row": 36}
+{"expected": "scene_layout", "text": "帮我把这十个轴承摆成倒过来的三角形", "lang": "zh", "source_row": 77}
+{"expected": "robot_task", "text": "把我之前选的那本书放回书架上", "lang": "zh", "source_row": 156}
+{"expected": "scene_edit", "text": "桌上最短的小棒往前平移 0.02 米", "lang": "zh", "source_row": 16}
+{"expected": "scene_layout", "text": "Line up the washers diagonally from top right to bottom left.", "lang": "en", "source_row": 54}
+{"expected": "robot_task", "text": "请把盒子里倒出来的东西收回原处", "lang": "zh", "source_row": 193}
+{"expected": "robot_task", "text": "把我刚才手指的物品放在桌上空的地方", "lang": "zh", "source_row": 204}
+{"expected": "scene_query", "text": "把刚才没拿到的物品名称列出来", "lang": "zh", "source_row": 125}
+{"expected": "robot_task", "text": "把空盒的盖子打开看看", "lang": "zh", "source_row": 174}
+{"expected": "scene_layout", "text": "Space those three nuts evenly between the wrenches.", "lang": "en", "source_row": 93}
+{"expected": "robot_task", "text": "Grip the handle on the small wooden box.", "lang": "en", "source_row": 182}
+{"expected": "scene_query", "text": "桌子上有几只装着东西的纸杯", "lang": "zh", "source_row": 104}
+{"expected": "scene_edit", "text": "左右两个长盒同时改成淡紫色", "lang": "zh", "source_row": 12}
+{"expected": "scene_edit", "text": "把没在收纳盒里的卡片都变成黄色", "lang": "zh", "source_row": 13}
+{"expected": "scene_edit", "text": "Please remove every black screwdriver from the original scene.", "lang": "en", "source_row": 8}
+{"expected": "scene_query", "text": "How many centimeters is this drawer open right now?", "lang": "en", "source_row": 147}
+{"expected": "scene_query", "text": "Did you put down the thing you picked up just now?", "lang": "en", "source_row": 105}
+{"expected": "scene_query", "text": "Where in the view is the doll in a hat?", "lang": "en", "source_row": 108}
+{"expected": "scene_layout", "text": "沿着长边把盒子都排成一排，哪头先都行", "lang": "zh", "source_row": 81}
+{"expected": "scene_edit", "text": "把底座绕自己的 X 轴旋转三十度", "lang": "zh", "source_row": 21}
+{"expected": "scene_layout", "text": "把纸杯在桌面中间摆成字母 K", "lang": "zh", "source_row": 53}
+{"expected": "scene_layout", "text": "Arrange the six keys along the top edge of the keyboard.", "lang": "en", "source_row": 61}
+{"expected": "scene_layout", "text": "Rearrange the existing fruit into an S shape.", "lang": "en", "source_row": 79}
+{"expected": "robot_task", "text": "把两件红色工具都塞进左边的袋子里", "lang": "zh", "source_row": 202}
+{"expected": "scene_layout", "text": "Line up these spice jars from smallest to largest.", "lang": "en", "source_row": 100}
+{"expected": "robot_task", "text": "把橡皮放到铅笔盒中间的格子里", "lang": "zh", "source_row": 172}
+{"expected": "robot_task", "text": "请递给我离鼠标最近的那支笔", "lang": "zh", "source_row": 167}
+{"expected": "scene_query", "text": "蓝笔离哪个罐子最近", "lang": "zh", "source_row": 112}
+{"expected": "scene_query", "text": "How many degrees did you rotate card three just now?", "lang": "en", "source_row": 109}
+{"expected": "scene_query", "text": "请解释刚才为什么没抓到夹子", "lang": "zh", "source_row": 148}
+{"expected": "robot_task", "text": "Take the tweezers from last time out of the tray.", "lang": "en", "source_row": 163}
+{"expected": "scene_layout", "text": "Outline a roof with small wooden tiles in two colors.", "lang": "en", "source_row": 62}
+{"expected": "scene_layout", "text": "Line up the cars in a convoy with the black one at the front.", "lang": "en", "source_row": 72}
+{"expected": "scene_query", "text": "新加入的板子长多少", "lang": "zh", "source_row": 107}
+{"expected": "scene_edit", "text": "别去拿尺子，给它换成亮绿色就行", "lang": "zh", "source_row": 29}
+{"expected": "scene_edit", "text": "把还没叠起来的盘子都改成哑光黑", "lang": "zh", "source_row": 46}
+{"expected": "scene_edit", "text": "我不要这些长夹子，全部删掉", "lang": "zh", "source_row": 9}
+{"expected": "scene_edit", "text": "请去除下面那四块黄色积木", "lang": "zh", "source_row": 42}
+{"expected": "robot_task", "text": "把最小的橙子放进装苹果的那个篮子", "lang": "zh", "source_row": 187}
+{"expected": "scene_query", "text": "两种颜色的球相比哪种更多", "lang": "zh", "source_row": 118}
+{"expected": "robot_task", "text": "Move the ruler to the table edge using the robot arm.", "lang": "en", "source_row": 191}
+{"expected": "scene_edit", "text": "给这张桌面新增一把空椅子的模型", "lang": "zh", "source_row": 39}
+{"expected": "scene_query", "text": "现在托盘在大箱子前面还是后面", "lang": "zh", "source_row": 121}
+{"expected": "scene_edit", "text": "Change the bunch of grapes I just asked about to purple.", "lang": "en", "source_row": 33}
+{"expected": "scene_layout", "text": "把苹果和梨混着摆个大圆环", "lang": "zh", "source_row": 64}
+{"expected": "scene_layout", "text": "请让垫片排成一条从右上到左下的斜线", "lang": "zh", "source_row": 54}
+{"expected": "scene_layout", "text": "这些瓶子能排成弧形吗", "lang": "zh", "source_row": 71}
+{"expected": "scene_query", "text": "Is the gripper empty at present?", "lang": "en", "source_row": 130}
+{"expected": "scene_edit", "text": "所有右侧的马克杯都换成茶杯", "lang": "zh", "source_row": 32}
+{"expected": "scene_edit", "text": "能不能沿长边把它拉长百分之十", "lang": "zh", "source_row": 26}
+{"expected": "robot_task", "text": "用左手把手里的东西放在秤上", "lang": "zh", "source_row": 175}
+{"expected": "scene_query", "text": "把当前场景上所有齿轮的尺寸告诉我", "lang": "zh", "source_row": 137}
+{"expected": "scene_query", "text": "How many identical ones can we see here?", "lang": "en", "source_row": 141}
+{"expected": "robot_task", "text": "Put both red tools into the bag on the left.", "lang": "en", "source_row": 202}
+{"expected": "scene_query", "text": "那个戴帽子的玩偶在镜头里哪个方向", "lang": "zh", "source_row": 108}
+{"expected": "scene_layout", "text": "Add a row of matching cups behind the original row.", "lang": "en", "source_row": 99}
+{"expected": "scene_layout", "text": "拿十个回形针在右边排成两列", "lang": "zh", "source_row": 67}
+{"expected": "scene_query", "text": "刚才让我确认的是哪个目标", "lang": "zh", "source_row": 120}
+{"expected": "robot_task", "text": "Pick up the gear that was colored red earlier.", "lang": "en", "source_row": 183}
+{"expected": "robot_task", "text": "Return the things that spilled out of the box to their original places.", "lang": "en", "source_row": 193}
+{"expected": "scene_edit", "text": "Could you stretch it by ten percent along its long edge?", "lang": "en", "source_row": 26}
+{"expected": "scene_edit", "text": "挪开堵在门前的行李箱，往左一点点", "lang": "zh", "source_row": 18}
+{"expected": "scene_query", "text": "Are both mugs you just added on the tray?", "lang": "en", "source_row": 135}
+{"expected": "scene_edit", "text": "Please move box number four into the tray.", "lang": "en", "source_row": 20}
+{"expected": "scene_query", "text": "Which item in the scene is closest to the upper left corner?", "lang": "en", "source_row": 139}
+{"expected": "scene_layout", "text": "请把那些蓝色笔帽均分成两组", "lang": "zh", "source_row": 97}
+{"expected": "robot_task", "text": "我想让右臂拿起最右侧的烧杯", "lang": "zh", "source_row": 158}
+{"expected": "scene_query", "text": "问一下，打印机和显示器哪个高", "lang": "zh", "source_row": 132}
+{"expected": "scene_edit", "text": "Make the box nearest the empty cup sky blue.", "lang": "en", "source_row": 40}
+{"expected": "scene_edit", "text": "请把抓取失败的蓝笔从场景里移除", "lang": "zh", "source_row": 49}
+{"expected": "scene_layout", "text": "罐子按高矮从前往后排好", "lang": "zh", "source_row": 68}
+{"expected": "robot_task", "text": "Put the lid on the jar next to the wrench.", "lang": "en", "source_row": 180}
+{"expected": "scene_layout", "text": "Stack the small boxes with four on the bottom and two at the top.", "lang": "en", "source_row": 87}
+{"expected": "scene_query", "text": "Are any of these remaining bottles the same height?", "lang": "en", "source_row": 149}
+{"expected": "scene_edit", "text": "字母造型的左边再添加两只苹果", "lang": "zh", "source_row": 47}
+{"expected": "scene_layout", "text": "我想用蓝色圆珠排一个队形，像飞鸟的样子", "lang": "zh", "source_row": 56}
+{"expected": "scene_edit", "text": "Make the cups a bit bigger without moving them.", "lang": "en", "source_row": 38}
+{"expected": "scene_query", "text": "Which target did you ask me to confirm earlier?", "lang": "en", "source_row": 120}
+{"expected": "scene_edit", "text": "把这些杯子都改大一点，别挪位置", "lang": "zh", "source_row": 38}
+{"expected": "robot_task", "text": "把小木盒的把手捏住", "lang": "zh", "source_row": 182}
+{"expected": "scene_layout", "text": "用两种颜色的小木片拼个房顶的轮廓", "lang": "zh", "source_row": 62}
+{"expected": "robot_task", "text": "两只手各自抓住前面的那只把手", "lang": "zh", "source_row": 198}
+{"expected": "scene_query", "text": "上次清理桌面时哪些东西没有放到盒子里", "lang": "zh", "source_row": 138}
+{"expected": "robot_task", "text": "请把挨着杯子的那扇门推开", "lang": "zh", "source_row": 196}
+{"expected": "scene_edit", "text": "Translate the shortest stick on the table forward by 0.02 meters.", "lang": "en", "source_row": 16}
+{"expected": "robot_task", "text": "Use your right hand to place the empty bottle beside the jar with a lid.", "lang": "en", "source_row": 199}
+{"expected": "scene_layout", "text": "Rearrange only the unpainted blocks into two circles, one above the other.", "lang": "en", "source_row": 102}
+{"expected": "scene_layout", "text": "Split the blue pen caps into two equal groups.", "lang": "en", "source_row": 97}
+{"expected": "scene_layout", "text": "把现有书本等距排在架子旁边", "lang": "zh", "source_row": 55}
+{"expected": "scene_query", "text": "有几枚螺母在两把扳手中间", "lang": "zh", "source_row": 111}
+{"expected": "scene_query", "text": "Which row did you mean by the front row?", "lang": "en", "source_row": 133}
+{"expected": "robot_task", "text": "Put the stapler by the printer into the box for me.", "lang": "en", "source_row": 161}
+{"expected": "robot_task", "text": "把门往外拉到能看到里面的盒子", "lang": "zh", "source_row": 201}
+{"expected": "robot_task", "text": "Place the last object in the leftmost column behind the tray.", "lang": "en", "source_row": 186}
+{"expected": "scene_layout", "text": "四盏小灯呈长方形摆放在台面两边", "lang": "zh", "source_row": 84}
+{"expected": "robot_task", "text": "把抓到的那个交给另一侧机械臂", "lang": "zh", "source_row": 166}
+{"expected": "scene_edit", "text": "请把原场景中黑色螺丝刀全删掉", "lang": "zh", "source_row": 8}
+{"expected": "scene_edit", "text": "Turn the semicircular block you just added through ninety degrees.", "lang": "en", "source_row": 22}
+{"expected": "scene_layout", "text": "只重新排列还没上色的木块，摆出上下两个圆", "lang": "zh", "source_row": 102}
+{"expected": "scene_query", "text": "List the items moved in the previous turn.", "lang": "en", "source_row": 116}
+{"expected": "scene_edit", "text": "打开的那扇门改成木色", "lang": "zh", "source_row": 28}
+{"expected": "robot_task", "text": "Put the smallest orange in the basket holding the apples.", "lang": "en", "source_row": 187}
+{"expected": "scene_edit", "text": "请把托盘后面的另一根笔移到前面", "lang": "zh", "source_row": 37}
+{"expected": "scene_edit", "text": "把窗边的包缩小到一半尺寸", "lang": "zh", "source_row": 25}
+{"expected": "scene_layout", "text": "靠墙的玩具球就地摆一个加号", "lang": "zh", "source_row": 101}
+{"expected": "scene_layout", "text": "把剩下的纽扣按颜色分成几组", "lang": "zh", "source_row": 60}
+{"expected": "scene_query", "text": "刚才夹起来的东西又放下了吗", "lang": "zh", "source_row": 105}
+{"expected": "scene_edit", "text": "把中间那支红笔涂成黑色", "lang": "zh", "source_row": 11}
+{"expected": "scene_edit", "text": "Move the red tape near the robot arm to the far right.", "lang": "en", "source_row": 43}
+{"expected": "scene_edit", "text": "Don't pick up the ruler, just change its color to bright green.", "lang": "en", "source_row": 29}
+{"expected": "scene_layout", "text": "Arrange the apples and pears together in a large ring.", "lang": "en", "source_row": 64}
+{"expected": "scene_layout", "text": "Arrange the counters as a trapezoid narrower at the front.", "lang": "en", "source_row": 82}
+{"expected": "scene_layout", "text": "Arrange the paper cups in a letter K in the middle of the table.", "lang": "en", "source_row": 53}
+{"expected": "robot_task", "text": "Pass this back to the left hand for me.", "lang": "en", "source_row": 190}
+{"expected": "scene_layout", "text": "Spell XYZ for me with these bottle caps.", "lang": "en", "source_row": 85}
+{"expected": "scene_edit", "text": "把那台仪器调整为之前的两倍大小", "lang": "zh", "source_row": 27}
+{"expected": "scene_layout", "text": "Lay out a dashed arrow pointing at the door.", "lang": "en", "source_row": 80}
+{"expected": "scene_layout", "text": "用现有的香蕉围着笔记本均匀排一圈", "lang": "zh", "source_row": 91}
+{"expected": "robot_task", "text": "I'd like the right arm to lift the beaker on the far right.", "lang": "en", "source_row": 158}
+{"expected": "scene_layout", "text": "还是用原有的水果，改排成 S 形", "lang": "zh", "source_row": 79}
+{"expected": "robot_task", "text": "Release the clip in the left hand.", "lang": "en", "source_row": 171}
+{"expected": "scene_layout", "text": "用八支相同颜色的笔拼出一个米字", "lang": "zh", "source_row": 75}
+{"expected": "scene_layout", "text": "麻烦用现有的苹果排出字母 B 和 C", "lang": "zh", "source_row": 58}
+{"expected": "robot_task", "text": "取下最上面那层的小料盒", "lang": "zh", "source_row": 178}
+{"expected": "scene_edit", "text": "Add a stapler to the front right corner.", "lang": "en", "source_row": 3}
+{"expected": "scene_edit", "text": "Move the lowest numbered ball two centimeters to the left of the square bin.", "lang": "en", "source_row": 41}
+{"expected": "scene_edit", "text": "在仅有的那个深盘上添加一块新蛋糕", "lang": "zh", "source_row": 45}
+{"expected": "scene_layout", "text": "Arrange this set of mugs in three parallel lines.", "lang": "en", "source_row": 88}
+{"expected": "robot_task", "text": "Put all the loose screws into the shallowest tray.", "lang": "en", "source_row": 157}
+{"expected": "scene_layout", "text": "把筷子按每两根一组放好", "lang": "zh", "source_row": 70}
+{"expected": "scene_layout", "text": "帮我把原来那行换成两边对称的布局", "lang": "zh", "source_row": 92}
+{"expected": "scene_query", "text": "What was left out of the box during the last desk cleanup?", "lang": "en", "source_row": 138}
+{"expected": "scene_edit", "text": "Double the size of that instrument.", "lang": "en", "source_row": 27}
+{"expected": "robot_task", "text": "Pour the coffee into the empty mug on the right.", "lang": "en", "source_row": 179}
+{"expected": "scene_edit", "text": "Rotate the base thirty degrees around its local X axis.", "lang": "en", "source_row": 21}
+{"expected": "robot_task", "text": "抓起刚才被染红的齿轮", "lang": "zh", "source_row": 183}
+{"expected": "scene_layout", "text": "Form a capital A with those discs from earlier.", "lang": "en", "source_row": 69}
+{"expected": "robot_task", "text": "把桌子上的饮料瓶按原来的位置放回去", "lang": "zh", "source_row": 177}
+{"expected": "robot_task", "text": "Return the drink bottle on the desk to its original spot.", "lang": "en", "source_row": 177}
+{"expected": "robot_task", "text": "Place the puzzle piece you just found right in the center of the desk.", "lang": "en", "source_row": 195}
+{"expected": "scene_edit", "text": "再生成一张跟最上面一样的卡片", "lang": "zh", "source_row": 5}
+{"expected": "scene_query", "text": "现在有没有东西堵住抽屉", "lang": "zh", "source_row": 126}
+{"expected": "scene_query", "text": "Can you show me which objects on the left also appear on the right?", "lang": "en", "source_row": 129}
+{"expected": "scene_edit", "text": "请帮我把四号箱子移进托盘", "lang": "zh", "source_row": 20}
+{"expected": "scene_query", "text": "List the names of the things you failed to pick up earlier.", "lang": "en", "source_row": 125}
+{"expected": "scene_query", "text": "有哪些能放笔的容器", "lang": "zh", "source_row": 106}
+{"expected": "robot_task", "text": "把水壶里的水往红色水杯里倒一点", "lang": "zh", "source_row": 159}
+{"expected": "scene_edit", "text": "右前角添个订书机吧", "lang": "zh", "source_row": 3}
+{"expected": "scene_query", "text": "How long is the new board?", "lang": "en", "source_row": 107}
+{"expected": "scene_layout", "text": "请沿着键盘的上边缘排列那六个按键", "lang": "zh", "source_row": 61}
+{"expected": "scene_edit", "text": "在左后角加一个立着的文件夹", "lang": "zh", "source_row": 2}
+{"expected": "scene_layout", "text": "将这些小盒堆成底层四个上层两个的布局", "lang": "zh", "source_row": 87}
+{"expected": "scene_query", "text": "Which of the two ball colors is more common?", "lang": "en", "source_row": 118}
+{"expected": "robot_task", "text": "Take the tape measure out of the pen holder.", "lang": "en", "source_row": 200}
+{"expected": "scene_layout", "text": "Stagger these along both sides of the ruler.", "lang": "en", "source_row": 66}
+{"expected": "scene_layout", "text": "按三行四列重新排一下桌上的小片", "lang": "zh", "source_row": 65}
+{"expected": "scene_query", "text": "哪些书比刚才那本更靠近机械臂", "lang": "zh", "source_row": 146}
+{"expected": "scene_layout", "text": "Use a symmetric layout with eight oranges centered on the bottle.", "lang": "en", "source_row": 95}
+{"expected": "scene_query", "text": "Please explain why the clip wasn't picked up earlier.", "lang": "en", "source_row": 148}
+{"expected": "scene_query", "text": "能给我看看左边有哪些和右边重复的吗", "lang": "zh", "source_row": 129}
+{"expected": "scene_edit", "text": "复制一个三号物体到最左边", "lang": "zh", "source_row": 35}
+{"expected": "scene_query", "text": "Which jar is closest to the blue pen?", "lang": "en", "source_row": 112}
+{"expected": "scene_edit", "text": "Delete the watermelon we just created.", "lang": "en", "source_row": 7}
+{"expected": "robot_task", "text": "帮忙把打印机旁边的订书机放进盒子", "lang": "zh", "source_row": 161}
+{"expected": "robot_task", "text": "能不能帮我把这个抽屉推进去一半", "lang": "zh", "source_row": 181}
+{"expected": "scene_layout", "text": "Arrange the balls on each of the three saucers in a straight line.", "lang": "en", "source_row": 98}
+{"expected": "robot_task", "text": "Open the lid of the empty box.", "lang": "en", "source_row": 174}
+{"expected": "robot_task", "text": "Pack all the cutlery on the table into the organizer.", "lang": "en", "source_row": 168}
+{"expected": "scene_query", "text": "Are any red items still left on the table?", "lang": "en", "source_row": 144}
+{"expected": "scene_edit", "text": "Remove the blue pen that wasn't picked up from the scene.", "lang": "en", "source_row": 49}
+{"expected": "scene_layout", "text": "Form a shape open on both sides using the wooden blocks.", "lang": "en", "source_row": 96}
+{"expected": "scene_layout", "text": "Arrange the dice in a square grid with gaps half a die wide.", "lang": "en", "source_row": 94}
+{"expected": "scene_layout", "text": "Arrange the ten shortest objects in a right pointing arrow.", "lang": "en", "source_row": 86}
+{"expected": "scene_query", "text": "能不能查查哪只手刚才放下了杯子", "lang": "zh", "source_row": 151}
+{"expected": "robot_task", "text": "左臂夹起纸箱前的那块方糖", "lang": "zh", "source_row": 164}
+{"expected": "scene_query", "text": "把盘子上的东西按编号列一下", "lang": "zh", "source_row": 150}
+{"expected": "robot_task", "text": "把烧杯底下的托盘拿起来", "lang": "zh", "source_row": 192}
+{"expected": "robot_task", "text": "松开左手里的夹子", "lang": "zh", "source_row": 171}
+{"expected": "scene_layout", "text": "Please form an upside down triangle with these ten bearings.", "lang": "en", "source_row": 77}
+{"expected": "scene_edit", "text": "删除刚生出来的西瓜", "lang": "zh", "source_row": 7}
+{"expected": "scene_edit", "text": "Slide the longest wooden stick west by 20 millimeters.", "lang": "en", "source_row": 48}
+{"expected": "robot_task", "text": "Put the book I chose earlier back on the shelf.", "lang": "en", "source_row": 156}
+{"expected": "scene_query", "text": "Count the paper clips outside the drawer for me.", "lang": "en", "source_row": 115}
+{"expected": "scene_layout", "text": "Arrange the fruit in separate rows by kind.", "lang": "en", "source_row": 74}
+{"expected": "scene_edit", "text": "我想在键盘旁边再放一只新的鼠标", "lang": "zh", "source_row": 4}
+{"expected": "scene_edit", "text": "Could you move that object north by sixteen millimeters?", "lang": "en", "source_row": 15}
+{"expected": "robot_task", "text": "Use both arms to pour the water from the jug into the cup.", "lang": "en", "source_row": 165}
+{"expected": "scene_query", "text": "关完门以后瓷杯还看得见吗", "lang": "zh", "source_row": 122}
+{"expected": "scene_edit", "text": "把刚问过的那丛葡萄改为紫色", "lang": "zh", "source_row": 33}
+{"expected": "robot_task", "text": "最上面一层现在可以关上了", "lang": "zh", "source_row": 162}
+{"expected": "scene_layout", "text": "把这批杯子排出三条平行线", "lang": "zh", "source_row": 88}
+{"expected": "scene_layout", "text": "Distribute the existing bananas evenly in a ring around the notebook.", "lang": "en", "source_row": 91}
+{"expected": "scene_layout", "text": "我想要中间空的布局，用饼干绕杯子一圈", "lang": "zh", "source_row": 76}
+{"expected": "scene_edit", "text": "让那根最长的木棍向西挪 20 毫米", "lang": "zh", "source_row": 48}
+{"expected": "scene_layout", "text": "把棋子摆成前窄后宽的梯形", "lang": "zh", "source_row": 82}
+{"expected": "robot_task", "text": "Close the cabinet door I mentioned earlier.", "lang": "en", "source_row": 185}
+{"expected": "scene_query", "text": "桌上是不是还有一些漏掉的红色物品", "lang": "zh", "source_row": 144}
+{"expected": "scene_layout", "text": "用木块拼出一个左右开口的图形", "lang": "zh", "source_row": 96}
+{"expected": "scene_query", "text": "机械臂握着的是哪一份文件", "lang": "zh", "source_row": 114}
+{"expected": "scene_layout", "text": "Distribute the empty cups evenly in the back right area.", "lang": "en", "source_row": 63}
+{"expected": "scene_edit", "text": "Add a new slice of cake on the only deep dish.", "lang": "en", "source_row": 45}
+{"expected": "scene_query", "text": "Are the cups less than two centimeters apart?", "lang": "en", "source_row": 128}
+{"expected": "robot_task", "text": "把散着的扑克牌放进空的小木箱", "lang": "zh", "source_row": 197}
+{"expected": "scene_edit", "text": "Change the long boxes on the left and right to lavender.", "lang": "en", "source_row": 12}
+{"expected": "scene_query", "text": "把上次移动过的物品列给我", "lang": "zh", "source_row": 116}
+{"expected": "scene_layout", "text": "Regroup the bottles on the far right in threes.", "lang": "en", "source_row": 89}
+{"expected": "scene_query", "text": "图里最明显的两件蓝色物品分别是什么", "lang": "zh", "source_row": 145}
+{"expected": "scene_query", "text": "杯子之间的间隔小于两厘米吗", "lang": "zh", "source_row": 128}
+{"expected": "scene_query", "text": "这里能看见和它一样的有几个", "lang": "zh", "source_row": 141}
+{"expected": "scene_edit", "text": "Enlarge the pen case by another eight percent.", "lang": "en", "source_row": 24}
+{"expected": "scene_query", "text": "How many paper cups on the desk have something in them?", "lang": "en", "source_row": 104}
+{"expected": "scene_query", "text": "Check if the two folders on the left are touching.", "lang": "en", "source_row": 119}
+{"expected": "scene_edit", "text": "Replace all the mugs on the right with tea cups.", "lang": "en", "source_row": 32}
+{"expected": "scene_edit", "text": "Add two more apples to the left of the letter formation.", "lang": "en", "source_row": 47}
+{"expected": "scene_query", "text": "What are the two most prominent blue objects in the image?", "lang": "en", "source_row": 145}
+{"expected": "robot_task", "text": "Push open the door by the cup.", "lang": "en", "source_row": 196}
+{"expected": "scene_query", "text": "问一下第四步做到哪里了", "lang": "zh", "source_row": 153}
+{"expected": "scene_edit", "text": "原来的垫子去掉，在原位换成一只方盒", "lang": "zh", "source_row": 6}
+{"expected": "robot_task", "text": "给扳手旁的罐子盖上盖子", "lang": "zh", "source_row": 180}
+{"expected": "scene_edit", "text": "Make all the cards outside the organizer yellow.", "lang": "en", "source_row": 13}
+{"expected": "scene_query", "text": "Which document is the robot arm holding?", "lang": "en", "source_row": 114}
+{"expected": "scene_edit", "text": "Without using the arm, shrink the large carton by a quarter.", "lang": "en", "source_row": 51}
+{"expected": "scene_query", "text": "目前夹爪是空着的吗", "lang": "zh", "source_row": 130}
+{"expected": "robot_task", "text": "请拿起深色的计算器", "lang": "zh", "source_row": 155}
+{"expected": "scene_edit", "text": "Move the screwdriver rack between the two piles in front.", "lang": "en", "source_row": 17}
+{"expected": "robot_task", "text": "Put the object I pointed to earlier on a free part of the tabletop.", "lang": "en", "source_row": 204}
+{"expected": "robot_task", "text": "从托盘里拿出上次那把镊子", "lang": "zh", "source_row": 163}
+{"expected": "scene_layout", "text": "Please spell out the letters B and C with the existing apples.", "lang": "en", "source_row": 58}
+{"expected": "scene_query", "text": "Please tell me the color of the smallest bottle.", "lang": "en", "source_row": 123}
+{"expected": "scene_query", "text": "Can you check which hand put the mug down?", "lang": "en", "source_row": 151}
+{"expected": "scene_query", "text": "Did the left hand pass anything to the right hand just now?", "lang": "en", "source_row": 134}
+{"expected": "scene_layout", "text": "Line the boxes up along the long edge, starting at either end.", "lang": "en", "source_row": 81}
+{"expected": "scene_edit", "text": "Move those two cups back to the center of the tabletop.", "lang": "en", "source_row": 19}
+{"expected": "scene_edit", "text": "Rotate the longest tool sixty degrees counterclockwise.", "lang": "en", "source_row": 23}
+{"expected": "scene_query", "text": "这排餐具里有几支叉子", "lang": "zh", "source_row": 131}
+{"expected": "scene_query", "text": "我刚才让你把苹果放在哪里来着", "lang": "zh", "source_row": 127}
+{"expected": "scene_query", "text": "Was the tallest box already there or was it added?", "lang": "en", "source_row": 152}
+{"expected": "scene_query", "text": "帮忙数一下放在抽屉外面的回形针", "lang": "zh", "source_row": 115}
+{"expected": "scene_layout", "text": "Could you arrange those bottles in an arc?", "lang": "en", "source_row": 71}
+{"expected": "robot_task", "text": "Could you push this drawer halfway in?", "lang": "en", "source_row": 181}
+{"expected": "scene_query", "text": "How many nuts are between the wrenches?", "lang": "en", "source_row": 111}
+{"expected": "scene_layout", "text": "盘子旁边的蜡笔分成三堆", "lang": "zh", "source_row": 78}
+{"expected": "scene_edit", "text": "Create three small gray bowls between the two red bottles.", "lang": "en", "source_row": 30}
+{"expected": "robot_task", "text": "Pull the door outward until the box inside is visible.", "lang": "en", "source_row": 201}
+{"expected": "robot_task", "text": "Have the left arm grasp the sugar cube in front of the carton.", "lang": "en", "source_row": 164}
+{"expected": "scene_query", "text": "Has the dark green block been put inside the jar yet?", "lang": "en", "source_row": 143}
+{"expected": "scene_layout", "text": "Make a wrench shaped pattern out of metal beads.", "lang": "en", "source_row": 90}
+{"expected": "scene_query", "text": "Where did I ask you to put the apple?", "lang": "en", "source_row": 127}
+{"expected": "scene_edit", "text": "Add a model of an empty chair to this tabletop.", "lang": "en", "source_row": 39}
+{"expected": "scene_layout", "text": "把三个小碟上面的小球分别排成直线", "lang": "zh", "source_row": 98}
+{"expected": "scene_edit", "text": "把编号最小的圆球移到方盒左边两厘米", "lang": "zh", "source_row": 41}
+{"expected": "scene_edit", "text": "把机械臂旁的红色胶带移动到最右侧", "lang": "zh", "source_row": 43}
+{"expected": "scene_layout", "text": "Separate the crayons by the plate into three piles.", "lang": "en", "source_row": 78}
+{"expected": "scene_query", "text": "这个抽屉现在打开了几厘米", "lang": "zh", "source_row": 147}
+{"expected": "scene_query", "text": "Is the ceramic mug still visible after closing the door?", "lang": "en", "source_row": 122}
+{"expected": "scene_layout", "text": "Line up the cans by height from front to back.", "lang": "en", "source_row": 68}
+{"expected": "scene_query", "text": "深绿色方块现在放进罐子了没有", "lang": "zh", "source_row": 143}
+{"expected": "robot_task", "text": "Robot, push the toy car forward three centimeters.", "lang": "en", "source_row": 188}
+{"expected": "robot_task", "text": "帮我把咖啡倒进右边的空杯", "lang": "zh", "source_row": 179}
+{"expected": "scene_layout", "text": "桌上的水果按品种分别排一行", "lang": "zh", "source_row": 74}
+{"expected": "scene_query", "text": "刚才摆出来的圆一共用了多少个球", "lang": "zh", "source_row": 142}

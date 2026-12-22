@@ -5,5 +5,9 @@
   "糖盒":"sugar_box", "sugarbox":"sugar_box", "托盘":"tray", "马克笔":"marker", "笔":"pen", "钢笔":"pen", "fountain pen":"pen", "fountain_pen":"pen",
   "试管":"test_tube", "试管架":"test_tube_rack", "铃铛":"school_bell", "茶几":"coffee_table",
   "微波炉":"microwave", "瓶子":"bottle", "水瓶":"bottle", "按钮":"button", "罐子":"can", "玩偶":"toy_panda", "熊猫":"toy_panda",
-  "胶瓶":"gum_bottle", "护肤霜":"cream"
+  "胶瓶":"gum_bottle", "护肤霜":"cream",
+  "bowl":"white_bowl", "pot":"cooking_pot", "spoon":"wooden_spoon",
+  "knife":"kitchen_knife", "cube":"rubiks_cube", "scanner":"barcode_scanner",
+  "thermometer":"digital_thermometer", "flask":"conical_flask", "drill":"power_drill",
+  "tape":"clear_tape", "fryer":"air_fryer", "peach":"white_peach"
 }

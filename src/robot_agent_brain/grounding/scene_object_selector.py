@@ -2,6 +2,7 @@ from ..contracts.task_intent import QuantityMode, TaskIntent
 from ..contracts.spatial import ResolvedSelectionRelation
 from .scene_grounder import SceneGrounder
 from .scene_reference_resolver import SceneReferenceResolver
+from .semantic_entity_selector import SELECTION_RELATIONS
 
 
 class SceneObjectSelector:
@@ -40,7 +41,9 @@ class SceneObjectSelector:
             else:
                 internal_relations.append(relation)
         target_entity = next(entity for entity in entities if entity.entity_id == target)
-        partial_count = (allow_partial
+        ranked = any(rel.scope == "selection" and rel.subject == target
+                     and rel.relation in SELECTION_RELATIONS for rel in relations)
+        partial_count = (allow_partial and not ranked
                          and target_entity.quantity_mode == QuantityMode.ALL
                          and target_entity.select_count_from_candidates
                          and not target_entity.all_available
@@ -50,11 +53,6 @@ class SceneObjectSelector:
             if partial_count and entity.entity_id == target else entity
             for entity in entities
         ]
-        ranked = []
-        if partial_count:
-            extrema = {"leftmost", "rightmost", "frontmost", "backmost", "highest", "lowest"}
-            ranked = [rel for rel in internal_relations if rel.subject == target and rel.relation in extrema]
-            internal_relations = [rel for rel in internal_relations if rel not in ranked]
         intent = TaskIntent(
             instruction="scene object selection",
             entities=[e for e in target_entities if e.entity_id in needed], operations=[],
@@ -75,11 +73,5 @@ class SceneObjectSelector:
             if len(selected) < target_entity.count:
                 raise ValueError("grounding_missing: insufficient members for " + target)
             selected = sorted(selected, key=lambda obj: obj.object_id_in_scene)
-            from ..scene.scene_graph import world_transform
-            for relation in reversed(ranked):
-                axis, sign = {"leftmost": (0, 1), "rightmost": (0, -1),
-                              "frontmost": (1, -1), "backmost": (1, 1),
-                              "highest": (2, -1), "lowest": (2, 1)}[relation.relation]
-                selected.sort(key=lambda obj: sign * world_transform(scene, obj.object_id_in_scene).position[axis])
             selected = selected[:target_entity.count]
         return selected

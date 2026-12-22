@@ -243,6 +243,26 @@ def test_rearrangement_never_invents_count_bounds(compact):
     )
 
 
+def test_a_duplicate_draft_asks_only_for_free_cells_without_altering_the_existing_slots():
+    from robot_agent_brain.models.layout_planning import LayoutCenterRequest, duplicate_center_repair
+    cells = [[x / 10, 0.5] for x in range(1, 7)]
+    repeated = [cells[0], cells[1], cells[1], cells[0], cells[2]]
+    request = LayoutCenterRequest(description="several strokes", requested_count=5, geometry={},
+        correction=dict(available_centers=cells, centers=repeated, slot_indices=[2, 3], center_distance_m=0))
+    indices, free, apply = duplicate_center_repair(request)
+    assert indices == [2, 3] and free == cells[3:]
+    result = apply({"composition": "new strokes", "centers": [free[2], free[0]]})
+    assert result.model_dump(mode="json")["centers"] == [cells[i] for i in (0, 1, 5, 3, 2)]
+    assert request.correction["centers"] == repeated
+    for wrong in ([free[0]], [free[1], free[1]], [cells[0], free[0]], [free[1], [0.99, 0.99]]):
+        with pytest.raises(ValueError, match="correction_invalid"):
+            apply({"composition": "x", "centers": wrong})
+    for change in (dict(slot_indices=[2]), dict(center_distance_m=.06),
+                   dict(available_centers=cells[1:]), dict(available_centers=cells[:3])):
+        variant = request.model_copy(update={"correction": {**request.correction, **change}})
+        assert duplicate_center_repair(variant) is None
+
+
 def test_repair_cells_exclude_obstacles_and_fall_back_when_sparse():
     from robot_agent_brain.planning.layout_centers import repair_cells
 

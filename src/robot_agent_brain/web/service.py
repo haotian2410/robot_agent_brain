@@ -13,13 +13,13 @@ from urllib.parse import quote, urlsplit
 import httpx
 from aiohttp import web
 from pydantic import ValidationError
-from ..adapters.ols_index import index_by_id
+from ..adapters.ols_index import editor_scene_file
 from ..application import BrainApplication
 from ..config import BrainConfig
 from ..contracts.scene import parse_scene_document
 from ..scene.component_access import SceneIndex
 from ..scene.component_reference_registry import ComponentReferenceRegistry
-from .assets import check_ols
+from .assets import acknowledge_catalog_headers, check_ols
 from .gateway import GatewayScenePlatformAdapter, durable_json
 from .protocol import PROTOCOL_VERSION, StartTask, SessionRequest, digest, loopback_url, validate_web_scene
 from .task_store import TaskStore
@@ -46,9 +46,98 @@ class _RecoveryReply(RuntimeError):
         self.result = result
 
 
+def _read_only_identity(session, request, *, verify_initial=False):
+    """Identify a read-only reply only against an unchanged, confirmed world."""
+    world = session.scene
+    platform = getattr(session, "platform", None)
+    if (getattr(session, "sync_state", None) != "synchronized"
+            or getattr(session, "pending_execution_request", None)
+            or getattr(platform, "lease_uncertain", False)
+            or getattr(platform, "lease_state", None) == "unknown"):
+        return {}
+    if world is None and verify_initial:
+        # A first-turn C+D clarification precedes ownership of a preset.
+        # Require the live browser's independent confirmation. Do not
+        # accept the preset, advance the allocator or acquire a lease.
+        if (not getattr(request, "browserID", None)
+                or getattr(platform, "browser_id", None) != request.browserID
+                or getattr(platform, "session_id", None) != request.sessionID
+                or getattr(platform, "lease", None)):
+            return {}
+        try:
+            world = platform.read_live(lease_snapshot=False, remember_allocator=False)
+        except (httpx.HTTPError, ValueError):
+            return {}
+    if world is None or digest(world) != request.sceneDigest:
+        return {}
+    return dict(scene_id=world.scene_id, scene_version=world.scene_version,
+                scene_sub_version=world.scene_sub_version, sceneDigest=request.sceneDigest,
+                commitReceipts=[])
+
+
+def _checkpoint_v3_turn(app, session, session_id, task_id):
+    """Fence every child checkpoint until its outer conversation turn lands."""
+    if getattr(session, "pending_conversation_turn_id", None) or session.pending_step_ledger:
+        raise ValueError("conversation_recovery_pending_ledger")
+    session.pending_conversation_turn_id = f"web-{task_id}"
+    try:
+        app._save_session(session_id)
+    except Exception as exc:
+        # No child was allowed to start.
+        session.pending_conversation_turn_id = None
+        raise ValueError("checkpoint_write_failed: 会话检查点保存失败，本次指令未执行。") from exc
+
+
+def _interrupted_v3_reply(session, request):
+    """A synchronized scene is evidence of its current state only, never of intent."""
+    from .goal_input import _english, _question
+    platform = getattr(session, "platform", None)
+    identity = _read_only_identity(session, request, verify_initial=True)
+    if (not identity or getattr(session, "execution_reconciliation", None)
+            or getattr(session, "recovery_context", None)
+            or getattr(platform, "lease", None)
+            or getattr(platform, "lease_state", None) in {"granted", "quarantine"}):
+        message = ("Check the current scene and execution state before continuing." if _english(request)
+                   else "上一轮的对话记录未完成，请先核验当前场景和执行状态。")
+        return dict(outcome="failed", executed=False, reply=message,
+                    error=dict(code="conversation_recovery_pending_ledger", message=message))
+    message = ("The previous turn was interrupted. This request was not executed. "
+               "Check the scene and restate only the remaining work." if _english(request)
+               else "上一轮的对话记录未完成，本次指令未执行。请先核对场景，再完整说明仍需执行的操作。")
+    return {**identity, **_question("conversation_checkpoint_interrupted", message)}
+
+
+def _retire_interrupted_work(memory, turn):
+    """Withdraw the stale proposal without issuing a receipt for either request."""
+    from ..session.conversation_memory import FailureChainState
+    from ..session.fusion_memory import GoalMemory, Revision
+    active = memory.unresolved_chain
+    if active is not None:
+        active.state = FailureChainState.CANCELLED
+        active.latest_question = None
+    if memory.manifest is not None:
+        memory.manifest.cancel(turn.turn_id, turn.raw_user_text, memory.pending_context)
+    memory.pending_context.clear()
+    old = memory.goals
+    # This diagnostic is not fresh evidence of the gripper, poses or effects.
+    revision = Revision(turn=turn.turn_id, intent="cancel", utterance=turn.raw_user_text,
+                        before=old.current_goal, after="")
+    memory.goals = GoalMemory(lifecycle="cancelled", confirmed=old.confirmed,
+                              goal_id=old.goal_id or turn.turn_id, original_goal=old.original_goal,
+                              revisions=[*old.revisions[-31:], revision])
+    memory.upsert_turn(turn)
+
+
 # Debug evidence is intentionally a bundle, not a caller-selected filesystem
 # path.  Keeping the allow-list here makes the HTTP endpoint safe even when a
 # provider writes arbitrary text into its raw response.
+_UNSUPPORTED_CAPABILITIES = frozenset({
+    "web_platform_profile_unsupported", "capability_unsupported", "robot_profile_not_registered",
+    "robot_setup_profile_not_registered", "dual_planner_capability_unsupported",
+    "dual_recipe_capability_unsupported", "control_dual_arm_not_ready",
+    "placement_offset_final_object_anchor_unsupported", "atomic_capability_unsupported",
+})
+
 _DEBUG_FILES = {
     "brain_turn.json", "task_intent.json", "grounded_task.json", "skill_plan.json",
     "model_calls.json", "semantic_protocol.json", "raw_model_response.json", "raw_model_response.txt",
@@ -125,7 +214,10 @@ class AgentService:
         # concurrent /health past the Gateway's three seconds, which is the very form §5.3 forbids.
         # OLS hashes asset contents when listing versions. Allow the background
         # catalog read the same 10 s as task-time verification on large libraries.
-        self.catalog_client = httpx.Client(timeout=httpx.Timeout(1.0, connect=0.5, read=10.0), trust_env=False)
+        self.catalog_hooks = ({"response": [acknowledge_catalog_headers]}
+                              if getattr(self.app.provider, "fusion_router", None) else {})
+        self.catalog_client = httpx.Client(timeout=httpx.Timeout(1.0, connect=0.5, read=10.0),
+                                           event_hooks=self.catalog_hooks, trust_env=False)
 
     def platform(self):
         if self.binding is None:
@@ -133,6 +225,7 @@ class AgentService:
         if self.platform_override:
             return self.platform_override(self.binding)
         return GatewayScenePlatformAdapter(self.gateway_url, self.binding["browser"],
+            read_timeout=70 if getattr(getattr(self.app, "provider", None), "fusion_router", None) else 20,
             camera_id=self.camera_bindings.get(self.binding["id"], self.camera_id),
             session_id=self.binding["id"],
             joint_inventory=self.joints, reference_registry=self.references,
@@ -178,13 +271,10 @@ class AgentService:
         template = self.app.bootstrapper.template_scene
         manifest = self.config.scene_platform_object_ids
         if template is not None and self.config.editor_scene_manifests:
-            manifest = self.config.editor_scene_manifests.get(scene.scene_name)
-            if manifest is None:
-                raise ValueError("web_platform_profile_unsupported")
-            scenes = {name: identifier for identifier, name in index_by_id(json.loads(
-                (Path(self.config.asset_library_root) / "scenes/scene_index.json").read_text(encoding="utf-8"))).items()}
-            identifier = scenes[scene.scene_name]
-            template = self.app.codec.load(Path(self.config.asset_library_root) / "scenes" / str(identifier) / (scene.scene_name + ".json"))
+            path = editor_scene_file(self.config.asset_library_root, self.config.editor_scene_manifests,
+                                     scene.scene_name)
+            manifest = self.config.editor_scene_manifests[path.stem]
+            template = self.app.codec.load(path)
         catalog = {item["asset_key"] for item in self.app.robot_assembly.catalog()}
         if template is not None and catalog:
             actual = SceneIndex(scene)
@@ -389,6 +479,12 @@ class AgentService:
         from ..response_language import responding_in
         record = self.tasks.get(identifier)
         with responding_in(record["response_language"]):
+            if getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None:
+                from contextlib import nullcontext
+                from ..adapters.final_models_library import task_asset_validation
+                scope = getattr(self.app.provider, "web_task", None)
+                with task_asset_validation(), (scope(identifier) if scope else nullcontext()):
+                    return self._execute_task(identifier, record)
             return self._execute_task(identifier, record)
 
     def _execute_task(self, identifier, record):
@@ -412,9 +508,22 @@ class AgentService:
         raw_user_command = request.command
         try:
             session = self._bind(request.sessionID)
+            if getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None:
+                session.fusion_context = {"predictions": []}
             scene_before_digest = digest(session.scene) if session.scene is not None else None
             recovered = self._maybe_recover(session, request)
             if isinstance(recovered, dict):
+                # A pre-lease clarification never enters _run_step, which
+                # normally supplies this evidence for an uninitialized view.
+                if (session.scene is None and recovered.get("outcome") == "clarification_required"
+                        and isinstance(request.scene, dict) and request.scene.get("scene_id") == 0
+                        and request.scene.get("objects") == []):
+                    recovered.setdefault("camera_selection_reason", "no_scene")
+                if (getattr(self.config, "context_mode", "v2") in {"v3", "v3.1"}
+                        and getattr(session, "fusion_context", {}).get("intent") == "cancel"):
+                    # Cancel has no lease or child. Fence the first save in
+                    # finally until the old goal can no longer supply a plan.
+                    session.pending_conversation_turn_id = f"web-{identifier}"
                 raise _RecoveryReply(recovered)
             if recovered is not None:
                 request.command = recovered
@@ -434,13 +543,16 @@ class AgentService:
             platform.lease_uncertain = False
             platform.capabilities()
             if self.config.asset_library_root:
-                with httpx.Client(timeout=10, trust_env=False) as client:
+                with httpx.Client(timeout=10, trust_env=False, event_hooks=self.catalog_hooks) as client:
                     check_started = time.perf_counter()
                     check_ols(client, self.ols_url, self.config.asset_library_root)
                     timing["ols_check_s"] = time.perf_counter() - check_started
             lease_started = time.perf_counter()
             platform.acquire_lease(identifier, scene)
             timing["acquire_lease_s"] = time.perf_counter() - lease_started
+            cd = getattr(session, "fusion_context", {}).get("cd")
+            if cd is not None:
+                cd.verify(session, scene)
             if scene.objects:
                 manifest = session.platform_object_ids if session.scene is not None else self._initial_platform(scene)[1]
                 self.app.accept_browser_scene(request.sessionID, scene, platform_object_ids=manifest,
@@ -454,16 +566,27 @@ class AgentService:
             # all been validated; model output cannot manufacture it.
             session.active_task_owner = identifier
             session.active_task_browser = request.browserID
+            if cd is not None and getattr(self.config, "context_mode", "v2") in {"v3", "v3.1"}:
+                # Save before activation can supersede the old proposal and
+                # before any single or composite child can publish an effect.
+                _checkpoint_v3_turn(self.app, session, request.sessionID, identifier)
             try:
                 steps = self.decomposition(request, session)
             finally:
-                if request.change_kind == "scene_edit":
+                ctx = getattr(session, "fusion_context", {})
+                if request.change_kind == "scene_edit" and (not ctx.get("amended_turn") or ctx.get("deferred_split")):
                     decomposition_pages = getattr(session.pipeline.understanding, "last_decomposition_pages", [])
 
+            fusion = getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
             if steps is None:
                 report, result, trajs = self._run_step(session, platform, request, identifier, request.command)
+            elif fusion and len(steps) == 1 and not (cd and cd.prefix):
+                prepared = cd.start(session, 1) if cd else session.fusion_context.get("amended_turn")
+                report, result, trajs = self._run_step(session, platform, request, identifier,
+                    request.command, expected_turn_kind=steps[0].kind.value,
+                    prepared_turn=prepared)
             else:
-                prepared, evidence = self._prepare_scene_robot_composite(request, session, steps)
+                prepared, evidence = (None, None) if fusion else self._prepare_scene_robot_composite(request, session, steps)
                 result, trajs = self._run_steps(session, platform, request, identifier, steps,
                                                prepared_turns=prepared, understanding_evidence=evidence)
             uncertain = session.sync_state == "unknown"
@@ -472,6 +595,12 @@ class AgentService:
             uncertain = (session is not None and session.sync_state == "unknown") or (platform is not None and platform.lease_uncertain)
             if isinstance(exc, _RecoveryReply):
                 result = exc.result
+                # A clarification from D or the route decision is as read-only
+                # as one from memory. Both must identify the same browser frame.
+                if getattr(session, "fusion_context", None) is not None:
+                    result = {**result, **_read_only_identity(session, request, verify_initial=bool(
+                                  session.fusion_context.get("cd_requested"))),
+                              "taskID": identifier, "sessionID": request.sessionID}
                 code = (result.get("error") or {}).get("code")
             else:
                 message, code = str(exc), str(exc).split(":", 1)[0]
@@ -500,6 +629,8 @@ class AgentService:
                 result = {"taskID":identifier,"sessionID":request.sessionID,"outcome":"failed", "executed":False,
                     "reply":f"{message}（{code}；诊断 task-{identifier}）",
                     "error":{"code":code,"message":message,"details":failure_details}}
+                if getattr(session, "fusion_context", {}).get("cd_requested") and platform is None:
+                    result.update(_read_only_identity(session, request))
         finally:
             if platform is not None:
                 result = {**(result or {}), "recovery_context": {
@@ -560,8 +691,21 @@ class AgentService:
         timing.pop("_started", None)
         timing["agent_through_release_s"] = time.perf_counter() - started
         result.setdefault("metrics", {})["task_timing"] = timing
+        provider = getattr(self.app, "provider", None)
+        if getattr(provider, "fusion_task_id", None) == identifier:
+            from .model_trace import task_metrics
+            result["metrics"].update(task_metrics(provider.calls))
         if decomposition_pages:
             result.setdefault("metrics", {})["decomposition_pages"] = decomposition_pages
+        repair = getattr(session, "fusion_context", {})
+        if repair.get("cd"):
+            result["metrics"]["context_decomposition"] = repair["cd"].trace()
+        if repair.get("cd_requested") and getattr(provider, "last_decomposition_pages", None):
+            result["metrics"]["decomposition_pages"] = provider.last_decomposition_pages
+        if repair.get("amended_turn"):
+            result["metrics"]["semantic_reuse"] = {
+                "step": repair["repaired_step"], **repair["amendment_scope"],
+                "route": repair["amended_turn"].turn_kind.value}
         result.setdefault("taskID", identifier)
         result.setdefault("sessionID", request.sessionID)
         delivered = {"scene_updated", "answered", "plan_ready", "robot_configured"}
@@ -575,6 +719,11 @@ class AgentService:
             raw_user_command=raw_user_command)
         if conversation is not None:
             result["conversation"] = conversation
+        elif getattr(self.config, "context_mode", "v2") in {"v3", "v3.1"}:
+            # The action may already be committed. Report persistence
+            # separately so a client never retries an action to save a note.
+            result.setdefault("metrics", {}).setdefault("memory_warning", {
+                "code": "conversation_memory_write_failed", "diagnostic_id": f"task-{identifier}"})
         self.tasks.update(identifier, state, result, uncertain=uncertain, terminal=True)
         # Playback rides after the lease: releasing is what stops a browser that is
         # already playing, so the clips have to go out once the lock is gone.
@@ -583,6 +732,12 @@ class AgentService:
     @timed("recovery.resolve", component="brain.web")
     def _maybe_recover(self, session, request):
         """Ask the independent R round only for a chained continuation."""
+        unified = getattr(self.config, "context_mode", "v2") in {"v3", "v3.1"}
+        interrupted = unified and bool(getattr(session, "pending_conversation_turn_id", None)
+                                       or getattr(session, "pending_step_ledger", None))
+        if interrupted:
+            # A blocked retry must not overwrite the old ledger in _record.
+            session.fusion_context["interrupted_checkpoint"] = True
         platform = getattr(session, "platform", None)
         if (getattr(session, "sync_state", None) == "unknown"
                 or getattr(platform, "lease_uncertain", False)
@@ -596,16 +751,21 @@ class AgentService:
                     "outcome": "failed", "executed": False,
                     "reply": "上一执行请求尚待核验，不能自动重试。",
                     "error": {"code": "conversation_recovery_pending_ledger", "message": "pending execution request"}}
-        if not getattr(self.config, "conversation_recovery_enabled", True):
+        if not unified and not getattr(self.config, "conversation_recovery_enabled", True):
             return request.command
         memory = getattr(session, "conversation_memory", None)
+        fusion = getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
         chain = memory.active_failure_chain if memory is not None else None
+        if fusion and memory is not None:
+            chain = memory.unresolved_chain
         # Unknown effects cannot be escaped by a new-task flag or a preview.
         if chain is not None and chain.state.value == "blocked_reconciliation":
             return {"taskID": "pending", "sessionID": request.sessionID,
                     "outcome": "failed", "executed": False,
                     "reply": "当前失败链仍待现场核验，请先处理恢复状态。",
                     "error": {"code": "conversation_recovery_blocked", "message": chain.state.value}}
+        if interrupted:
+            return _interrupted_v3_reply(session, request)
         # A checkpointed composite ledger without a finalized outer turn means
         # the process may have died between a child side effect and its final
         # receipt.  Do not let the next user message invoke R or replay it;
@@ -616,8 +776,27 @@ class AgentService:
                     "reply": "上一次分步任务尚未完成现场核验，不能自动重试；请先处理恢复状态。",
                     "error": {"code": "conversation_recovery_pending_ledger",
                               "message": "pending composite step ledger"}}
+        if unified:
+            if request.change_kind != "scene_edit":
+                return request.command
+            if self.config.context_mode == "v3.1":
+                from ..context_v3.manifest.entry import prepare
+            else:
+                from ..context_v3.entry import prepare
+            # The diagnostic and the interrupted instruction can both still
+            # appear in recent history. Do not offer either as source text for
+            # follow_up. A newly activated goal starts its own revision list.
+            if memory is not None and any(
+                    t.final_error_code == "conversation_checkpoint_interrupted"
+                    and any(r.turn == t.turn_id for r in memory.goals.revisions)
+                    for t in memory.recent_turns):
+                from copy import copy
+                request = copy(request)
+                request.new_task = True
+            return prepare(self, session, request)
         if chain is not None and getattr(request, "new_task", False):
             chain.state = type(chain.state).SUPERSEDED
+            chain.latest_question = None
             session.last_recovery_evidence = None
             return request.command
         from ..scene.initial_robot import recover_initial_robot_name
@@ -628,40 +807,31 @@ class AgentService:
             session.last_recovery_evidence = initial_correction
             chain.latest_question = None
             return initial_correction["effective_instruction"]
-        # A failed turn must not make the next complete instruction inherit the
-        # failed turn's entities.  Do a side-effect-free normal understanding
-        # pass before invoking the recovery model.  This deliberately happens
-        # after the explicit ``new_task`` escape hatch, and before any lease,
-        # editor or planner work.  Short continuations such as "左边的" are not
-        # accepted by this gate and therefore continue through failure_context.
-        # A previous recovery attempt can itself have become blocked_system
-        # (for example when the recovery model returned an invalid decision).
-        # That must not permanently trap the conversation: a complete new
-        # instruction is still safe to preview and can supersede the stale
-        # chain without touching the scene, lease, or control backend.  The
-        # preview remains strictly side-effect free; only an accepted,
-        # executable payload passes this gate.  Exhausted chains use the same
-        # rule so an explicit new task can recover without a manual reset.
-        from ..semantics.recovery_routing import continuation_candidate, independent_task_candidate
+        if fusion:
+            from .goal_input import cancel_goal, goal_input
+            ctx = session.fusion_context
+            current = goal_input(session, request, self.app.provider,
+                                 limit=getattr(self.config, "conversation_recovery_max_failed_user_turns", 5))
+            if current is not None:
+                return current
         catalog = getattr(getattr(self.app, "pipeline", None), "asset_catalog", None)
-        recovery_names = [name for item in getattr(catalog, "models", ())
-                          for name in (item.name, getattr(item, "display_name", None),
-                                       getattr(item, "display_name_chinese", None), *item.aliases) if name]
-        for obj in getattr(getattr(session, "scene", None), "objects", ()):
-            recovery_names.append(obj.object_name_in_scene)
-            for component in obj.components:
-                if component.component_type == "Semantic":
-                    recovery_names.append(component.properties.get("semantic_name"))
-        # Route a complete current instruction before invoking R.  A complete
-        # task must supersede stale selection/destination amendments even when
-        # its side-effect-free preview later returns clarification or a missing
-        # asset; otherwise the old chain can reject it as u_condition_lost.
-        if chain is not None and independent_task_candidate(request.command, asset_names=recovery_names):
-            chain.state = type(chain.state).SUPERSEDED
-            chain.latest_question = None
-            session.last_recovery_evidence = None
-            return request.command
-        if chain is not None and not continuation_candidate(request.command, asset_names=recovery_names) and chain.state.value in {
+        if not fusion and chain is not None:
+            # Only legacy routing looks up scene vocabulary before U.
+            from ..semantics.recovery_routing import continuation_candidate, independent_task_candidate
+            recovery_names = [name for item in getattr(catalog, "models", ())
+                              for name in (item.name, getattr(item, "display_name", None),
+                                           getattr(item, "display_name_chinese", None), *item.aliases) if name]
+            for obj in getattr(getattr(session, "scene", None), "objects", ()):
+                recovery_names.append(obj.object_name_in_scene)
+                recovery_names.extend(component.properties.get("semantic_name") for component in obj.components
+                                      if component.component_type == "Semantic")
+            if independent_task_candidate(request.command, asset_names=recovery_names):
+                chain.state = type(chain.state).SUPERSEDED
+                chain.latest_question = None
+                session.last_recovery_evidence = None
+                return request.command
+        if (chain is not None and not fusion
+                and not continuation_candidate(request.command, asset_names=recovery_names)) and chain.state.value in {
                 "waiting_user", "resolving", "blocked_environment",
                 "blocked_system", "exhausted"}:
             try:
@@ -731,22 +901,32 @@ class AgentService:
                     "outcome": "failed", "executed": False,
                     "reply": "当前恢复解释器不可用，原失败链未改变。",
                     "error": {"code": "failure_context_provider_missing", "message": "recovery provider unavailable"}}
-        from ..models.failure_context import FailureContextHistoryItem, FailureContextRequest
-        history = [FailureContextHistoryItem(turn_id=t.turn_id, user=t.raw_user_text,
-                    assistant=t.assistant_final_text, outcome=t.final_outcome,
-                    error_code=t.final_error_code, effective_instruction=t.effective_instruction,
-                    effects=t.effect_evidence.model_dump(mode="json")) for t in memory.recent_turns]
-        payload = FailureContextRequest(current_user_text=request.command,
-            root_failure_turn_id=chain.root_failure_turn_id, history=history,
-            latest_task_draft=chain.semantic_draft.model_dump(mode="json") if chain.semantic_draft else {},
-            # Raw provider responses/timing belong to the audit journal, not
-            # the recovery prompt. Keep the validated phase semantics/effects.
-            step_ledger=[item.model_dump(mode="json", exclude={"understanding_evidence"})
-                         for item in chain.step_ledger],
-            unresolved_slots=(chain.semantic_draft.unresolved_slots if chain.semantic_draft else []),
-            current_scene_context={"scene_digest": digest(session.scene) if session.scene else None},
-            policy_summary=chain.policy_snapshot,
-            allowed_recovery_actions=["continue_task", "revise_task", "new_task", "ask_user", "cancel_chain"])
+        from ..models.failure_context import FailureContextHistoryItem, FailureContextRequest, PendingAddition
+        if fusion:
+            from ..session.fusion_memory import project_recovery
+            # Construct only language evidence. Do not serialize a full Scene,
+            # old commands and receipts just to throw them away after validation.
+            recovery_inputs = project_recovery(memory, chain)
+        else:
+            recovery_inputs = dict(
+                history=[FailureContextHistoryItem(
+                    turn_id=t.turn_id, user=t.raw_user_text, assistant=t.assistant_final_text,
+                    outcome=t.final_outcome, error_code=t.final_error_code,
+                    effective_instruction=t.effective_instruction,
+                    effects=t.effect_evidence.model_dump(mode="json")) for t in memory.recent_turns],
+                latest_task_draft=chain.semantic_draft.model_dump(mode="json") if chain.semantic_draft else {},
+                step_ledger=[item.model_dump(mode="json", exclude={"understanding_evidence"})
+                             for item in chain.step_ledger],
+                unresolved_slots=(chain.semantic_draft.unresolved_slots if chain.semantic_draft else []),
+                current_scene_context={"scene_digest": digest(session.scene) if session.scene else None},
+                policy_summary=chain.policy_snapshot)
+        actions = ["continue_task", "revise_task", "new_task", "ask_user", "cancel_chain"]
+        if fusion and chain.state.value == "waiting_user":
+            actions.append("append_task")
+        payload = FailureContextRequest(
+            current_user_text=request.command, root_failure_turn_id=chain.root_failure_turn_id,
+            allowed_recovery_actions=actions,
+            **recovery_inputs)
         # Never truncate a negation, unit, target or step ledger to fit a
         # prompt budget.  Ask the user to simplify instead and leave the
         # existing chain untouched; this is still one recovery attempt, not a
@@ -755,6 +935,8 @@ class AgentService:
                                          separators=(",", ":"))
         if len(serialized_payload) > self.config.conversation_recovery_max_input_chars:
             chain.state = type(chain.state).WAITING_USER
+            if fusion:
+                ctx["intent"] = "ask"
             return {"taskID": "pending", "sessionID": request.sessionID,
                     "outcome": "clarification_required", "executed": False,
                     "clarification_question": "补充信息过长，请保留对象、数量、方向和距离等关键条件后重新说明。",
@@ -762,10 +944,22 @@ class AgentService:
                     "error": {"code": "context_budget_exceeded", "message": "failure context input budget exceeded"}}
         chain_revision = chain.lifecycle_revision
         try:
+            resume_decision = None
+            if fusion:
+                from ..semantics.recovery_frame import answer_selection
+                from ..session.fusion_memory import retry_rejected_step
+                snapshot = (_read_only_identity(session, request).get("sceneDigest")
+                            if getattr(request, "sceneDigest", None) else None)
+                resume_decision = retry_rejected_step(chain, memory, request.command, snapshot)
+                if not resume_decision:
+                    resume_decision = answer_selection(chain, request.command,
+                        scene_digest=snapshot, catalog_revision=getattr(catalog, "revision", None))
+                    if resume_decision is not None:
+                        ctx["direct_answer"] = True
             chain.state = type(chain.state).RESOLVING
             call_offset = len(getattr(provider, "calls", []))
             try:
-                decision = provider.recover_failure(payload)
+                decision = resume_decision or provider.recover_failure(payload)
             finally:
                 # R runs before U resets the provider's diagnostics. Persist
                 # its real input/output now, including rejected responses.
@@ -774,8 +968,11 @@ class AgentService:
                     durable_json(self.output / request.sessionID / "conversation" / "recovery" / f"{key}.json", {
                         "client_request_id": request.clientRequestID,
                         "request": payload.model_dump(mode="json"),
-                        "raw_response": getattr(provider, "last_raw_text", {}).get("failure_context"),
-                        "parsed_response": getattr(provider, "last_raw_values", {}).get("failure_context"),
+                        "raw_response": (None if resume_decision else
+                                         getattr(provider, "last_raw_text", {}).get("failure_context")),
+                        "parsed_response": (resume_decision.model_dump(mode="json") if resume_decision else
+                                            getattr(provider, "last_raw_values", {}).get("failure_context")),
+                        "source": "step_ledger" if resume_decision else "provider",
                         "model_calls": [c for c in getattr(provider, "calls", [])[call_offset:]
                                         if c.get("stage") == "failure_context"],
                     })
@@ -783,7 +980,8 @@ class AgentService:
                 raise ValueError("failure_context_chain_revision_conflict")
             from ..semantics.recovery_guard import validate_recovery_decision, validate_recovery_scope
             validate_recovery_decision(decision, root_failure_turn_id=chain.root_failure_turn_id,
-                                       known_turn_ids={t.turn_id for t in memory.recent_turns},
+                                       known_turn_ids=({t.turn_id for t in memory.recent_turns} |
+                                                       ({chain.root_failure_turn_id} if fusion else set())),
                                        completed_step_ids={x.step_id for x in chain.step_ledger if x.completed_outcome},
                                        allowed_actions=set(payload.allowed_recovery_actions))
             validate_recovery_scope(decision, root_instruction=chain.root_instruction,
@@ -791,12 +989,19 @@ class AgentService:
                                     if chain.semantic_draft else None,
                                     current_user_text=request.command)
         except Exception as exc:
-            chain.state = type(chain.state).BLOCKED_SYSTEM
+            if fusion:
+                ctx["intent"] = "ask"
+            chain.state = type(chain.state).WAITING_USER if fusion else type(chain.state).BLOCKED_SYSTEM
             return {"taskID": "pending", "sessionID": request.sessionID,
                     "outcome": "failed", "executed": False,
                     "reply": "无法安全核验这次补充说明，原失败链保持不变。",
                     "error": {"code": "failure_context_invalid", "message": str(exc)}}
+        if fusion and isinstance(decision, PendingAddition):
+            from .goal_input import queue_addition
+            return queue_addition(session, request, chain, decision)
         if decision.decision == "ask_user":
+            if fusion:
+                ctx["intent"] = "ask"
             chain.latest_question = decision.question
             chain.state = type(chain.state).WAITING_USER
             return {"taskID": "pending", "sessionID": request.sessionID,
@@ -805,18 +1010,25 @@ class AgentService:
                     "reply": decision.question,
                     "error": {"code": "failure_context_ask_user", "message": decision.question}}
         if decision.decision == "cancel_chain":
+            if fusion:
+                return cancel_goal(session, request)
             chain.state = type(chain.state).CANCELLED
             return {"taskID": "pending", "sessionID": request.sessionID,
                     "outcome": "clarification_required", "executed": False,
                     "reply": "已取消当前失败链。", "error": {"code": "failure_chain_cancelled", "message": "cancelled"}}
         if decision.decision == "new_task":
+            if fusion:
+                from .goal_input import supersede
+                return supersede(session, request, chain)
             chain.state = type(chain.state).SUPERSEDED
+            chain.latest_question = None
             return request.command
+        if fusion:
+            ctx.update(resume=True, intent="refine" if decision.decision == "continue_task" else "revise",
+                       change_action=any(a.field == "operation" for a in decision.amendments))
         chain.state = type(chain.state).WAITING_USER
-        # Keep the fields that R accepted in the durable semantic draft as
-        # evidence, but do not mark the draft executable.  The normal U round
-        # still has to validate the complete instruction before any editor,
-        # planner or execution side effect is allowed.
+        # R provides evidence, never execution authority. A selection may
+        # amend a validated step, other changes need a new interpretation.
         from ..session.conversation_memory import SemanticDraft
         draft = chain.semantic_draft
         if draft is None:
@@ -840,6 +1052,9 @@ class AgentService:
             }
             field_provenance.append(provenance)
             if field in {"selection", "target", "reference"}:
+                if fusion:
+                    confirmed_bindings = [b for b in confirmed_bindings if
+                        (b.get("subject_role"), b.get("field")) != (amendment.subject_role, field)]
                 confirmed_bindings.append({"subject_role": amendment.subject_role,
                                            "field": field, "value": amendment.value,
                                            "source_turn_id": provenance["source_turn_id"]})
@@ -876,11 +1091,27 @@ class AgentService:
         This is deliberately outside the normal Qwen prompt path: recording a
         turn does not make its text part of the next ordinary task request.
         """
+        unified = getattr(self.config, "context_mode", "v2") in {"v3", "v3.1"}
+        original = conversation = None
+        checkpointed = False
         try:
             session = self.app.get_session(request.sessionID)
             memory = session.conversation_memory
             turn_id = f"web-{task_id}"
             error = result.get("error") or {}
+            ctx = getattr(session, "fusion_context", {})
+            previous_id = getattr(session, "pending_conversation_turn_id", None)
+            ledger = session.pending_step_ledger
+            interrupted = unified and ctx.get("interrupted_checkpoint")
+            if unified:
+                if (interrupted or previous_id and previous_id != turn_id) and not (
+                        interrupted and not uncertain and error.get("code") == "conversation_checkpoint_interrupted"):
+                    # A lease, digest or execution fence is still in effect.
+                    return {"continuation_available": False, "reconciliation_required": True}
+                # Stage all mutations, including finalize(), on a private copy.
+                # A failed checkpoint leaves the live state as guarded as disk.
+                original = memory
+                session.conversation_memory = memory = memory.model_copy(deep=True)
             outcome = str(result.get("outcome") or "failed")
             after = digest(session.scene) if session.scene is not None else None
             recovery_context = result.get("recovery_context") or {}
@@ -910,7 +1141,7 @@ class AgentService:
             from ..session.conversation_memory import (ConversationTurn, EffectEvidence,
                                                         FailureChainState, SemanticDraft,
                                                         RecoveryEvidence,
-                                                        StepLedgerEntry, SelectionDecision)
+                                                        SelectionDecision)
             raw_user_command = raw_user_command or request.command
             turn = ConversationTurn(
                 turn_id=turn_id, session_id=request.sessionID,
@@ -934,20 +1165,29 @@ class AgentService:
                                    if getattr(session, "last_recovery_evidence", None) else None),
                 auto_selection_decisions=[SelectionDecision.model_validate(item) for item in
                                          (result.get("metrics") or {}).get("selection_decisions", [])],
-                step_ledger=[item.model_copy(deep=True) for item in session.pending_step_ledger],
+                step_ledger=[] if interrupted else [item.model_copy(deep=True) for item in ledger],
             )
             # Planning-only delivery is successful interpretation, not a
             # failed execution. It must not create an R chain or authorize
             # later replay. Unknown external effects still require recovery.
             failed = outcome in {"failed", "clarification_required"} or effect_unknown
-            if (result.get('execution') or {}).get('simulation_discarded') and not effect_unknown:
+            fusion = getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
+            active = memory.unresolved_chain if fusion else memory.active_failure_chain
+            if ctx.get("cd"):
+                turn.context_facts = list(ctx["cd"].facts)
+            if interrupted:
+                _retire_interrupted_work(memory, turn)
+            elif fusion and (ctx.get("queued") or ctx.get("proposal_question")
+                           or ctx.get("intent") in {"cancel", "status"}):
+                memory.upsert_turn(turn)
+            elif (result.get('execution') or {}).get('simulation_discarded') and not effect_unknown:
                 # Failed simulation is diagnostic history, not a resumable
                 # partially executed physical task. Next input starts normally.
                 memory.upsert_turn(turn)
-                if memory.active_failure_chain is not None:
-                    memory.active_failure_chain.state = FailureChainState.CANCELLED
-                    memory.active_failure_chain.latest_question = None
-            elif failed and memory.active_failure_chain is not None and memory.active_failure_chain.state in {
+                if active is not None:
+                    active.state = FailureChainState.CANCELLED
+                    active.latest_question = None
+            elif failed and active is not None and active.state in {
                     FailureChainState.EXHAUSTED, FailureChainState.CANCELLED,
                     FailureChainState.BLOCKED_RECONCILIATION,
                     FailureChainState.BLOCKED_ENVIRONMENT, FailureChainState.BLOCKED_SYSTEM}:
@@ -968,39 +1208,32 @@ class AgentService:
                                              "max_failed_user_turns": self.config.conversation_recovery_max_failed_user_turns})
                 if uncertain or (result.get("recovery_context") or {}).get("lease_state") in {"unknown", "quarantine"}:
                     chain.state = FailureChainState.BLOCKED_RECONCILIATION
-                step_records = (result.get("metrics") or {}).get("steps", []) if isinstance(result.get("metrics"), dict) else []
-                if not step_records:
-                    step_records = [{"step": 1, "instruction": request.command,
-                                     "outcome": outcome, "state": "stopped", "execution": result.get("execution")}]
-                chain.step_ledger = [StepLedgerEntry(
-                    step_id=f"step-{item.get('step', index + 1)}",
-                    original_step_index=int(item.get("step", index + 1)),
-                    instruction=str(item.get("instruction") or request.command),
-                    status=("committed" if item.get("state") == "completed" and item.get("outcome") == "scene_updated"
-                            else "answered" if item.get("state") == "completed" and item.get("outcome") == "answered"
-                            else "executed_confirmed" if item.get("executed")
-                            else "clarification" if item.get("outcome") == "clarification_required"
-                            else "rejected" if item.get("outcome") == "failed" else "not_run"),
-                    request_ids=[str(item["request_id"])] if item.get("request_id") else [],
-                    confirmed_effects=[str(command["command_id"]) for command in
-                        (item.get("execution") or {}).get("steps", []) if command.get("status") == "success"]
-                        if (item.get("execution") or {}).get("effect") == "partial" else [],
-                    receipts=list(result.get("commitReceipts") or []))
-                    for index, item in enumerate(step_records)]
-                if turn.step_ledger:
-                    # Preserve the pre-dispatch semantic checkpoint, actual
-                    # per-step receipts and no-replay evidence, not a lossy
-                    # reconstruction from the user-facing summary.
-                    chain.step_ledger = [item.model_copy(deep=True) for item in turn.step_ledger]
+                chain.capture_steps(turn, result, context=ctx if fusion else None)
+                if fusion and not effect_unknown and (ctx.get("resume") or ctx.get("awaiting_selection")):
+                    from ..semantics.recovery_frame import remember_selection
+                    remember_selection(chain, ctx.get("awaiting_selection"), scene_digest=after,
+                        catalog_revision=getattr(getattr(session.pipeline, "asset_catalog", None), "revision", None))
                 chain.selection_decisions = list(turn.auto_selection_decisions)
-            elif memory.active_failure_chain is not None and memory.active_failure_chain.state not in {
+            elif active is not None and active.state not in {
                     FailureChainState.EXHAUSTED, FailureChainState.BLOCKED_RECONCILIATION,
                     FailureChainState.SUPERSEDED}:
-                memory.active_failure_chain.state = FailureChainState.RESOLVED
+                active.state = FailureChainState.RESOLVED
+                active.latest_question = None
                 memory.upsert_turn(turn)
             else:
                 memory.upsert_turn(turn)
+            if fusion and not interrupted:
+                memory.goals.record(session, turn, result, uncertain=effect_unknown)
+                if ctx.get("cd"):
+                    from ..context_v3.journal import finalize
+                    finalize(session, result, effect_unknown)
+            if unified:
+                # SessionStore atomically replaces a single file containing
+                # the scene, final memory and both cleared recovery fences.
+                session.pending_conversation_turn_id = None
+                session.pending_step_ledger = []
             self.app._save_session(request.sessionID)
+            checkpointed = True
             chain = memory.active_failure_chain
             conversation = {
                 "turn_id": turn.turn_id,
@@ -1012,13 +1245,20 @@ class AgentService:
                 "prefer_auto_resolve": bool(getattr(session, "prefer_auto_resolve", False)),
             }
             from ..session.conversation_journal import ConversationJournal
+            extra = {}
+            if interrupted:
+                extra["interrupted_turn_id"] = previous_id
+                extra["interrupted_step_ledger"] = [row.model_dump(mode="json") for row in ledger]
+            if fusion:
+                extra["goals"] = memory.goals.model_dump(mode="json")
+                if ctx.get("cd"):
+                    extra["context_decomposition"] = ctx["cd"].trace()
+                    extra["pending_context"] = [p.model_dump(mode="json") for p in memory.pending_context]
+                conversation.update(goal_id=memory.goals.goal_id, lifecycle=memory.goals.lifecycle)
             ConversationJournal(self.app.store.directory(request.sessionID)).write(
-                turn.turn_id, {"turn": turn.model_dump(mode="json"), "conversation": conversation})
-            # The durable failure chain now owns the completed ledger.  Clear
-            # the pre-dispatch checkpoint only after that hand-off is written;
-            # if the process dies earlier, recovery can inspect the pending
-            # step statuses instead of assuming no effect occurred.
-            if getattr(session, "pending_step_ledger", None):
+                turn.turn_id, {"turn": turn.model_dump(mode="json"), "conversation": conversation, **extra})
+            # V2 retains its original journal-first ledger hand-off.
+            if not unified and getattr(session, "pending_step_ledger", None):
                 session.pending_step_ledger = []
                 self.app._save_session(request.sessionID)
             session.last_recovery_evidence = None
@@ -1026,8 +1266,18 @@ class AgentService:
         except Exception as exc:
             # Auditing must never turn a completed task into a second failure;
             # preserve the task result and leave the diagnostic in the server log.
-            self.progress[task_id] = f"conversation_memory_write_failed:{exc}"
-            return None
+            if original is not None and not checkpointed:
+                session.conversation_memory = original
+                session.pending_conversation_turn_id = previous_id
+                session.pending_step_ledger = ledger
+            code = "conversation_journal_write_failed" if unified and checkpointed else "conversation_memory_write_failed"
+            self.progress[task_id] = f"{code}:{exc}"
+            if unified:
+                import logging
+                result.setdefault("metrics", {})["memory_warning"] = {
+                    "code": code, "diagnostic_id": f"task-{task_id}"}
+                logging.getLogger(__name__).exception("Conversation persistence failed for task %s", task_id)
+            return conversation if unified and checkpointed else None
 
     @staticmethod
     def _step_mark(index):
@@ -1067,20 +1317,130 @@ class AgentService:
         """Asset clicks are atomic; user dialogue is semantically decomposed."""
         if request.change_kind != "scene_edit":
             return None
+        if getattr(getattr(self, "config", None), "context_mode", "v2") in {"v3", "v3.1"}:
+            if self.config.context_mode == "v3.1":
+                from ..context_v3.manifest.entry import activate
+            else:
+                from ..context_v3.entry import activate
+            return activate(session)
         from ..models.task_decomposition import DecompositionClarification
         from ..scene.initial_robot import split_initial_robot
         initial_robot, command = split_initial_robot(request.command)
+        ctx = getattr(session, "fusion_context", {})
+        queued = session.conversation_memory.goals.queued_goals if ctx.get("resume") else []
+        if ctx.get("spacing"):
+            from ..contracts.decomposition import Subtask
+            goals = session.conversation_memory.goals
+            pair = goals.placement
+            if (not pair or not goals.confirmed or not session.scene
+                    or goals.confirmed.digest != digest(session.scene)
+                    or pair.catalog_revision != getattr(session.pipeline.asset_catalog, "revision", None)):
+                raise ValueError("failure_context_candidate_snapshot_changed")
+            turn = pair.with_spacing(request.command, ctx["spacing"])
+            ctx.update(amended_turn=turn, repaired_step=1, amendment_scope=ctx["edits"][0])
+            return [Subtask(kind=turn.turn_kind, instruction=turn.instruction)]
+        if ctx.get("reselect"):
+            from ..contracts.decomposition import Subtask
+            pending = session.conversation_memory.goals.pending_selection
+            turn = pending.revise(ctx["reselect"], scene_digest=digest(session.scene) if session.scene else None,
+                                  revision=getattr(session.pipeline.asset_catalog, "revision", None))
+            ctx.update(amended_turn=turn, repaired_step=1, amendment_scope=ctx["edits"][0],
+                       pending_selection=pending.model_copy(update={"turn": turn}))
+            return [Subtask(kind=turn.turn_kind, instruction=turn.instruction)]
+        if ctx.get("keep_choice"):
+            from ..contracts.decomposition import Subtask
+            saved = session.conversation_memory.goals.bound_choice
+            # Re-planning is never permission to execute a saved proposal
+            # after changing the service from planning to simulation.
+            if (self.config.execution_enabled or not saved or not session.scene
+                    or not saved.turn.task_intent or len(saved.turn.task_intent.operations) != 1
+                    or set(saved.bindings) != {saved.turn.task_intent.operations[0].target}):
+                raise ValueError("failure_context_candidate_snapshot_changed")
+            saved.check_snapshot(digest(session.scene), getattr(session.pipeline.asset_catalog, "revision", None))
+            turn = saved.turn.model_copy(deep=True)
+            ctx.update(amended_turn=turn, repaired_step=1, amendment_scope=ctx["edits"][0],
+                       ordered_bindings={role: [key] for role, key in saved.bindings.items()})
+            return [Subtask(kind=turn.turn_kind, instruction=turn.instruction)]
+        if ctx.get("permutation"):
+            from ..contracts.decomposition import Subtask
+            saved = session.conversation_memory.goals.reorderable
+            turn, bindings = saved.permute(ctx["permutation"], request.command,
+                scene_digest=digest(session.scene) if session.scene else None,
+                revision=getattr(session.pipeline.asset_catalog, "revision", None))
+            ctx.update(amended_turn=turn, repaired_step=1, amendment_scope=ctx["edits"][0],
+                       ordered_bindings=bindings)
+            return [Subtask(kind=turn.turn_kind, instruction=turn.instruction)]
+        if ctx.get("member_priority"):
+            from ..contracts.decomposition import Subtask
+            group = session.conversation_memory.goals.shared_transfer
+            bindings = group.bindings(ctx["member_priority"], session.scene,
+                scene_digest=digest(session.scene) if session.scene else None,
+                revision=getattr(session.pipeline.asset_catalog, "revision", None))
+            if not bindings:
+                ctx["intent"] = "ask"
+                ctx.pop("member_priority")
+                question = ("Several members tie. Which should go first?" if request.language in {"en", "en-US"}
+                            else "有多个成员处在同一位置，请说明要先处理哪一个。")
+                ctx["proposal_question"] = question
+                raise _RecoveryReply({"outcome":"clarification_required", "executed":False,
+                    "reply":question, "clarification_question":question,
+                    "error":{"code":"grounding_ambiguous","message":question}})
+            ctx.update(amended_turn=group.turn, repaired_step=1, amendment_scope=ctx["edits"][0],
+                       ordered_bindings=bindings)
+            return [Subtask(kind=group.turn.turn_kind, instruction=group.turn.instruction)]
+        repaired = None
+        if ctx.get("resume") and not initial_robot:
+            from .goal_input import restore_selection
+            repaired = restore_selection(session, digest(session.scene) if getattr(session, "scene", None) else None)
+        deferred = []
         try:
-            value = session.pipeline.decompose(command or request.command, scene=session.scene,
-                                               **({"dialogue": session.dialogue, "mode_context":session.mode_context()} if isinstance(session, BrainSession) else {}),
-                                               original_instruction=request.command if initial_robot else None)
+            if repaired:
+                from ..contracts.decomposition import Subtask
+                steps = [Subtask(kind=repaired.turn_kind, instruction=repaired.instruction)]
+                if queued:
+                    # Only new text enters D. The amended action is already
+                    # bound to the pending question and has a locked route.
+                    ctx["deferred_split"] = True
+                    deferred = session.pipeline.decompose_pending(queued[0], queued[1:])
+            else:
+                if queued:
+                    value, *deferred = session.pipeline.decompose_pending(command or request.command, queued)
+                else:
+                    value = session.pipeline.decompose(command or request.command, scene=session.scene,
+                        **({"dialogue": session.dialogue, "mode_context": session.mode_context()}
+                           if isinstance(session, BrainSession) else {}),
+                        original_instruction=request.command if initial_robot else None)
+                if value is None:
+                    return None
+                steps = list(value.steps)
         except DecompositionClarification as exc:
             raise _RecoveryReply({"outcome": "clarification_required", "executed": False,
                                   "reply": str(exc), "clarification_question": str(exc),
                                   "error": {"code": "decomposition_ambiguous", "message": str(exc)}}) from exc
-        if value is None:
-            return None
-        steps = list(value.steps)
+        if ctx.get("revision_action") == "grasp_only" and any(
+                step.kind.value != "robot_task" for step in steps):
+            from ..models.failure_context import hold_question
+            from .goal_input import _question
+            raise _RecoveryReply(_question("context_action_ambiguous",
+                hold_question(getattr(request, "language", None) in {"en", "en-US"})))
+        if ("continued_domain" in ctx and ctx["continued_domain"] != "robot_task"
+                and any(step.kind.value == "robot_task" for step in steps)):
+            # A language expansion may recover arguments but cannot grant
+            # physical actuation to the continuation of a non-robot goal.
+            text = ("Do you mean to edit the scene or have the robot act?"
+                    if getattr(request, "language", None) in {"en", "en-US"} else
+                    "请确认是修改场景，还是让机械臂操作？")
+            raise _RecoveryReply({"outcome": "clarification_required", "executed": False,
+                                  "reply": text, "clarification_question": text,
+                                  "error": {"code": "context_action_ambiguous", "message": text}})
+        if ctx.get("resume"):
+            from ..models.fusion_domains import validate_resume
+            memory = session.conversation_memory
+            steps = validate_resume(steps, memory.active_failure_chain, ctx)
+            for addition in deferred:
+                ctx.setdefault("segment_starts", []).append(len(steps))
+                steps.extend(addition.steps)
+                ctx["consumed_queue"] = True
         if initial_robot:
             steps[0] = steps[0].model_copy(update={"instruction": f"使用 {initial_robot} " + steps[0].instruction})
         return steps
@@ -1129,6 +1489,7 @@ class AgentService:
         the clips leave only once the lease does, so the caller keeps them.
         """
         from .camera_policy import choose_camera
+        receipts_start=len(platform.receipts)
         prepared_kwargs = {"prepared_turn": prepared_turn} if prepared_turn is not None else {}
         turn_started = time.perf_counter()
         report = self.app.handle(instruction, session_id=request.sessionID, origin="internal_step",
@@ -1158,6 +1519,11 @@ class AgentService:
         # the browser is showing, so a stale document would execute a plan for
         # objects that are no longer there.
         trajs = []
+        if getattr(session, "fusion_context", None) is not None:
+            session.fusion_context["predictions"].append({
+                "request_id": report.request_id, "goal": instruction,
+                "route": expected_turn_kind, "planned_commands": (result.get("plan") or {}).get("commands", []),
+                "outcome_before_dispatch": result["outcome"]})
         if result["outcome"] == "plan_ready" and "commands" in report.artifacts:
             if result.get("plan", {}).get("schema_version") == "4.1":
                 result["execution_unavailable_reason"] = "dual_arm_sequence_live_adapter_unavailable"
@@ -1189,7 +1555,39 @@ class AgentService:
                           execution_capability=session.execution_capability)
         result["sceneDigest"] = digest(session.scene) if session.scene else None
         result["commitReceipts"] = list(platform.receipts)
+        # The unresolved proposal belongs to GoalMemory. Sending it again
+        # as accomplished history after a revision can turn a prerequisite
+        # into an imagined fact (or reintroduce a cancelled object).
+        if (getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
+                and not result.get("error") and (result.get("outcome") in {"scene_updated","answered",
+                    "robot_configured"} or result.get("executed") is True)):
+            history = session.dialogue.accepted_utterances
+            session.dialogue.accepted_utterances = [*history, instruction][-session.conversation_memory.max_recent_turns:]
+        if getattr(session, "fusion_context", {}).get("cd"):
+            from ..context_v3.journal import finish
+            finish(session, result, request_id=report.request_id, receipts=platform.receipts[receipts_start:])
         return report, result, trajs
+
+    @staticmethod
+    def _stopped_preparation(session, platform, request, identifier, error):
+        """A dependency failed before starting this step. Keep all prior receipts."""
+        from ..context_v3.journal import finish
+
+        code = str(error).partition(":")[0]
+        message = ("前一步没有提供这一步需要的对象或结果，本步骤未执行。"
+                   if code == "context_step_result_unavailable" else "本步骤的引用或参数未通过核验，未执行。")
+        result = dict(taskID=identifier, sessionID=request.sessionID, outcome="failed", executed=False,
+                      reply=message, error={"code": code, "message": message,
+                                          "details": {"diagnostic_id": f"task-{identifier}"}},
+                      scene_commit_status="unchanged", commitReceipts=list(platform.receipts))
+        if session.scene is not None:
+            world = session.scene
+            result.update(scene_id=world.scene_id, scene_version=world.scene_version,
+                          scene_sub_version=world.scene_sub_version, sceneDigest=digest(world),
+                          camera_id=session.camera_id)
+        # This step produced no Control request, effects, or platform receipts.
+        finish(session, result)
+        return result
 
     @timed("web.composite", component="brain.web")
     def _run_steps(self, session, platform, request, identifier, steps, *, prepared_turns=None,
@@ -1205,8 +1603,15 @@ class AgentService:
         """
         from ..session.conversation_memory import StepLedgerEntry
         from ..models.task_decomposition import execution_segments
-        if prepared_turns is None:
-            steps, segment_sources = execution_segments(steps)
+        cd = getattr(session, "fusion_context", {}).get("cd")
+        if cd is not None:
+            segment_sources = [s.clauses for s in cd.segments]
+        elif prepared_turns is None:
+            frozen = getattr(session, "fusion_context", {}).get("repaired_step", 1) - 1
+            boundaries = getattr(session, "fusion_context", {}).get("segment_starts", ())
+            tail, sources = execution_segments(steps[frozen:], starts=(pos - frozen for pos in boundaries))
+            segment_sources = [[s.instruction] for s in steps[:frozen]] + sources
+            steps = list(steps[:frozen]) + tail
         else:
             if len(steps) != len(prepared_turns) or any(
                     s.instruction != t.instruction or s.kind != t.turn_kind
@@ -1216,6 +1621,12 @@ class AgentService:
         all_steps = list(steps)
         results, records, trajs = [], [], []
         prior_ledger = []
+        if cd is not None and cd.prefix:
+            from ..contracts.decomposition import Subtask
+            prior_ledger = cd.prefix
+            all_steps = [Subtask(instruction=r.instruction, kind=r.route_hint)
+                         for r in prior_ledger] + all_steps
+            segment_sources = [r.source_clauses for r in prior_ledger] + segment_sources
         chain = getattr(session, "conversation_memory", None)
         chain = chain.active_failure_chain if chain is not None else None
         if getattr(session, "last_recovery_evidence", None) and chain is not None:
@@ -1251,6 +1662,7 @@ class AgentService:
         # leaves an inspectable ledger instead of an unexplained partial turn.
         session.pending_step_ledger = [item.model_copy(deep=True) for item in prior_ledger] + [StepLedgerEntry(
             step_id=f"step-{index}", original_step_index=index,
+            source_clauses=list(segment_sources[index - 1]) if getattr(session, "fusion_context", None) else [],
             instruction=step.instruction, route_hint=step.kind.value, status="planned")
             for index, step in enumerate(steps_to_run, start=skip_count + 1)]
         if prepared_turns is not None:
@@ -1276,7 +1688,8 @@ class AgentService:
                              else "rejected" if record["outcome"] == "failed"
                              else "plan_ready_unexecuted" if record["outcome"] == "plan_ready"
                              else "not_run")
-            ledger.request_ids.append(report.request_id)
+            if report is not None:
+                ledger.request_ids.append(report.request_id)
             ledger.attempts.append({"attempt": attempts, "outcome": record["outcome"],
                                     "executed": record["executed"], "error": result.get("error")})
             ledger.receipts.extend(receipts)
@@ -1290,6 +1703,8 @@ class AgentService:
             self.app._save_session(request.sessionID)
 
         for index, step in enumerate(steps_to_run, start=skip_count + 1):
+            if getattr(session, "fusion_context", {}).get("repaired_step"):
+                session.fusion_context["after_repaired_step"] = index > session.fusion_context["repaired_step"]
             ledger = session.pending_step_ledger[index - 1]
             ledger.status = "processing"
             if session.scene is not None:
@@ -1304,11 +1719,40 @@ class AgentService:
             expected_kind = step.kind.value
             prepared_kwargs = ({"prepared_turn": prepared_turns[index - 1]}
                                if prepared_turns is not None else {})
-            with span("web.step_attempt", source="web/service.py:AgentService._run_steps", step_index=index, attempt=1):
-                report, result, step_trajs = self._run_step(session, platform, request, identifier, step.instruction,
-                                                           expected_turn_kind=expected_kind, **prepared_kwargs)
-            attempts = 1
-            while (attempts < self.MAX_STEP_ATTEMPTS and len(platform.receipts) == receipts_before
+            repair = getattr(session, "fusion_context", {})
+            if getattr(session, "fusion_context", None) is not None:
+                # Only a new, confirmed step in this message can supply an
+                # implicit subject. Do not carry one across a queued message.
+                repair.pop("immediate_predecessor", None)
+                if (index > skip_count + 1 and records and expected_kind in {"scene_edit", "scene_query"}
+                        and index - 1 not in repair.get("segment_starts", ())
+                        and records[-1].get("outcome") in {"scene_updated", "simulation_completed"}):
+                    repair["immediate_predecessor"] = records[-1].get("request_id")
+            preparation_error = None
+            if cd is not None:
+                try:
+                    prepared_kwargs["prepared_turn"] = cd.start(session, index)
+                except ValueError as exc:
+                    from ..context_v3.manifest.runtime import Run as ManifestRun
+                    # Never catch the gateway, app.handle or dispatch here. Their
+                    # uncertainty fences are handled by the outer transaction.
+                    if (not isinstance(cd, ManifestRun) or not cd.current or cd.current.index != index - skip_count
+                            or session.sync_state != "synchronized" or platform.lease_uncertain
+                            or len(platform.receipts) != receipts_before
+                            or not str(exc).startswith(("context_", "dialogue_reference_"))):
+                        raise
+                    preparation_error = exc
+            elif index == repair.get("repaired_step") and repair.get("amended_turn"):
+                prepared_kwargs["prepared_turn"] = repair["amended_turn"]
+            if preparation_error is not None:
+                attempts, report, step_trajs = 0, None, []
+                result = self._stopped_preparation(session, platform, request, identifier, preparation_error)
+            else:
+                with span("web.step_attempt", source="web/service.py:AgentService._run_steps", step_index=index, attempt=1):
+                    report, result, step_trajs = self._run_step(session, platform, request, identifier, step.instruction,
+                                                               expected_turn_kind=expected_kind, **prepared_kwargs)
+                attempts = 1
+            while (0 < attempts < self.MAX_STEP_ATTEMPTS and len(platform.receipts) == receipts_before
                    and (result.get("error") or {}).get("code") in self.RETRYABLE_EXECUTION_CODES
                    and self._retry_allowed(result)):
                 attempts += 1
@@ -1317,6 +1761,7 @@ class AgentService:
                     report, result, step_trajs = self._run_step(session, platform, request, identifier, step.instruction,
                                                                expected_turn_kind=expected_kind, **prepared_kwargs)
             trajs += step_trajs
+            repair.pop("immediate_predecessor", None)
             results.append(result)
             record = {"step": index, "segment_id": f"segment-{index}",
                       "source_instructions": segment_sources[index - 1],
@@ -1324,7 +1769,7 @@ class AgentService:
                       "robot_mode": result.get("robot_mode"),
                       "kind": getattr(getattr(report, "turn_kind", None), "value", getattr(report, "turn_kind", None)) or step.kind.value,
                       "decomposition_kind": step.kind.value, "instruction": step.instruction,
-                      "request_id": report.request_id, "outcome": result["outcome"],
+                      "request_id": report.request_id if report is not None else None, "outcome": result["outcome"],
                       "attempts": attempts,
                       "executed": bool(result.get("executed")), "verdict": self.verdict(result),
                       # A rejected receipt is the gateway saying "nothing landed", so it must not
@@ -1332,6 +1777,10 @@ class AgentService:
                       "commits": sum(1 for item in platform.receipts[receipts_before:]
                                      if item.get("status") == "committed"),
                       "artifacts": sorted(result.get("_artifact_paths") or {})}
+            # A later edit can change the answer. Preserve the reply read
+            # against this step's scene, not a query of the eventual scene.
+            if record["kind"] == "scene_query" and record["outcome"] == "answered" and result.get("reply"):
+                record["answer"] = result["reply"]
             if attempts > 1:
                 record["verdict"] += f"、第 {attempts} 次尝试"
             if record["outcome"] in {"clarification_required", "failed"}:
@@ -1339,7 +1788,8 @@ class AgentService:
                 checkpoint_step(ledger, record, report, result, attempts, platform.receipts[receipts_before:])
                 records.append(record)
                 break
-            if record["outcome"] == "plan_ready" and index < len(all_steps):
+            if record["outcome"] == "plan_ready" and (
+                    index < len(all_steps) or getattr(session, "fusion_context", None) is not None):
                 # An exported plan is a claim on the arm and on the scene version it
                 # was derived from; committing a later step would invalidate the export
                 # the user was shown without anything ever running it.  So the walk
@@ -1360,10 +1810,11 @@ class AgentService:
                 checkpoint_step(ledger, record, report, result, attempts, platform.receipts[receipts_before:])
                 records.append(record)
                 break
-            if index < len(all_steps) and result.get("executed") and execution.get("holding_object"):
-                # A run that ends with the gripper occupied has no follow-up: the rebuild
-                # starts with empty fingers, so the held object would be in two places at
-                # once.  Single-step turns keep today's behavior; only the chain stops.
+            if (index < len(all_steps) and result.get("executed")
+                    and execution.get("holding_object") is not None
+                    and not self._can_continue_grasp(session, execution)):
+                # An occupied hand without a restorable grasp cannot be
+                # reconstructed by starting the next simulator empty-handed.
                 record["state"] = "stopped"
                 record["stop_reason"] = "arm_still_holding"
                 checkpoint_step(ledger, record, report, result, attempts, platform.receipts[receipts_before:])
@@ -1380,6 +1831,14 @@ class AgentService:
             session.pending_step_ledger[index - 1].status = "not_run"
         self.app._save_session(request.sessionID)
         result = self.composite_result(records, results, all_steps)
+        if (getattr(session, "fusion_context", {}).get("cd")
+                and result.get("scene_commit_status") == "unchanged"):
+            # A query or a clarification at the end describes just that
+            # step. The turn still published the confirmed prefix. Use the
+            # current request's receipts, never a reused ledger entry.
+            committed = [r for r in platform.receipts if r.get("status") == "committed"]
+            if committed and committed[-1].get("sceneDigest") == digest(session.scene):
+                result["scene_commit_status"] = "committed"
         if understanding_evidence is not None:
             metrics = result.setdefault("metrics", {})
             metrics["composite_understanding"] = understanding_evidence
@@ -1421,6 +1880,21 @@ class AgentService:
         session.composite_turn_records.append(audit.model_dump(mode="json"))
         self.app._save_session(request.sessionID)
         return result, trajs
+
+    @staticmethod
+    def _can_continue_grasp(session, execution):
+        if (getattr(session, "fusion_context", None) is None
+                or session.sync_state != "synchronized"
+                or session.pending_execution_request
+                or execution.get("writeback_status") != "committed"
+                or execution.get("holding_object") != session.holding_object):
+            return False
+        from ..session.execution_checkpoint import verified_grasp
+        try:
+            checkpoint = verified_grasp(session)
+        except (KeyError, TypeError, ValueError):
+            return False
+        return bool(checkpoint and checkpoint["source_request_id"] == execution.get("request_id"))
 
     @staticmethod
     def _retry_allowed(result):
@@ -1465,13 +1939,13 @@ class AgentService:
         parts = [f"共 {len(steps)} 步，已完成 {len(done)} 步"]
         if done:
             parts.append("：" + "".join(
-                f"{self._step_mark(record['step'])}{record['instruction']}（{record['verdict']}）"
+                f"{self._step_mark(record['step'])}{record['instruction']}（{record.get('answer') or record['verdict']}）"
                 for record in done) + "。")
         if stopped is not None:
             index = stopped["step"]
             if stopped.get("stop_reason") == "plan_not_executed":
-                parts.append(f"第 {index} 步「{stopped['instruction']}」只生成了计划、尚未执行，"
-                             f"后续步骤需要机器人空闲后再说。")
+                wait = "，后续步骤需要机器人空闲后再说" if index < len(steps) else ""
+                parts.append(f"第 {index} 步「{stopped['instruction']}」只生成了计划、尚未执行{wait}。")
             elif stopped.get("stop_reason") == "execution_writeback_missing":
                 parts.append(f"第 {index} 步「{stopped['instruction']}」执行完成，但控制端没有报告任何"
                              f"物体的新位姿，场景无法据此更新，后续步骤需要机器人重新执行后再说。")
@@ -1513,10 +1987,14 @@ class AgentService:
                 artifacts[entry["name"]] = entry["url"]
         result["_artifact_paths"] = paths
         result["artifacts"] = [{"name": name, "url": artifacts[name]} for name in artifacts]
-        for item in results:
-            for key in ("plan", "planSummary", "clarification_question"):
-                if item.get(key) is not None:
-                    result.setdefault(key, item[key])
+        # Artifacts above refer to the newest output of each kind. Keep
+        # plan/summary from that same segment when a trailing query or edit
+        # has no plan of its own.
+        latest_plan = next((item for item in reversed(results) if item.get("plan")), None)
+        if latest_plan is not None:
+            for key in ("plan", "planSummary"):
+                if key in latest_plan:
+                    result[key] = latest_plan[key]
         metrics = result.get("metrics")
         metrics = dict(metrics) if isinstance(metrics, dict) else {}
         metrics.update(subtasks=len(steps), steps=records)
@@ -1820,10 +2298,7 @@ class AgentService:
             mode_trace = (report.metrics.get("planner_trace") or {}).get("robot_mode") or {}
             if not mode_trace.get("locked"):
                 result.update(outcome="scene_updated", failure_class="capability_unsupported")
-        if isinstance(result.get("error"), dict) and result["error"].get("code") in {
-                "web_platform_profile_unsupported", "capability_unsupported", "robot_profile_not_registered",
-                "robot_setup_profile_not_registered", "dual_planner_capability_unsupported",
-                "dual_recipe_capability_unsupported", "control_dual_arm_not_ready"}:
+        if isinstance(result.get("error"), dict) and result["error"].get("code") in _UNSUPPORTED_CAPABILITIES:
             result.update(outcome="failed", failure_class="capability_unsupported", terminal=True)
         result["artifacts"] = [{"name": name, "url": f"/tasks/{identifier}/artifacts/{quote(name)}"}
                                for name in report.artifacts
@@ -1914,6 +2389,9 @@ class AgentService:
         if active:
             status["browser_id"] = active["browser"]
         legs = [self._probe_model, self._probe_assets, self._probe_control]
+        router = getattr(getattr(self.app, "provider", None), "fusion_router", None)
+        if router is not None:
+            legs.append(lambda: self._probe_decision(router))
         if active:
             legs.append(lambda: self._probe_browser(active["browser"]))
         with ThreadPoolExecutor(max_workers=len(legs)) as pool:
@@ -1950,6 +2428,20 @@ class AgentService:
         if missing:
             return {"control_status": "unavailable", "control_reason": "missing_runtime_paths:" + ",".join(missing)}
         return {"control_status": "ready", "control_reason": "configured_scene_arms"}
+
+    def _probe_decision(self, router):
+        """Read the isolated classifier's advertised identity, without sending a prompt."""
+        try:
+            response = self.probe_client.get(router.url + "/models")
+            response.raise_for_status()
+            found = any(m.get("id") == router.name for m in response.json()["data"])
+            state = "ready" if found else "model_not_found"
+        except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+            state = "unavailable"
+        info = {"model": router.name, "status": state}
+        if head := getattr(router, "readout", None):
+            info.update(mode="readout", readout_sha256=head.sha)
+        return {"decision_router": info}
 
     def _probe_model(self):
         client = self.probe_client
@@ -2101,15 +2593,17 @@ def create_http_app(service):
         except (ValueError, ValidationError, LookupError) as exc:
             text = str(exc)
             code = text.split(":", 1)[0]
-            status = 404 if code in {"task_not_found","session_not_found","artifact_not_found"} else 422 if code in {
-                "web_platform_profile_unsupported", "capability_unsupported", "robot_profile_not_registered",
-                "robot_setup_profile_not_registered", "dual_planner_capability_unsupported",
-                "dual_recipe_capability_unsupported", "control_dual_arm_not_ready", "robot_joint_inventory_missing"} else 409 if code in {
-                "task_busy","idempotency_conflict","session_browser_not_active","session_reconciliation_required"} else 400
+            if code in {"task_not_found", "session_not_found", "artifact_not_found"}:
+                status = 404
+            elif code in _UNSUPPORTED_CAPABILITIES or code == "robot_joint_inventory_missing":
+                status = 422
+            elif code in {"task_busy", "idempotency_conflict", "session_browser_not_active",
+                          "session_reconciliation_required"}:
+                status = 409
+            else:
+                status = 400
             payload = {"error": {"code": code, "message": text}}
-            if code in {"web_platform_profile_unsupported", "capability_unsupported", "robot_profile_not_registered",
-                        "robot_setup_profile_not_registered", "dual_planner_capability_unsupported",
-                        "dual_recipe_capability_unsupported", "control_dual_arm_not_ready"}:
+            if code in _UNSUPPORTED_CAPABILITIES:
                 # A scene may be perfectly valid for display while the
                 # current Brain profile cannot plan or execute robot tasks.
                 # Keep the precise legacy error code, but expose the stable
@@ -2171,7 +2665,7 @@ def create_http_app(service):
                                           "terminal": existing["terminal"], "code": 0})
             session = service._bind(value.sessionID)
             service.validate_scene(value.scene, session)
-            record, fresh = service.tasks.submit(value)
+            record, fresh = service.tasks.submit(value, turn_locale=getattr(service.config, "context_mode", "v2") in {"v3", "v3.1"})
             if fresh:
                 service.tasks.update(record["id"], "已进入队列", terminal=False)
                 trace = current_trace()

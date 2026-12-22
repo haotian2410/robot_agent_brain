@@ -279,6 +279,10 @@ def test_other_noun_cannot_apply_exclusion_to_an_unrelated_subject():
     ('让它们一前一后排成一列','y',True),
     ('把两个杯子一左一右地摆成一行','x',True),
     ('请找出一前一后的两个杯子',None,False),
+    ('最后只将两根铅笔摆在本子后面，从右到左排一行','x',True),
+    ('把左侧的杯子从前到后排列到盘子右侧','y',False),
+    ('让最后面的两个箱子排在桌面左侧，从左到右','x',False),
+    ('Arrange the leftmost cubes in a row behind the tray from left to right','x',False),
 ])
 def test_ordering_axis_is_not_member_selection(text,axis,order_only):
     from robot_agent_brain.semantics.layout_membership import ordering_evidence

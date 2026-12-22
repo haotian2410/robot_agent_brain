@@ -38,6 +38,33 @@ def test_composite_artifact_scope_allows_recorded_child_not_other_task(tmp_path)
     assert not task_artifact_is_scoped(tmp_path/'first/private.json',tmp_path,result)
 
 
+def test_clarification_after_routing_proves_unchanged_browser_frame(tmp_path, monkeypatch):
+    from robot_agent_brain.models.task_decomposition import DecompositionClarification
+
+    def clarify(*args, **kwargs):
+        raise DecompositionClarification("请补充明确的动作。")
+
+    service, browser = configured(tmp_path)
+    try:
+        service.app.provider.fusion_router = True
+        sid = service.activate(SessionRequest(browserID="b"))["sessionID"]
+        session = service._bind(sid)
+        service.app.accept_browser_scene(sid, browser.scene)
+        original = digest(browser.scene)
+        monkeypatch.setattr(session.pipeline, "decompose", clarify)
+        record, _ = service.tasks.submit(StartTask(command="那一个", scene=browser.scene,
+            sceneDigest=original, sessionID=sid, browserID="b", clientRequestID="clarify"))
+        service.execute(record["id"])
+        result = service.tasks.get(record["id"])["result"]
+        assert result["outcome"] == "clarification_required", result
+        assert result["error"]["code"] == "decomposition_ambiguous"
+        assert result["sceneDigest"] == digest(browser.scene) == original
+        assert result["commitReceipts"] == []
+        assert ("POST", "/commitWorld") not in browser.calls
+    finally:
+        service.tasks.close()
+
+
 def test_plan_ready_unexecuted_is_not_a_failure_chain(tmp_path):
     service,browser=configured(tmp_path)
     sid=service.activate(SessionRequest(browserID="b"))["sessionID"]

@@ -38,6 +38,7 @@ class SpatialRelationType(StrEnum):
     BACKMOST = "backmost"
     HIGHEST = "highest"
     LOWEST = "lowest"
+    MIDDLE = "middle"
     NEAREST = "nearest"
     FARTHEST = "farthest"
     INSIDE = "inside"
@@ -61,10 +62,19 @@ HALF_SPATIAL_RELATIONS = frozenset({
 EXTREME_SPATIAL_RELATIONS = frozenset({
     SpatialRelationType.LEFTMOST, SpatialRelationType.RIGHTMOST, SpatialRelationType.FRONTMOST,
     SpatialRelationType.BACKMOST, SpatialRelationType.HIGHEST, SpatialRelationType.LOWEST,
+    SpatialRelationType.MIDDLE,
 })
 UNARY_SPATIAL_RELATIONS = HALF_SPATIAL_RELATIONS | EXTREME_SPATIAL_RELATIONS
 BINARY_SPATIAL_RELATIONS = frozenset(
     item for item in SpatialRelationType if item not in UNARY_SPATIAL_RELATIONS)
+
+# A landing names a location, never a ranking among candidates. Keep
+# comparative terms in the selection vocabulary and historical aliases in
+# the control adapter. New plans use the same names as edit and query.
+DIRECTIONAL_LANDINGS = tuple(sorted({
+    item.value for item in BINARY_SPATIAL_RELATIONS
+    if item not in {"nearest", "farthest", "near", "on", "inside"}
+}))
 
 
 class SpatialRelation(BaseModel):

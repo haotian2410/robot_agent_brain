@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import lru_cache
 import json
 import re
 
@@ -200,7 +201,9 @@ def _edit_schema(base):
     return {"anyOf": branches}
 
 
-def compact_schema(*, layout_evidence=None):
+@lru_cache(maxsize=1)
+def _compact_template():
+    """Only the invariant grammar. Never return this mutable value to callers."""
     schema = _schema(_base())
     # This is an opaque Scene property dictionary, not an entity's color
     # selector. Keep the public key intact and reject accidental aliasing.
@@ -242,9 +245,20 @@ def compact_schema(*, layout_evidence=None):
     fields["q"] = {"type": "string", "minLength": 1}
     variants.append({"type": "object", "properties": fields,
                      "required": ["v", "s", "k", "q"], "additionalProperties": False})
-    from .request_schema import constrain_layout_count_bounds
-    constrain_layout_count_bounds(schema, compact=True, layout_evidence=layout_evidence)
     return {"anyOf": variants, "$defs": schema["$defs"]}
+
+
+def compact_schema(*, layout_evidence=None):
+    from .request_schema import constrain_layout_count_bounds
+    schema = deepcopy(_compact_template())
+    constrain_layout_count_bounds(schema, compact=True, layout_evidence=layout_evidence)
+    return schema
+
+
+@lru_cache(maxsize=1)
+def _codec_root():
+    # _walk only reads this map. It never includes a request or catalog.
+    return _base(strict_layout=False)
 
 
 def _walk(value, node, root, *, encode):
@@ -287,13 +301,23 @@ def encode(value):
         for operation in value.get("operations", []):
             operation.setdefault("depends_on", [])
     value["protocol_version"] = VERSION
-    root = _base(strict_layout=False)
+    root = _codec_root()
     return _walk(value, root, root, encode=True)
 
 
 def decode(value):
-    Draft202012Validator(compact_schema()).validate(value)
-    root = _base(strict_layout=False)
+    """Historical and offline wire files do not have a request-specific grammar."""
+    return _decode_wire(value, compact_schema())
+
+
+def _decode_wire(value, schema, *, projection=None):
+    """Validate the exact grammar once, then walk the common field map."""
+    Draft202012Validator(schema).validate(value)
+    # New wire adapters operate only on values that passed their own
+    # exact, closed grammar. Never adapt first and validate afterwards.
+    if projection is not None:
+        value = projection(value)
+    root = _codec_root()
     canonical = _walk(value, root, root, encode=False)
     canonical["protocol_version"] = "task_understanding.v3.1"
     edit = canonical.get("scene_edit") or {}
@@ -328,6 +352,12 @@ def compact_prompt(prompt):
         '编辑属性 p 内部不缩写，add/改色写 p={"color":"blue"}，不能写 p.cl。\n'
     )
     body = prompt[:start] + prompt[end:]
+    body = compact_text(body)
+    return _compact_instructions(header, body)
+
+
+def compact_text(body):
+    """Render shared rules in the wire dialect without adding cross-domain examples."""
     body = body.replace("未指定型号时 initial_robot_asset=null", "未指定型号时省略 initial_robot_asset")
     body = body.replace("`posture` 是每个场景操作的必填字段", "`posture` 仅在 orient 操作必填")
     body = body.replace("其他操作写 `posture=null`", "其他操作省略 posture")
@@ -371,6 +401,10 @@ def compact_prompt(prompt):
             return word
         return FIELDS.get(word, word)
     body = re.sub(pattern, token, body, flags=re.S)
+    return body
+
+
+def _compact_instructions(header, body):
     # Enum names can also name payload fields; an explicit generated table
     # disambiguates these few prose references without changing semantic values.
     table = json.dumps(FIELDS, ensure_ascii=False, separators=(",", ":"))

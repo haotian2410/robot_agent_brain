@@ -2,6 +2,9 @@
 import hashlib
 import json
 import re
+import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from ..perf_trace import timed, span
 
@@ -9,6 +12,72 @@ from .ols_index import index_by_id
 from ..contracts.asset_library import AssetGeometry, BrainAssetView, geometry_from_ols_aabb
 from ..contracts.asset_catalog import AssetCatalogSnapshot, CatalogAsset, CatalogScene
 from ..scene.colors import color_tags
+
+
+_task_trees: ContextVar[dict | None] = ContextVar("ols_verified_task_trees", default=None)
+
+
+@contextmanager
+def task_asset_validation():
+    """One verification scope per incoming task, never per process or session.
+
+    Only use the shortcut on Linux, where inode change time is available
+    separately from the user-controlled modification time. Other systems and
+    out-of-band probes continue to read every byte on every refresh.
+    """
+    token = _task_trees.set({} if sys.platform.startswith("linux") else None)
+    try:
+        yield
+    finally:
+        _task_trees.reset(token)
+
+
+def _asset_files(root):
+    excluded = {".git", ".hg", ".svn"}
+    return sorted(item for item in root.rglob("*")
+                  if not excluded.intersection(item.parts) and item.is_file())
+
+
+def _file_states(files):
+    # Include paths for moves, inode for atomic replacement and ctime for
+    # same-size writes followed by an explicit restoration of the old mtime.
+    return tuple((item, st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                 for item in files for st in (item.stat(),))
+
+
+def _tree_sha256(root, files):
+    digest = hashlib.sha256()
+    total = 0
+    for item in files:
+        digest.update(item.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        with item.open("rb") as handle:
+            while data := handle.read(1024 * 1024):
+                digest.update(data)
+                total += len(data)
+        digest.update(b"\0")
+    return digest.hexdigest(), total
+
+
+def _verified_tree(root, expected, timing):
+    """Verify the same catalog at each step, including the cache's own claim."""
+    scope = _task_trees.get()
+    files = _asset_files(root)
+    states = _file_states(files) if scope is not None else None
+    previous = scope.get(root) if scope is not None else None
+    reuse = previous is not None and previous[0] == states
+    if reuse:
+        actual, total = previous[1], 0
+    else:
+        actual, total = _tree_sha256(root, files)
+    if timing is not None:
+        timing.annotate(file_count=len(files), total_bytes=total, task_reuse=reuse)
+    if actual != expected:
+        raise ValueError("asset_geometry_cache_tree_mismatch")
+    if scope is not None and not reuse:
+        if (previous is not None and previous[1] != actual) or states != _file_states(_asset_files(root)):
+            # Do not combine two valid but different asset releases mid-goal.
+            raise ValueError("asset_catalog_changed_during_task")
+        scope[root] = states, actual
 
 
 class FinalModelsLibraryAdapter:
@@ -75,7 +144,10 @@ class FinalModelsLibraryAdapter:
                 passive_mechanism = kind == "model" and "robot_driver" in data
                 if passive_mechanism:
                     self._passive_mechanism_keys.add(key)
-                display_name_chinese = semantic.get("object_name_Chinese")
+                # Localised display labels are matching evidence, never primary
+                # keys. Keep the library object_name and metadata reference.
+                display_name_chinese = semantic.get("object_name_zh-CN") or semantic.get("object_name_Chinese")
+                display_name_english = semantic.get("object_name_en-US")
                 can_place = semantic.get("can_place", True)
                 placement_quat_raw = data.get("geometric_properties", {}).get("placement_quaternion_xyzw")
                 no_display = index.get("no_display", {}).get(str(identifier), False)
@@ -83,6 +155,7 @@ class FinalModelsLibraryAdapter:
                     **geometry.model_dump(), library_asset_id=identifier,
                     metadata_ref=f"{self.prefix}{identifier}", semantic_name=name,
                     metadata_path=str(metadata), asset_type=kind,
+                    is_table=kind == "model" and semantic.get("is_table") is True,
                     tags=tags, color_tags=color_tags(tags), scalable=semantic.get("scalable"),
                     scale_range=data.get("physical_properties", {}).get("scale"),
                     category=(categories.get(key) or categories.get(str(identifier))
@@ -90,6 +163,7 @@ class FinalModelsLibraryAdapter:
                     physical_properties=data.get("physical_properties", {}),
                     grasp_properties=data.get("grasp_properties", {}),
                     display_name_chinese=display_name_chinese,
+                    display_name_english=display_name_english,
                     can_place=can_place,
                     placement_quaternion_xyzw=placement_quat_raw,
                     no_display=no_display,
@@ -152,6 +226,8 @@ class FinalModelsLibraryAdapter:
         """
         version_path = self.root / "VERSION.txt"
         if not version_path.is_file():
+            if self.root in (_task_trees.get() or {}):
+                raise ValueError("asset_catalog_changed_during_task")
             return
         # OLS metadata is authoritative and is sufficient on its own.  A
         # cache is optional; when present it is checked as a derived artifact.
@@ -165,23 +241,8 @@ class FinalModelsLibraryAdapter:
         resource_version = version_path.read_text(encoding="utf-8").splitlines()[0].strip()
         if metadata.get("resource_version") != resource_version:
             raise ValueError("asset_geometry_cache_version_mismatch")
-        digest = hashlib.sha256()
-        excluded = {".git", ".hg", ".svn"}
         with span("ols.cache_hash.files", source="adapters/final_models_library.py:_validate_cache_metadata") as timing:
-            file_count = total_bytes = 0
-            for item in sorted(path for path in self.root.rglob("*")
-                               if path.is_file() and not excluded.intersection(path.parts)):
-                relative = item.relative_to(self.root).as_posix().encode("utf-8")
-                digest.update(relative + b"\0")
-                content = item.read_bytes()
-                digest.update(content)
-                digest.update(b"\0")
-                file_count += 1
-                total_bytes += len(content)
-            if timing is not None:
-                timing.annotate(file_count=file_count, total_bytes=total_bytes)
-        if metadata.get("asset_tree_sha256") != digest.hexdigest():
-            raise ValueError("asset_geometry_cache_tree_mismatch")
+            _verified_tree(self.root, metadata.get("asset_tree_sha256"), timing)
 
     def resolve(self, metadata_ref, asset_type=None):
         match = re.fullmatch(re.escape(self.prefix) + r"(0|[1-9][0-9]*)", metadata_ref or "")
@@ -254,7 +315,8 @@ class FinalModelsLibraryAdapter:
             passive_mechanism = f"{view.asset_type}:{view.library_asset_id}" in self._passive_mechanism_keys
             item = CatalogAsset(
                 asset_key=f"{view.asset_type}:{view.library_asset_id}", name=view.semantic_name,
-                display_name=view.semantic_name, display_name_chinese=view.display_name_chinese,
+                display_name=view.display_name_english or view.semantic_name,
+                display_name_chinese=view.display_name_chinese,
                 aliases=aliases_for_name,
                 tags=tuple(view.tags), category=view.category, asset_type=view.asset_type,
                 metadata_ref=view.metadata_ref,

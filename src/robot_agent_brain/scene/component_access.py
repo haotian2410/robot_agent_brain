@@ -1,5 +1,16 @@
 """Read-only typed component access; retains one canonical Scene object."""
+import math
+
 from ..contracts.scene import COMPONENT_PROPERTIES
+
+
+def measured_open(current, limits):
+    """Tri-state evidence for a joint with its closed stop at zero."""
+    if (current is None or not limits or len(limits) != 2 or 0.0 not in limits
+            or not all(math.isfinite(q) for q in (*limits, current))
+            or limits[0] >= limits[1] or not limits[0] <= current <= limits[1]):
+        return None
+    return not math.isclose(current, 0., abs_tol=1e-5)
 
 
 class SceneIndex:
@@ -21,8 +32,15 @@ class SceneIndex:
         if component is None:
             return None
         model = COMPONENT_PROPERTIES[component_type]
+        # A passive driver can also carry embedded OLS attachment metadata.
+        # Validate the known fields in the typed view, otherwise an extra
+        # key bypasses the validator that flattens grouped joint sequences.
+        # Keep every extension verbatim on the original SceneComponent.
+        properties = component.properties
+        if component_type == "RobotDriver":
+            properties = {k: v for k, v in properties.items() if k in model.model_fields}
         try:
-            return model.model_validate(component.properties)
+            return model.model_validate(properties)
         except Exception:
             # Web Scene v1 is intentionally lossless and permissive.  Keep
             # malformed/unknown fields in the raw component while exposing a

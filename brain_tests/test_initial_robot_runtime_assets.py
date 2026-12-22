@@ -28,7 +28,9 @@ def test_initial_arm_bootstrap_keeps_default_accessories(tmp_path, name, form):
             return BrainTurn(status='accepted', turn_kind='robot_task', instruction=request.instruction,
                 task_intent=TaskIntent(instruction=request.instruction, entities=[
                     TaskEntity(entity_id='a', semantic_name='apple', category='fruit'),
-                    TaskEntity(entity_id='b', semantic_name='basket', category='container', tags=['带提手'])],
+                    # No style is requested. The handled variant in older
+                    # fixtures is now hidden by the current OLS manifest.
+                    TaskEntity(entity_id='b', semantic_name='basket', category='container')],
                     operations=[Operation(operation_id='op-1', task_type='pick_and_place', source='a',
                         destination='b', placement_target={'kind': 'container_interior', 'reference': 'b'})]))
     config = BrainConfig.load(path).model_copy(update={'vision': False, 'planner': 'recipe',
@@ -49,6 +51,11 @@ def test_initial_arm_bootstrap_keeps_default_accessories(tmp_path, name, form):
     assert session.gripper_asset and session.camera_asset
     assert len(app.robot_assembly.classify_scene(session.scene)['arm']) == 1
     from robot_agent_brain.scene.component_access import SceneIndex
+    index = SceneIndex(session.scene)
+    baskets = [view for view in app.assets.find_by_name('basket')
+               if any(index.metadata_ref(obj.object_id_in_scene) == view.metadata_ref
+                      and index.metadata_type(obj.object_id_in_scene) == 'model' for obj in session.scene.objects)]
+    assert len(baskets) == 1 and not baskets[0].no_display
     assembly = app.robot_assembly.classify_scene(session.scene)
     arm_asset = assembly['arm'][0][1]
     gripper_id = assembly['gripper'][0][0]

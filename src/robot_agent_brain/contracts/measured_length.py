@@ -58,6 +58,14 @@ def number(raw):
     return total + digit + (float("0." + "".join(str(ZH[c]) for c in right)) if right else 0)
 
 
+def quoted_length(phrase):
+    """Shared U and revision wire decoder. Never infer a unit."""
+    match = LENGTH.fullmatch(phrase) if isinstance(phrase, str) else None
+    if not match:
+        raise ValueError("measurement_source_mismatch")
+    return number(match["number"].lower()), ALIASES[match["unit"].lower()]
+
+
 class MeasuredLength(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     operation_id: str

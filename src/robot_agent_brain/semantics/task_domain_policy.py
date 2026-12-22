@@ -12,8 +12,17 @@ class TaskDomainPolicy:
     def __init__(self, registry=None):
         self.registry = registry or DomainPolicyRegistry()
 
-    def classify(self, turn: BrainTurn, instruction: str) -> BrainTurn:
+    def classify(self, turn: BrainTurn, instruction: str, *, locked_kind=None) -> BrainTurn:
         if turn.status != TurnStatus.ACCEPTED:
+            return turn
+        if locked_kind:
+            if turn.turn_kind != locked_kind:
+                raise ValueError("locked_route_conflict")
+            # A sealed U contract has already been checked against the
+            # router and the user's authority. Never translate it back to
+            # a different action using the old mixed-domain keyword policy.
+            if turn.scene_edit and any(op.explicit_robot for op in turn.scene_edit.operations):
+                return self._clarify(instruction)
             return turn
         text = instruction.casefold()
         if not (turn.task_intent and any(op.task_type == "pour_water" for op in turn.task_intent.operations)) and any(

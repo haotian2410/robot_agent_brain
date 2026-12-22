@@ -29,6 +29,26 @@ def dual_bindings(scene):
     return arms
 
 
+def unsupported_arm_topology(scene):
+    """Check the existing simulator's dispatch format, not robot motion.
+
+    Counting RobotDriver components alone misclassifies a dual robot with a
+    shared root as a single arm. The native dual runner requires two roots.
+    """
+    if scene is None:
+        return None
+    cfg = scene.raw_document().get("scene_config") or {}
+    members = cfg.get("arms") or []
+    count = cfg.get("arm_count")
+    if not isinstance(count, int):
+        count = len(members)
+    if max(count, len(members)) <= 1 or dual_bindings(scene):
+        return None
+    if count == 2:
+        return "dual_requires_distinct_roots", "当前双臂仿真接口要求两个独立的单臂实例。此装配不能按单臂下发。"
+    return "unsupported_arm_count", f"场景声明了 {count} 个机械臂，当前仿真接口仅支持单臂或两个独立的单臂。"
+
+
 def plan_dual_scene(request_id, task, scene, holding_by_arm=None, *, assets=None, arm_usage="unspecified"):
     """Choose arms from explicit side labels or minimum total base-to-target distance."""
     held = holding_by_arm or {}
@@ -59,14 +79,14 @@ def plan_dual_scene(request_id, task, scene, holding_by_arm=None, *, assets=None
     for order in permutations(sorted(arms), len(targets)):
         if any(held.get(arm) not in (None, obj) or
                (not pour and ops[i].task_type == 'release' and held.get(arm) != obj) or
-               (obj in held.values() and (held.get(arm) != obj or pour or ops[i].task_type == 'grasp'))
+               (obj in held.values() and (held.get(arm) != obj or ops[0 if pour else i].task_type == 'grasp'))
                for i, (arm, obj) in enumerate(zip(order, targets))):
             continue
         if any(side in ("left", "right") and side not in index.object(arms[arm]).object_name_in_scene.casefold()
                for side, arm in zip(explicit, order)):
             continue
         options.append((sum(dist(position(arms[arm]), position(obj))
-                            for arm, obj in zip(order, targets)), order))
+                            for arm, obj in zip(order, targets) if held.get(arm) != obj), order))
     if not options:
         raise ValueError("dual_arm_assignment_required: 没有符合指定手臂和当前持物状态的可用机械臂")
     order = min(options)[1]
@@ -94,6 +114,8 @@ def plan_dual_scene(request_id, task, scene, holding_by_arm=None, *, assets=None
     clearance = None
     for i, (arm, obj) in assignment:
         op = ops[0] if pour else ops[i]
+        if pour and held.get(arm) == obj:
+            continue
         deps = [done[d] for d in op.depends_on]
         if clearance is not None and clearance not in deps:
             deps.append(clearance)
@@ -125,15 +147,20 @@ def plan_dual_scene(request_id, task, scene, holding_by_arm=None, *, assets=None
                             depends_on=[done[op.operation_id]])
     if pour:
         op = ops[0]
-        pickups = [row.command_id for row in rows]
+        pickups = {row.arm: row.command_id for row in rows}
         tilt = add(op, "Pour", dict(source=targets[0], target=targets[1]),
-                   pouring_arm=order[0], receiving_arm=order[1], depends_on=pickups)
-        # The Brain's pour operation includes setting the containers down.
+                   pouring_arm=order[0], receiving_arm=order[1], depends_on=list(pickups.values()))
+        # A return_to_pickup ID only has meaning within this request. Preserve
+        # earlier grips unless the user explicitly selected a resting site.
         releases = []
-        for arm, obj, pickup_id, site in zip(order, targets, pickups, (op.target, op.reference)):
+        for arm, obj, site in zip(order, targets, (op.target, op.reference)):
+            pickup_id = pickups.get(arm)
+            if not site and not pickup_id:
+                continue
             placement = {"target": objects[site]} if site else {"target": obj, "return_to_pickup": pickup_id}
             releases.append(add(op, "PlaceOn", placement, arm=arm, depends_on=[tilt]))
-        add(op, "move_to", {"target": "home"}, arm="both", depends_on=releases)
+        if len(releases) == 2:
+            add(op, "move_to", {"target": "home"}, arm="both", depends_on=releases)
     commands = AtomicCommandsFile(request_id=request_id, scene_id=scene.scene_id,
                                   scene_version=scene.scene_version, commands=rows)
     trace = PlanningTrace("recipe", used_planner="recipe", normalized=commands,

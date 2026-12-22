@@ -67,8 +67,21 @@ def edit_landing(relation, offset, ref_model, ref_pose, model, pose, base=None):
     return WorldTransform(tuple(xyz), pose.linear)
 
 
+def require_native_landing_basis(placement):
+    """PUT chooses a release orientation, so only the target point can be fixed."""
+    if placement and placement.offset and placement.offset.basis == "edge_to_edge":
+        from ..errors import BrainError
+        raise BrainError(
+            "placement_offset_final_object_anchor_unsupported", "planning",
+            "控制端在放置时决定物体朝向，不能保证放下后两个物体边缘之间的精确净距。"
+            "可以指定物体中心间距，或指定落点距参照物边缘的距离。",
+            category="capability", path="placement_target.offset.basis", value=placement.offset.basis,
+        )
+
+
 def control_landing(placement, scene, assets, source_id, reference_id, arm_id=None):
     from .spatial_facts import SpatialFactResolver
+    require_native_landing_basis(placement)
     offset = placement.offset
     ref_pose = world_transform(scene, reference_id)
     vertical = placement.relation in {"above", "below", "up", "down"}
@@ -79,10 +92,6 @@ def control_landing(placement, scene, assets, source_id, reference_id, arm_id=No
     if len(sides) != 1:
         raise ValueError("placement_offset_axis_unexpressible")
     distance = offset.measurement.metres
-    if offset.basis == "edge_to_edge":
-        # Native PUT chooses a grasp/release orientation at runtime. Its
-        # contract cannot preserve the held object's projected half extent.
-        raise ValueError("placement_offset_final_object_anchor_unsupported")
     if offset.basis != "reference_boundary":
         if assets is None:
             raise ValueError("placement_offset_geometry_missing")

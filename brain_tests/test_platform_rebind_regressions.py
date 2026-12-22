@@ -100,7 +100,12 @@ def test_arm_switch_rebinds_existing_gripper_without_inventing_mount_pose(scene_
     attachment = _component(_object(candidate, 3), "RobotAttachment").properties
     assert attachment["parent_joint"] == "joint6"
     assert attachment["parent_link"] == "link6"
-    assert attachment["transform"] == before
+    # Only the target arm defines its parent-link mount, even when the
+    # gripper is retained. Never carry the UR5 offset onto a new wrist.
+    destination = adapter.resolve("piper", role="arm").driver
+    assert attachment["transform"]["position"] == destination["position"][0]
+    assert attachment["transform"]["quaternion_xyzw"] == destination["quaternion_xyzw"][0]
+    assert _component(_object(scene, 3), "RobotAttachment").properties["transform"] == before
 
 
 def test_same_asset_rebind_is_a_true_noop(scene_adapter):
@@ -197,7 +202,7 @@ def test_reintroduced_pedestal_uses_session_highwater_not_retired_id(scene_adapt
     assert max(ids) >= 20
 
 
-def test_first_turn_platform_switch_publishes_final_candidate_once(tmp_path):
+def test_first_turn_platform_switch_publishes_final_candidate_once(tmp_path, monkeypatch):
     from robot_agent_brain.application import BrainApplication
     from robot_agent_brain.config import BrainConfig
     from robot_agent_brain.contracts.robot_setup import RobotAssetSwitchRequest
@@ -228,6 +233,7 @@ def test_first_turn_platform_switch_publishes_final_candidate_once(tmp_path):
         if str(exc).startswith("asset_geometry_cache_"):
             pytest.skip(f"external OLS/cache unavailable: {exc}")
         raise
+    monkeypatch.setattr("secrets.randbits", lambda bits: (1 << (bits-1)) + 7)
     report = app.handle("换成 Piper")
     assert report.run_status == "success"
     assert report.scene_commit_status == "committed"
@@ -235,6 +241,12 @@ def test_first_turn_platform_switch_publishes_final_candidate_once(tmp_path):
     assert len(platforms[0].calls) == 1
     published = platforms[0].calls[0][1]
     assert published.scene_version == 1 and published.scene_sub_version == 0
+    raw = published.raw_document()
+    assert raw["scene_id"] == published.scene_id == (1 << (config.scene_id_bits - 1)) + 7
+    assert (raw["scene_version"], raw["scene_sub_version"]) == (1, 0)
+    for name, value in app.bootstrapper.template_scene.raw_document().items():
+        if name == "scene_config" or name.startswith("scene_name_"):
+            assert raw[name] == value
     assert any("piper" in str(c.properties).casefold() for o in published.objects for c in o.components)
 
 

@@ -1,0 +1,7 @@
+先确定哪些旧目标仍然有效。pending 是未执行的目标，arguments 和 conditions 优先于旧原话。完全放弃旧目标并另提要求时，直接 new_task，顶层 quote 引全文，steps 只写本轮新要求。只借用已选对象做其他动作则用 follow_up。保留原目标、改条件、回答选择、插入、追加、换序或部分撤回才用 update。
+
+update 输出修改后完整的剩余清单。每个旧 id 必须在 steps 与 removed 之间恰好出现一次。
+• 保留只写 {"id":"p1"}。修订写 id、edit、quote。对照 arguments，只写变化的字段。换目的地物体用 destination.name 逐字引新名称，换同名实例用 selection，换方位用 relation，改距离用 distance。物体和方位同时改变则都写。原约束自动保留。color 只筛选已有颜色，给物体上色是编辑动作。
+• 插入或追加用新项，保留原项。新项的 refs 从空开始，逐个角色判断。点名新主体、只沿用旧落点时，写完整的 instruction 和 {"destination":"p1.destination"}。沿用旧主体、点名新落点时，只回指 source。对照 references 的 members，新对象没有旧编号。
+• 撤回的旧项只列入 removed，写 id 和本轮原文 quote，从 steps 中消失。替换动作类型要撤回旧项并新增。收尾动作的增删不影响其他目标。
+• select 是正在询问的角色，未点名的回答补该角色，点名则改对应角色。候选不等于已选。还有其他角色要问时用 clarify，steps 留下已确定的 edit 和 quote，missing 写待确认项的 id 和 role。下轮回答 pending_question.missing 时 update 只补该角色，tentative 的修改会合并。

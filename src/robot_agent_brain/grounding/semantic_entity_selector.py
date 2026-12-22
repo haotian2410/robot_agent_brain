@@ -1,15 +1,23 @@
 """Shared selection using Scene Semantic, never display or resource names."""
 from ..contracts.scene import SceneConfig
-from ..contracts.spatial import ResolvedSelectionRelation
+from ..contracts.spatial import EXTREME_SPATIAL_RELATIONS, ResolvedSelectionRelation
 from ..contracts.task_intent import QuantityMode, TaskEntity
 from ..scene.component_access import SceneIndex
 from .scene_relation_resolver import SceneRelationResolver
-from ..asset_name_normalization import asset_name_for_object, canonical_name
+from ..asset_name_normalization import asset_name_for_object, canonical_name, names_existing_asset
 
 # A single extremum/nearest phrase describes the result cardinality, not the
 # size of the candidate pool.
-SELECTION_RELATIONS = {"leftmost", "rightmost", "frontmost", "backmost",
-                       "highest", "lowest", "nearest", "farthest", "near"}
+SELECTION_RELATIONS = EXTREME_SPATIAL_RELATIONS | {"nearest", "farthest", "near"}
+
+
+class GroundingAmbiguous(ValueError):
+    """Carry the unresolved role and the witnesses, including nested references."""
+
+    def __init__(self, entity, candidates, *, reason="multiple_candidates"):
+        self.entity, self.candidates, self.reason = entity, candidates, reason
+        super().__init__(f"grounding_ambiguous: entity={entity.entity_id} candidates="
+                         f"{[o.object_id_in_scene for o in candidates]} reason={reason}")
 
 
 def has_selection_relation(relations, identifier):
@@ -93,7 +101,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
             return False
         return True
 
-    def features(candidates, ignore_colour=False):
+    def features(candidates, ignore_colour=False, *, matched_name=""):
         from ..scene.colors import ColorEvidenceResolver, PALETTE, color_name
         from ..scene.asset_features import tag_overlap_score
         requested = ([entity.color] if entity.color else []) + [tag for tag in entity.tags if color_name(tag) in PALETTE]
@@ -105,10 +113,11 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
         # Keep genuine features strict (e.g. woven/red), while avoiding a second
         # exact tag match that rejects ToyPanda for the noun "熊猫玩具".
         other_tags = [tag for tag in entity.tags if color_name(tag) not in PALETTE
-                      and canonicalize_name(tag) != canonicalize_name(entity.semantic_name)]
+                      and canonicalize_name(tag) != canonicalize_name(entity.semantic_name)
+                      and not names_existing_asset(tag, matched_name)]
         evidence = ColorEvidenceResolver(assets)
         kept = []
-        saw_color_evidence = saw_tag_evidence = False
+        saw_color_evidence = saw_tag_evidence = attempted_tags = False
         for obj in candidates:
             # Unknown evidence never counts as a match, but it must not veto the
             # siblings that did declare one: a recolored object sitting next to
@@ -119,6 +128,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
                 continue
             score = 0
             if other_tags:
+                attempted_tags = True
                 asset = resolve_asset(obj)
                 if asset is None:
                     continue
@@ -133,8 +143,8 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
             # can measure.  Match the subject instead of refusing the turn -- an
             # untouched 红苹果 request is answered by 「哪个苹果?」, never by an error.
             if candidates and colors and not saw_color_evidence and not (entity.category_only and strict_category):
-                return features(candidates, ignore_colour=True)
-            if candidates and other_tags and not saw_tag_evidence:
+                return features(candidates, ignore_colour=True, matched_name=matched_name)
+            if attempted_tags and not saw_tag_evidence:
                 raise ValueError("grounding_evidence_missing: tags")
             return []
         # A synonym tag such as "杯子" is shared by every mug, so overlap alone
@@ -165,7 +175,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
     name = canonicalize_name(entity.semantic_name)
 
     # Tag-based matching path: when semantic_name is empty but tags are present
-    if not name and entity.tags:
+    if not name and entity.tags and not entity.aliases:
         return features(by_tags(category_members()))
 
     # Scene v1 assets may use a broad protocol category such as ``object``
@@ -183,7 +193,7 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
     exact_ids = {obj.object_id_in_scene for obj in exact}
     exact += [obj for obj in named if obj.object_id_in_scene not in exact_ids]
     if exact:
-        return features(exact)
+        return features(exact, matched_name=name)
     requested_names = {canonicalize_name(alias) for alias in entity.aliases} | {name}
     named = [obj for obj in all_available
              if (getattr(assets, "typed_namespaces", False)
@@ -301,6 +311,11 @@ class SemanticEntitySelector:
                 reference = None
                 if relation.reference is not None:
                     references = bind(relation.reference)
+                    if not references:
+                        raise ValueError("grounding_missing: " + relation.reference)
+                    if len(references) > 1 and relation.reference in by_entity:
+                        raise GroundingAmbiguous(by_entity[relation.reference], references,
+                                                 reason="selection_reference_not_unique")
                     if len(references) != 1:
                         raise ValueError("scene_relation_reference_ambiguous")
                     reference = references[0].object_id_in_scene
@@ -326,7 +341,12 @@ class SemanticEntitySelector:
                     and not ((entity.count == 1 and result_selector) or selection_from_all)
                     and len(candidates) != entity.count):
                 raise ValueError("grounding_candidate_pool_count_mismatch: " + identifier)
-            candidates = self.relations.resolve(candidates, selected_relations, scene, identifier)
+            # A finite output cardinality is independent of a declared
+            # candidate pool. "Two leftmost" and "leftmost of two" differ.
+            count = (entity.count if entity.quantity_mode == QuantityMode.ALL
+                     and not entity.all_available else 1)
+            candidates = self.relations.resolve(candidates, selected_relations, scene, identifier,
+                                                result_count=count)
             resolved[identifier] = candidates
             visiting.remove(identifier)
             return candidates

@@ -343,6 +343,31 @@ class AtomicCommandDraft(StrictModel):
     """
     commands: list[AtomicCommand] = Field(min_length=1)
 
+    @classmethod
+    def single_arm_schema(cls) -> dict:
+        """Project the same skill → parameter type used by AtomicCommand.
+
+        A union of parameters independent of the skill is insufficient for
+        constrained decoding. Arm and dependencies belong to the exporter.
+        This is only the model's wire schema, never the Control contract.
+        """
+        schema = cls.model_json_schema()
+        definitions = schema["$defs"]
+        command = definitions["AtomicCommand"]
+        definitions.pop("AtomicSkillName")
+        definitions["AtomicCommand"] = {"anyOf": [
+            {
+                **command,
+                "properties": {
+                    "command_id": command["properties"]["command_id"],
+                    "skill_name": {"type": "string", "const": skill.value},
+                    "parameters": {"$ref": f"#/$defs/{parameters.__name__}"},
+                },
+            }
+            for skill, parameters in PARAMETER_TYPES.items()
+        ]}
+        return schema
+
 
 def canonical_atomic_commands(commands: AtomicCommandsFile) -> dict[str, Any]:
     """The sole wire representation of the atomic dialect."""

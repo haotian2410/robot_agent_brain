@@ -1,0 +1,2 @@
+pn 描述图案，re 描述放置区域。单行或单列用 ki=line，ax=row 表示横排、左右方向，ax=column 表示竖列、前后方向。多行多列用 grid，交错格用 checker，rw 是行数、cx 是列数，没指定的那一维写 null。圆、环、弧、交替和散布分别用 circle、ring、arc、alternating、scatter。其他图案及中英文文字统一用 custom，在 de 保留原始形状描述、字符及顺序，仅指定字体时用字体轮廓。
+普通桌面区域用 re.ki=surface_region、sv=table。未指定位置时 yd=any，可整体平移避让。明确要求居中才用 center，指定区域则选对应半区。围成一圈使用 circle，围绕另一物体才用 around 与 ah。参照物方向位置用 relative 和对应侧。sv 是实际支撑面，ah 是另一个物体的现场名称。参照物不存在时请澄清。未知半径留空。用户未指定净距时使用 sp.mo=auto 和 ao=true。不要编造坐标、半径、实例 ID 或执行结果。

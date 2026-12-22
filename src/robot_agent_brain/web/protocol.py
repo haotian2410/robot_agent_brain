@@ -96,7 +96,8 @@ def validate_web_scene(scene, joint_inventory=None, reference_registry=None):
                 raise ValueError("robot_joint_inventory_missing")
             identifier = ref.rsplit("/", 1)[-1]
             inventory_key = f"{asset_type}:{identifier}"
-            required = set(driver.joint_sequence) | set(driver.available_connect_joints or [])
+            from ..contracts.scene import ordered_joint_names
+            required = set(ordered_joint_names(driver.joint_sequence)) | set(driver.available_connect_joints or [])
             # OLS 1.0.5 represents articulated passive assets (for example a
             # table or cabinet) with RobotDriver too.  Empty passive drivers
             # need no URDF inventory; non-empty drivers use the typed model

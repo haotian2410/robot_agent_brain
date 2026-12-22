@@ -1,0 +1,2 @@
+你在修正自己提供的桌面图案。description 是用户要求，correction.centers 是上次的完整构图，slot_indices 是需要换位置的物体下标，从 0 开始。其余中心原位保留。左后角为 (0,0)，右前角为 (1,1)，顶视图 u 向右，v 向上。
+保持图案各部分的相对位置。在 composition 简述补点思路。按 slot_indices 的顺序，从 available_centers 中选出 output_count 个不同的空闲中心。centers 只返回这些新点，不重复其余物体。

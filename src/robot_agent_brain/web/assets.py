@@ -1,10 +1,34 @@
 """Read-only OLS identity/metadata parity check, no dynamic upload support."""
 import json
+import socket
 from pathlib import Path
 from ..perf_trace import timed, span
 from ..adapters.ols_index import hidden_ids, index_by_id
 from .protocol import digest, loopback_url
 from .ols_snapshot import VerifiedOLSSnapshot
+
+
+def acknowledge_catalog_headers(response):
+    """Ask the kernel to ACK the local OLS headers before httpx reads the body.
+
+    The local server can send headers and a small JSON body in separate
+    writes. With persistent HTTP/1.1, delayed ACKs can otherwise stall every
+    metadata fetch for ~40 ms. TCP_QUICKACK is a hint for *this* exchange.
+    This hook never reads or caches a response, changes the integrity
+    policy, or modifies a socket outside the loopback-only OLS client.
+    """
+    quickack = getattr(socket, "TCP_QUICKACK", None)
+    stream = response.extensions.get("network_stream")
+    if quickack is None or stream is None:
+        return
+    try:
+        connection = stream.get_extra_info("socket")
+        if connection is not None:
+            connection.setsockopt(socket.IPPROTO_TCP, quickack, 1)
+    except (AttributeError, OSError, TypeError, NotImplementedError):
+        # Some transports do not expose a TCP socket. Read the complete
+        # response as usual, even on platforms without this optimization.
+        return
 
 
 @timed("ols.check_catalog", component="brain.web.assets")

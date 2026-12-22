@@ -18,11 +18,73 @@ def bounds(editor, scene, oid):
     return world_bounds(editor._facts().asset(obj, scene), world_transform(scene, oid))
 
 
+@pytest.mark.parametrize("spread,relation,region", [(.19, "on", "right_half"), (.76, "on", "right_half"),
+                                                    (.19, "right_of", None), (.76, "on", "right_front")])
+def test_move_collection_to_table_region_preserves_members(spread, relation, region):
+    from test_query_scene_continuity import set_transform
+    scene = supported_scene()
+    scene.objects[2] = scene.objects[1].model_copy(deep=True, update={"object_id_in_scene": 2})
+    for i, sign in ((1, -1), (2, 1)):
+        set_transform(scene, i, position=(sign * spread / 2, 0., .045))
+    original = scene.raw_document()
+    editor = SceneEditor(BrainConfig().load_assets(), prefer_edge_clearance=True)
+    plan = SceneEditPlan(entities=[dict(entity_id="a", semantic_name="apple", category="fruit",
+                                        count=2, quantity_mode="all")],
+        operations=[dict(operation="move_relative", target="a", relation=relation, reference="table",
+                         placement_region=region)])
+    result = editor.edit_result(plan, scene, defaults=LayoutDefaults())
+    after = SceneManager(scene).apply_patch(result.patch)
+    assert scene.raw_document() == original
+    assert after.scene_version == scene.scene_version + 1
+    for i in (1, 2):
+        low, _ = bounds(editor, after, i)
+        assert low[0] >= -1e-8
+        if region == "right_front":
+            assert low[1] >= -1e-8
+        assert low[2] == pytest.approx(bounds(editor, after, 0)[1][2])
+        assert SceneIndex(after).semantic(i).support == 0
+        assert not editor._overlaps(SceneIndex(after).object(i), after)
+    if spread < .2:
+        assert world_transform(after, 2).position[0] - world_transform(after, 1).position[0] == pytest.approx(spread)
+
+
 def relative_plan(**kwargs):
     return SceneEditPlan(entities=[
         dict(entity_id="n", semantic_name="banana", category="fruit"),
         dict(entity_id="a", semantic_name="apple", category="fruit"),
     ], operations=[dict(operation="add", target="n", reference="a", relation="left_of", **kwargs)])
+
+
+def test_fusion_prefers_room_for_further_edits_only_on_automatic_spawn():
+    scene = supported_scene()
+    scene = scene.model_copy(update={"objects": scene.objects[:1]})
+    assets = BrainConfig().load_assets()
+    minimum, maximum = (-.35, -.24), (.35, .24)
+    settings = LayoutDefaults(scene_edit_workspace_min=minimum, scene_edit_workspace_max=maximum)
+    def allocate(seed, enabled, **kwargs):
+        editor = SceneEditor(assets, seed=seed, prefer_edge_clearance=enabled)
+        intent = SceneEditPlan(entities=[dict(entity_id="x", semantic_name="banana", category="fruit")],
+                               operations=[dict(operation="add", target="x", **kwargs)])
+        result = editor.edit_result(intent, scene, defaults=settings)
+        after = SceneManager(scene).apply_patch(result.patch)
+        lo, hi = bounds(editor, after, result.created_object_ids[0])
+        return min(min(lo[i] - minimum[i], maximum[i] - hi[i]) for i in (0, 1))
+    improvements = [allocate(s, True) - allocate(s, False) for s in range(8)]
+    assert min(improvements) >= -1e-6 and max(improvements) > 0
+    explicit = dict(reference="table", relation="on", placement_hint="center")
+    assert allocate(0, True, **explicit) == allocate(0, False, **explicit)
+
+
+def test_relative_move_reserves_room_without_changing_the_support():
+    scene = supported_scene()
+    editor = SceneEditor(BrainConfig().load_assets(), prefer_edge_clearance=True)
+    plan = relative_plan()
+    plan.operations[0] = plan.operations[0].model_copy(update={"operation":"move_relative", "relation":"right_of"})
+    outcome = editor.edit_result(plan, scene, defaults=LayoutDefaults())
+    after = SceneManager(scene).apply_patch(outcome.patch)
+    assert bounds(editor, after, 2)[0][0] - bounds(editor, after, 1)[1][0] == pytest.approx(.05)
+    assert bounds(editor, after, 2)[0][2] == pytest.approx(bounds(editor, after, 0)[1][2])
+    assert bounds(editor, after, 1) == bounds(editor, scene, 1)
 
 
 def left_of_apple(room, **kwargs):
@@ -54,6 +116,27 @@ def test_highest_fitting_tier(room, expected):
 def test_even_contact_would_exceed_workspace():
     with pytest.raises(ValueError, match="scene_edit_(workspace_exceeded|layout_collision)"):
         left_of_apple(-.01)
+
+
+def test_blocked_side_uses_closest_permitted_lateral_boundary():
+    from test_component_runtime import object_
+    scene = supported_scene()
+    neighbour = object_(2, "apple", position=(-.06,.012,.045),
+                        metadata_ref="$DEMO_LIBRARY/2", support=0)
+    scene = scene.model_copy(update={"objects":[*scene.objects[:2],neighbour]})
+    edit = SceneEditPlan(entities=[
+        dict(entity_id="n",semantic_name="banana",category="fruit"),
+        dict(entity_id="r",semantic_name="apple",category="fruit",scene_object_ids=[1])],
+        operations=[dict(operation="add",target="n",reference="r",relation="right_of")])
+    editor = SceneEditor(BrainConfig().load_assets(),prefer_edge_clearance=True)
+    result = editor.edit_result(edit,scene)
+    after = SceneManager(scene).apply_patch(result.patch)
+    new, = result.created_object_ids
+    lo,hi = bounds(editor,after,new)
+    assert lo[0] - bounds(editor,scene,1)[1][0] == pytest.approx(.05)
+    assert bounds(editor,scene,2)[0][1] - hi[1] == pytest.approx(.05)
+    assert bounds(editor,scene,1) == bounds(editor,after,1)
+    assert bounds(editor,scene,2) == bounds(editor,after,2)
 
 
 def test_explicit_touch_and_measured_offset():

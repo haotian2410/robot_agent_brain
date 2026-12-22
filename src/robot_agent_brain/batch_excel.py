@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 
@@ -27,6 +28,8 @@ def read_operation_workbook(path: Path):
         for index, header in enumerate(headers, 1):
             if sheet.cell(1, index).value != header:
                 raise invalid(1, sheet.cell(1, index).column_letter, f"expected header {header}")
+        has_preset = sheet.cell(1, 4).value == "预设场景"
+        has_expectations = sheet.cell(1, 5).value == "逐轮预期"
         # A merged category denotes the same category for its enclosed rows.
         # Unmerged blank cells are errors rather than implicit inheritance.
         merged = {}
@@ -54,14 +57,43 @@ def read_operation_workbook(path: Path):
             # connectors must reach Brain intact for decomposition testing.
             instructions = [line.strip() for line in instruction.splitlines() if line.strip()]
             name = f"excel-row-{row:04d}"
-            sessions.append({"name": name, "scene": None, "instructions": instructions,
+            preset, expectations = None, []
+            if has_preset:
+                cell = sheet.cell(row, 4)
+                if cell.data_type == "f" or (cell.value is not None and not isinstance(cell.value, str)):
+                    raise invalid(row, "D", "expected a literal .json path or an empty cell")
+                preset = (cell.value or "").strip() or None
+                if preset and Path(preset).suffix.casefold() != ".json":
+                    raise invalid(row, "D", "expected a .json preset")
+            if has_expectations and sheet.cell(row, 5).value is not None:
+                from .batch import TurnExpectation
+                cell = sheet.cell(row, 5)
+                if cell.data_type == "f" or not isinstance(cell.value, str):
+                    raise invalid(row, "E", "expected literal lines of turn expectations")
+                for line in (s.strip() for s in cell.value.splitlines() if s.strip()):
+                    try:
+                        if line.startswith("{"):
+                            spec = json.loads(line)
+                        else:
+                            parts = [s.strip() for s in line.split("|", 2)]
+                            spec = {"outcome": parts[0], "note": parts[2] if len(parts) == 3 else "",
+                                    "routes": [s.strip() for s in parts[1].split("+") if s.strip()]
+                                               if len(parts) > 1 else []}
+                        expectations.append(TurnExpectation.model_validate(spec).model_dump())
+                    except ValueError as exc:
+                        raise invalid(row, "E", f"turn {len(expectations)+1}: {exc}") from exc
+                if len(expectations) != len(instructions):
+                    raise invalid(row, "E", "one expectation per instruction is required")
+            sessions.append({"name": name, "scene": preset, "instructions": instructions,
+                             **({"turn_expectations": expectations} if expectations else {}),
                              "test_id": name, "category": subcategory, "capabilities": [category]})
             provenance.append({"session": name, "sheet": sheet.title, "source_row": row,
                                "category": category, "subcategory": subcategory,
                                "turn_count": len(instructions)})
         if not sessions:
             raise invalid(2, "A:C", "no test rows")
-        return sessions, {"format": "operation_matrix_xlsx/1", "source_file": str(path),
+        return sessions, {"format": "operation_matrix_xlsx/2" if has_preset or has_expectations else "operation_matrix_xlsx/1",
+                          "source_file": str(path),
                           "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                           "session_count": len(sessions),
                           "turn_count": sum(len(item["instructions"]) for item in sessions),

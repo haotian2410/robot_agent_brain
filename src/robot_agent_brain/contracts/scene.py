@@ -100,7 +100,17 @@ def ordered_joint_names(sequence):
     return names
 
 
+class DriverAttachmentLinks(StrictModel):
+    child_link: list[Annotated[str, Field(min_length=1)]]
+
+
+class DriverAttachment(StrictModel):
+    """OLS mounting metadata, independent of the instance RobotAttachment."""
+    properties: DriverAttachmentLinks
+
+
 class RobotDriverProperties(StrictModel):
+    robot_attachment: DriverAttachment | None = None
     arm_count: int | None = Field(default=None, ge=0)
     gripper_count: int | None = Field(default=None, ge=0)
     joint_sequence: list[str] = Field(default_factory=list)
@@ -210,7 +220,9 @@ class SceneComponent(StrictModel):
         schema = handler(core_schema)
         schema["allOf"] = [{
             "if": {"properties": {"component_type": {"const": name}}},
-            "then": {"properties": {"properties": model.model_json_schema()}},
+            # Use the parent generator so component-local references (e.g.
+            # the driver's mount metadata) resolve in the document's $defs.
+            "then": {"properties": {"properties": handler(model.__pydantic_core_schema__)}},
         } for name, model in COMPONENT_PROPERTIES.items()]
         return schema
 
@@ -245,6 +257,12 @@ class SceneConfig(StrictModel):
 
     def raw_document(self):
         return copy.deepcopy(self._raw_document) if self._raw_document is not None else self.model_dump(mode="json")
+
+    def initial_copy(self, scene_id: int) -> "SceneConfig":
+        """Assign a fresh identity to both the lossless document and typed view."""
+        document = self.raw_document()
+        document.update(scene_id=scene_id, scene_version=1, scene_sub_version=0)
+        return parse_scene_document(document, uint32=False).view
 
     @field_validator("scene_schema_version", mode="before")
     @classmethod
@@ -286,13 +304,15 @@ class SceneConfig(StrictModel):
         parents = {}
         for obj in self.objects:
             transform = next(c for c in obj.components if c.component_type == "Transform")
-            parent = transform.properties["parent"]
+            # Raw component dictionaries omit optional null keys. Reading a
+            # default must not insert it into the document used for digests.
+            parent = transform.properties.get("parent")
             if parent is not None and (parent not in ids or parent == obj.object_id_in_scene):
                 raise ValueError("scene_parent_invalid")
             parents[obj.object_id_in_scene] = parent
             semantic = next((c for c in obj.components if c.component_type == "Semantic"), None)
             if semantic is not None:
-                support = semantic.properties["support"]
+                support = semantic.properties.get("support")
                 if support is not None and (support not in ids or support == obj.object_id_in_scene):
                     raise ValueError("scene_support_invalid")
         completed = set()

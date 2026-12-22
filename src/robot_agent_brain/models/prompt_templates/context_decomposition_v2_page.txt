@@ -1,0 +1,1 @@
+把 remaining_input 逐字切成目标，只输出前 max_items 项，按 format 只写 id、quote。每个目标单独读。已明确说出的名称由本步选择，即使与之前同名也无需引用。若有代词或省略，才在本项增加 refs。只为需要补全的角色写一个键。target 指动作主体，source 指搬运源物，destination 指搬运落点。第 K 步的操作对象写 nK.focus，落点写 nK.destination，新建整组写 nK.created_set。

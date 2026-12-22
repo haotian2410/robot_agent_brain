@@ -52,10 +52,21 @@ class SceneReferenceResolver:
             if str(identifier) == str(selector) or object_name == raw or object_asset == raw:
                 candidates.append(identifier)
                 continue
-            if spec is not None and spec.canonical_id == "table" and self.table_metadata_ref is not None:
-                if index.metadata_ref(identifier) == self.table_metadata_ref:
+            if spec is not None and spec.canonical_id == "table":
+                ref = index.metadata_ref(identifier)
+                if self.table_metadata_ref is not None and ref == self.table_metadata_ref:
                     candidates.append(identifier)
                     continue
+                # Presets can use different work surfaces. Only explicit OLS
+                # table roles qualify; a shelf or arbitrary surface does not.
+                if ref and index.metadata_type(identifier) == "model" and hasattr(self.assets, "resolve"):
+                    try:
+                        view = self.assets.resolve(ref, "model")
+                    except (KeyError, ValueError):
+                        view = None
+                    if getattr(view, "is_table", False) is True:
+                        candidates.append(identifier)
+                        continue
             if semantic is None:
                 continue
             name = asset_name_for_object(obj, index, self.assets, self.aliases)

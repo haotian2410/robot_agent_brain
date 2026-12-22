@@ -1,0 +1,3 @@
+当前是尚未执行的计划。若本轮仅否定唯一的待办，用 cancel。若有多个待办且只撤回末项，优先用 change 的 withdraw_last，不改动其他项。提出与此前无关的完整新命令时保留本轮原文和限定词。
+只调整位置参数时保留原动作、被搬物、参照物和未改动的方位或间距。位置和距离是两个独立条件，补间距不等于额外移动。修改时已确认条件优先于旧的描述。优先使用 available_changes。没有相应字段时才写出修订后的完整任务，省略的条件要补全。
+Use landing_relation for a different side of the same destination, never to select a different object. Use landing_spacing for a new separation (product_default unless the user specifies a basis), landing_distance for a changed one. If no such field is available, copy the last pending instruction including the placement verb, object, side and destination, and edit only the requested parameter. A permutation changes only when each whole action happens, never which object goes where.

@@ -21,6 +21,21 @@ def language():
     return _active.get() or "zh-CN"
 
 
+def turn_language(command, fallback):
+    """The V3 display language belongs to the submitted turn, before C+D.
+
+    A quoted inscription, unit, serial number or lone model ID doesn't
+    determine the language. Retain the caller's locale for such replies.
+    """
+    plain = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', ' ', command)
+    if re.search(r"[\u3400-\u9fff]", plain):
+        return "zh-CN"
+    if any(w.lower() not in {"mm","cm","rad","kg","deg","id","rgb","rgbd","ur","aabb"}
+           for w in re.findall(r"\b[A-Za-z]{2,}\b", plain)):
+        return "en-US"
+    return fallback
+
+
 STATE = {
     "已创建": ("created", "Created"), "已进入队列": ("queued", "Queued"),
     "进行中": ("running", "Running"), "等待澄清": ("clarification_required", "Waiting for clarification"),
@@ -35,6 +50,12 @@ def state_text(state, locale):
 
 
 def query_reply(query):
+    if getattr(query, "query_type", None) == "position":
+        from .scene.query import position_reply
+        return position_reply(query, english=True)
+    if getattr(query, "query_type", None) == "state":
+        from .scene.query import state_reply
+        return state_reply(query, english=True)
     if query.count is not None:
         return f"Matching objects: {query.count}."
     if query.exists is not None:
@@ -100,9 +121,15 @@ def localize_public(data, locale):
             completed = sum(s.get("state") == "completed" for s in steps)
             stopped = next((s for s in steps if s.get("state") == "stopped"), None)
             text = f"{completed} of {len(steps)} steps completed."
+            for step in steps:
+                if step.get("state") == "completed" and step.get("answer"):
+                    text += f" Step {step['step']} — {step['answer']}"
             if stopped:
                 text += f" Stopped at step {stopped.get('step') or steps.index(stopped) + 1} ({stopped.get('stop_reason') or stopped.get('outcome')})."
-            data["reply"] = text + " " + data["reply"]
+            # The default composite reply is written in Chinese. Query-only
+            # turns already have their results in each localized step above.
+            data["reply"] = (text if data.get("outcome") == "answered" and not stopped
+                             else text + " " + data["reply"])
 
         if data.get("clarification_question"):
             data["clarification_question"] = data["reply"]

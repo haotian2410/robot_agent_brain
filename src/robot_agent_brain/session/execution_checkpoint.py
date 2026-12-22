@@ -69,3 +69,59 @@ def for_dispatch(session):
             or not _matches(identity, identity.get('source_request_id'), session.holding_object, arms)):
         raise ValueError('GRASP_RESTORE_FAILED: 场景或持有关系已变化，旧抓持快照失效')
     return deepcopy(snapshot)
+
+
+def verified_grasp(session):
+    """Recover a live, confirmed simulation grasp without changing its identity."""
+    snapshot = for_dispatch(session)
+    if not snapshot:
+        return None
+    parts = ([snapshot] if snapshot.get("schema_version") == 1 else
+             [item for item in snapshot.get("arms", {}).values() if item])
+    if (not parts or not snapshot.get("source_request_id")
+            or any((p.get("confirmation") or {}).get("confirmed") is not True for p in parts)):
+        raise ValueError("GRASP_RESTORE_FAILED: 缺少已确认的抓持状态")
+    return snapshot
+
+
+def after_local_edit(session, candidate):
+    """Prepare a prospective envelope for a Brain-authored edit only.
+
+    First validate the old full scene signature. Preserve the controller's
+    snapshot byte-for-byte, including source request and joint velocities.
+    Require the same object identities, ancestors and complete articulation
+    set. The caller may install this envelope only after Gateway readback.
+    """
+    snapshot = verified_grasp(session)
+    if not snapshot:
+        return None
+    parts = ([snapshot] if snapshot.get("schema_version") == 1 else
+             [item for item in snapshot["arms"].values() if item])
+
+    def protected(view):
+        doc = view.raw_document() if hasattr(view, "raw_document") else view
+        scene_id = doc["scene_id"]
+        by_id = {obj["object_id_in_scene"]: obj for obj in doc["objects"]}
+        ids = set()
+        for part in parts:
+            keys = ("held_object_id", "robot_object_id", "gripper_object_id")
+            if part.get("source_scene_id") != scene_id or any(part.get(k) not in by_id for k in keys):
+                raise ValueError("GRASP_RESTORE_FAILED: 抓持快照与当前装配不一致")
+            ids.update(part[k] for k in keys)
+        for oid, obj in by_id.items():
+            if any(c["component_type"] in {"RobotAttachment", "RobotDriver"} for c in obj["components"]):
+                ids.add(oid)
+        todo = list(ids)
+        while todo:
+            for comp in by_id[todo.pop()]["components"]:
+                if comp["component_type"] == "Transform":
+                    parent = comp["properties"].get("parent")
+                    if parent in by_id and parent not in ids:
+                        ids.add(parent)
+                        todo.append(parent)
+        return scene_digest([by_id[oid] for oid in sorted(ids)])
+
+    if protected(session.scene) != protected(candidate):
+        raise ValueError("scene_edit_held_object_conflict")
+    return bind(snapshot, candidate, snapshot["source_request_id"], session.holding_object,
+                session.holding_by_arm)

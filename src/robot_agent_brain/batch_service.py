@@ -19,7 +19,7 @@ from urllib.parse import urljoin
 import httpx
 
 from .batch import load_batch_input
-from .batch_oracle import evaluate_turn
+from .batch_oracle import confirmed_simulation, evaluate_turn
 from .contracts.scene import parse_scene_document
 from .web.protocol import digest
 
@@ -169,7 +169,9 @@ def _check_expectation(session_spec, result: dict, state: dict) -> tuple[str, st
     if not expected:
         return "not_checked", None
     actual = result.get("outcome") or result.get("failure_class")
-    if expected == "capability_unsupported":
+    if expected == "simulation_completed":
+        ok = confirmed_simulation(result)
+    elif expected == "capability_unsupported":
         ok = result.get("failure_class") == "capability_unsupported" or result.get("error_code") in {
             "web_platform_profile_unsupported", "capability_unsupported", "robot_profile_not_registered",
             "robot_setup_profile_not_registered", "dual_planner_capability_unsupported",
@@ -303,6 +305,8 @@ class ServiceBatchRunner:
             if browser_id:
                 headers.setdefault("X-WebEditor-Browser-ID", browser_id)
             kwargs["headers"] = headers
+            if url.endswith(("/getWorld", "/captureScene", "/updateWorld")):
+                kwargs.setdefault("timeout", httpx.Timeout(20, connect=5, read=min(80, max(20, self.task_timeout))))
         response = self.client.request(method, url, **kwargs)
         if response.status_code >= 400:
             try:
@@ -333,6 +337,8 @@ class ServiceBatchRunner:
                        "evidence_source": ["brainCapabilities", "getWorld"]}
         if agent.get("qwen") != "ready":
             raise RuntimeError("batch_qwen_unavailable")
+        if "decision_router" in agent and (agent.get("decision_router") or {}).get("status") != "ready":
+            raise RuntimeError("batch_decision_router_unavailable")
         asset_detail = agent.get("asset_detail")
         if not isinstance(asset_detail, dict) or asset_detail.get("matched") is not True:
             raise RuntimeError("batch_assets_unavailable")
@@ -530,9 +536,11 @@ class ServiceBatchRunner:
         }
 
     def _load_preset(self, scene_path: Path, browser_id: str):
-        world = json.loads(scene_path.read_text(encoding="utf-8"))
-        self._request("POST", self.gateway_url + "/updateWorld", json=world,
-                      headers={"X-Browser-ID": browser_id})
+        world = self._web_document(json.loads(scene_path.read_text(encoding="utf-8")))
+        uploaded = self._request("POST", self.gateway_url + "/updateWorld", json=world,
+                                 headers={"X-Browser-ID": browser_id}).json()
+        if uploaded.get("rejected_objects"):
+            raise RuntimeError("batch_preset_objects_rejected")
         current = self._wait_world(browser_id, lambda value: value.get("scene_id") == world.get("scene_id")
                                    and value.get("scene_name") == world.get("scene_name"))
         # WebEditor is authoritative for scene_version and may assign a fresh
@@ -545,7 +553,38 @@ class ServiceBatchRunner:
         # the default platform/camera during the first task.
         if self.screenshot_required:
             self._ensure_live_camera(browser_id)
-        return current
+        # An OLS selection and WebEditor's asynchronous import can produce
+        # different versions. Do not start a task on the transient upload.
+        landed = self._stable_import(browser_id, current)
+        if uploaded.get("scene_version") is not None:
+            expected = {**world, "scene_version": uploaded["scene_version"]}
+            if digest(landed) != digest(expected):
+                raise RuntimeError("batch_preset_scene_readback_mismatch")
+        return landed
+
+    @staticmethod
+    def _web_document(world):
+        # Localized scene titles belong to the OLS picker. WebEditor reads
+        # scene_name only. Never rewrite object names, IDs or components.
+        return {k: v for k, v in world.items() if not k.startswith("scene_name_")}
+
+    def _stable_import(self, browser_id, expected, timeout=12.0):
+        from .web.protocol import digest
+        key = (expected.get("scene_id"), expected.get("scene_name"))
+        deadline = time.monotonic() + timeout
+        previous, since = None, None
+        while time.monotonic() < deadline:
+            current = self._world(browser_id)
+            if (current.get("scene_id"), current.get("scene_name")) == key:
+                identity = (current.get("scene_version"), current.get("scene_sub_version", 0), digest(current))
+                if identity != previous:
+                    previous, since = identity, time.monotonic()
+                elif time.monotonic() - since >= 0.8:
+                    return current
+            else:
+                previous = None
+            time.sleep(.12)
+        raise RuntimeError("batch_preset_scene_not_stable")
 
     def _load_empty(self, browser_id: str):
         """Reset the bound browser to the protocol's legal empty document.
@@ -568,6 +607,12 @@ class ServiceBatchRunner:
         # The Gateway owns the browser/session binding.  Calling AgentService
         # directly would create a Brain row without updating Gateway's active
         # session, and the first lease would then be rejected as not granted.
+        current = self._world(browser_id)
+        world = self._web_document(world)
+        # Calculate the import expectation by WebEditor World.applyWorld's
+        # version rule. Gateway freezes this first document for the lease.
+        if current.get("scene_id") != 0 or world.get("scene_id") == 0:
+            world["scene_version"] = current.get("scene_version", 0) + 1
         response = self._request("POST", self.gateway_url + "/sessions", json={
             "browserID": browser_id,
             "expectedScene": world, "allowActiveTask": False,
@@ -603,6 +648,8 @@ class ServiceBatchRunner:
         raise RuntimeError(f"batch_task_timeout:{task_id}")
 
     def _capture(self, browser_id, world, destination, camera_id):
+        if camera_id is None:
+            return {"status": "blocked", "reason": "camera_not_bound"}
         kind = "rgb"
         for obj in world.get("objects", []):
             # Session responses and browser JSON may represent the same uint32 id
@@ -618,7 +665,9 @@ class ServiceBatchRunner:
         params = {"id": camera_id, "type": kind, "browser_id": browser_id}
         expected_identity = self._identity(world)
         attempts = 0
-        deadline = time.monotonic() + 5.0
+        # A large render can itself take longer than the digest pairing
+        # window. Start that window at the first unpaired response.
+        deadline = None
         while True:
             attempts += 1
             try:
@@ -630,8 +679,10 @@ class ServiceBatchRunner:
                 if (exc.status != 400 or not isinstance(exc.error, dict)
                         or exc.error.get("code") != "camera_frame_scene_mismatch"
                         or "reports sceneDigest=None " not in str(exc.error.get("message"))
-                        or time.monotonic() >= deadline):
+                        or (deadline is not None and time.monotonic() >= deadline)):
                     raise
+                if deadline is None:
+                    deadline = time.monotonic() + 5.0
                 if self._identity(self._world(browser_id)) != expected_identity:
                     raise RuntimeError("batch_screenshot_scene_digest_mismatch") from exc
                 time.sleep(.25)
@@ -742,12 +793,10 @@ class ServiceBatchRunner:
         # prevents a later bad path/schema from partially executing an earlier
         # session against the shared live browser.
         self._preflight_input(input_path, loaded)
-        # A true empty input is intentionally allowed to start without a
-        # camera.  The first Brain turn may bootstrap the default tabletop and
-        # return its camera binding; preset scenes remain camera-gated in
-        # _load_preset and all captures are still identity-checked.
-        allow_empty_bootstrap = any(not session.scene for session in loaded["sessions"])
-        browser_id, health = self._resolve_browser(require_camera=not allow_empty_bootstrap)
+        # The tab may still be on an uninitialised session (e.g. a preceding
+        # clarification). Only the *selected* world supplies camera evidence.
+        # _load_preset checks after import and empty scenes after bootstrap.
+        browser_id, health = self._resolve_browser(require_camera=False)
         root = self.output / ("batch-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
         root.mkdir(parents=True, exist_ok=False)
         if "compile_manifest" in loaded:
@@ -763,6 +812,9 @@ class ServiceBatchRunner:
         results, session_summaries = [], []
         output_names = set()
         for index, session_spec in enumerate(loaded["sessions"], 1):
+            # Session import can fail before the first turn. Do not read
+            # an uninitialized sidecar or attach a previous session's ID.
+            item = None
             name = session_spec.name or f"session-{index:03d}"
             session_id = "batch-" + _safe(name, f"session-{index:03d}") + "-" + uuid.uuid4().hex[:12]
             output_name = _safe(name, f"session-{index:03d}")
@@ -777,6 +829,7 @@ class ServiceBatchRunner:
             turns_root = session_root / "turns"
             turns_root.mkdir(parents=True, exist_ok=True)
             failed = False
+            evidence_blocked = False
             session_record = {"name": name, "outputName": output_name, "sessionID": session_id, "scene": session_spec.scene,
                               "difficulty": session_spec.difficulty,
                               "capabilities": list(session_spec.capabilities),
@@ -864,6 +917,8 @@ class ServiceBatchRunner:
                     item = sidecar.get((base_spec.name, turn_index))
                     session_spec = (base_spec.model_copy(update={"expected_outcome": item.expected_outcome,
                         "expected_assertions": {**item.assertions, "require_route_evidence": True}, "asset_role_mapping": item.roles}) if item else base_spec)
+                    if not item:
+                        session_spec = session_spec.for_turn(turn_index)
                     turn_root = turns_root / f"{turn_index:04d}"
                     turn_root.mkdir()
                     (turn_root / "instruction.txt").write_text(instruction, encoding="utf-8")
@@ -921,6 +976,8 @@ class ServiceBatchRunner:
                     item = sidecar.get((base_spec.name, turn_index))
                     session_spec = (base_spec.model_copy(update={"expected_outcome": item.expected_outcome,
                         "expected_assertions": {**item.assertions, "require_route_evidence": True}, "asset_role_mapping": item.roles}) if item else base_spec)
+                    if not item:
+                        session_spec = session_spec.for_turn(turn_index)
                     turn_root = turns_root / f"{turn_index:04d}"
                     turn_root.mkdir()
                     (turn_root / "instruction.txt").write_text(instruction, encoding="utf-8")
@@ -987,12 +1044,10 @@ class ServiceBatchRunner:
                         debug_evidence = self._record_debug_evidence(saved_artifacts, turn_root)
                         (turn_root / "scene.json").write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
                         (turn_root / "scene_identity.json").write_text(json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8")
-                        screenshot = {"status": "blocked", "reason": "camera_not_bound"}
-                        if camera_id is not None:
-                            try:
-                                screenshot = self._capture(browser_id, current, turn_root / "screenshot.png", camera_id)
-                            except Exception as exc:
-                                screenshot = {"status": "blocked", "reason": str(exc)}
+                        try:
+                            screenshot = self._capture(browser_id, current, turn_root / "screenshot.png", camera_id)
+                        except Exception as exc:
+                            screenshot = {"status": "blocked", "reason": str(exc)}
                         (turn_root / "screenshot_metadata.json").write_text(json.dumps(screenshot, ensure_ascii=False, indent=2), encoding="utf-8")
                         if screenshot.get("status") != "captured" and not self.screenshot_required:
                             screenshot = {**screenshot, "status": "skipped"}
@@ -1033,12 +1088,14 @@ class ServiceBatchRunner:
                         ok = semantic_ok and screenshot_ok
                         if assertion_result == "failed":
                             ok = False
-                        if result.get("executed", False) is not False:
+                        execution_ok = (result.get("executed", False) is False or
+                            (session_spec.expected_outcome == "simulation_completed" and assertion_result == "passed"))
+                        if not execution_ok:
                             ok = False
                         semantic_classification = _semantic_result_classification(
                             session_spec=session_spec, result=result,
                             assertion_result=assertion_result, oracle=oracle,
-                            semantic_ok=semantic_ok and result.get("executed", False) is False)
+                            semantic_ok=semantic_ok and execution_ok)
                         classification = _result_classification(
                             session_spec=session_spec, result=result,
                             assertion_result=assertion_result, oracle=oracle,
@@ -1104,7 +1161,16 @@ class ServiceBatchRunner:
                         # must not be used as parent snapshots, but a later
                         # turn in the same authored session may continue after
                         # the user supplies the missing information.
-                        if classification in {"failed_assertion", "failed_protocol/runtime", "blocked"}:
+                        waiting_for_bootstrap = (
+                            screenshot.get("reason") == "camera_not_bound" and not result.get("commitReceipts")
+                            and camera_id is None and current.get("objects") == [] and current.get("scene_id") == 0
+                            and before_identity == identity and semantic_ok and execution_ok
+                            and assertion_result == "passed" and outcome == "clarification_required"
+                            and oracle.get("status") == "expected_clarification"
+                        )
+                        if waiting_for_bootstrap:
+                            evidence_blocked = self.screenshot_required
+                        elif classification in {"failed_assertion", "failed_protocol/runtime", "blocked"}:
                             failed = True
                         world = current
                     except Exception as exc:
@@ -1140,7 +1206,7 @@ class ServiceBatchRunner:
                 session_summaries.append({"session": name, "sessionID": session_record.get("sessionID"),
                                           "status": "failed", "error": str(exc)})
                 continue
-            session_status = "failed" if failed else "passed"
+            session_status = "failed" if failed else "blocked" if evidence_blocked else "passed"
             write_session_summary(session_status)
             session_summaries.append({"session": name, "sessionID": session_record.get("sessionID"),
                                       "status": session_status})

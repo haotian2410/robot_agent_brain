@@ -47,6 +47,14 @@ def ordering_evidence(instruction):
             text = re.sub(pattern, '', text)
     if len(set(axes)) != 1:
         return None, False
+    # A destination after the layout predicate qualifies the *new row*, not
+    # the members to select. Preserve modifiers in the subject, and don't
+    # treat a sequencing adverb as an extremum. Remaining clauses, including
+    # explicit exclusions, stay visible to the selector.
+    text = re.sub(r'最后(?=(?:再|仅|只|请|\s)*(?:把|将|让|使))', '', text)
+    text = re.sub(r'((?:把|将|让|使)[^,，。;；]+?)(?:排|摆|布|拼)(?:列|放)?(?:到|在)[^,，。;；]+', r'\1', text)
+    text = re.sub(r'\b((?:in|into|as) (?:a |one |two )?(?:line|rows?|columns?))\s+'
+                  r'(?:to the (?:left|right) of|in front of|behind|near)\s+[^,.;]+', r'\1', text)
     has_selector = bool(re.search(r'最左|最右|最前|最后(?!把)|左侧|右侧|前侧|后侧|左边|右边|前面|后面|靠近|最近|最远|\b(?:nearest|farthest|leftmost|rightmost)\b', text))
     return axes[0], not has_selector
 

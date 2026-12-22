@@ -5,20 +5,16 @@ from ..perf_trace import timed
 from ..scene.component_access import SceneIndex
 from ..scene.scene_graph import world_transform
 from .scene_relation_resolver import SceneRelationResolver
-from ..asset_name_normalization import canonical_name
-import re
+from ..asset_name_normalization import asset_name_for_object
 
-from .semantic_entity_selector import SemanticEntitySelector, discover_candidates
+from .semantic_entity_selector import (SELECTION_RELATIONS, GroundingAmbiguous, SemanticEntitySelector,
+                                        discover_candidates)
 
-class GroundingAmbiguous(ValueError):
-    def __init__(self, entity, candidates, *, reason="multiple_candidates"):
-        self.entity, self.candidates, self.reason = entity, candidates, reason
-        super().__init__(f"grounding_ambiguous: entity={entity.entity_id} candidates="
-                         f"{[o.object_id_in_scene for o in candidates]} reason={reason}")
 
 class SceneGrounder:
     def __init__(self, relation_resolver=None, *, aliases=None, category_aliases=None, assets=None,
-                 scene_reference_catalog=None, table_metadata_ref=None):
+                 scene_reference_catalog=None, table_metadata_ref=None, legacy_transfers=True):
+        self.legacy_transfers = legacy_transfers
         self.assets = assets
         self.relations = relation_resolver or SceneRelationResolver(assets)
         self.aliases = aliases or {}
@@ -39,33 +35,12 @@ class SceneGrounder:
         selector = SemanticEntitySelector(self.relations, aliases=self.aliases, category_aliases=self.category_aliases,
                                          assets=self.assets, scene_reference_catalog=self.scene_reference_catalog,
                                          table_metadata_ref=self.table_metadata_ref)
-        def bind(entity_id):
-            entity = next(e for e in intent.entities if e.entity_id == entity_id)
-            # A narrowly explicit complement is a set operation, not a distance
-            # extremum. Resolve the destination first; never use model-generated
-            # exclusion IDs (which can accidentally exclude the entire set).
-            complement = re.fullmatch(r"\s*(?:请)?把(?:其他|其余)(?:的)?([^，。]+?)(?:放到|放在|放进)(.+?)[。！]?\s*", intent.instruction)
-            operations = [op for op in intent.operations if op.source == entity_id]
-            if (complement and len(intent.operations) == 1 and len(operations) == 1
-                    and canonical_name(complement.group(1), self.aliases) == canonical_name(entity.semantic_name, self.aliases)):
-                destination_id = operations[0].destination
-                destination = next((e for e in intent.entities if e.entity_id == destination_id), None)
-                if (destination is not None and destination_id != entity_id
-                        and canonical_name(destination.semantic_name, self.aliases) == canonical_name(entity.semantic_name, self.aliases)):
-                    target_members = bind(destination_id)
-                    if len(target_members) != 1:
-                        raise GroundingAmbiguous(destination, target_members)
-                    target_id = target_members[0].object_id_in_scene
-                    source = entity.model_copy(update={"scene_object_ids": [], "exclude_scene_object_ids": [target_id],
-                        "quantity_mode": QuantityMode.ALL, "all_available": True, "select_count_from_candidates": False})
-                    members = selector.select(entity_id,
-                        [source if e.entity_id == entity_id else e for e in intent.entities],
-                        [r for r in intent.spatial_relations if r.subject != entity_id], scene,
-                        bindings_override={k: v for k, v in (bindings_override or {}).items() if k != entity_id},
-                        allow_description_fallback=False)
-                    if not members:
-                        raise ValueError("grounding_missing: " + entity_id)
-                    return members
+        if self.legacy_transfers:
+            from ..semantics.transfer_selection import legacy_complement
+            intent = legacy_complement(intent, self.aliases)
+
+        def bind(entity):
+            entity_id = entity.entity_id
             # An action has to land on something, so a colour nobody declared may
             # relax to the pinned-down instance.  ``SceneQueryEngine`` deliberately
             # leaves this off: counting 「有几个红苹果」 as every apple would answer
@@ -98,11 +73,15 @@ class SceneGrounder:
                 # description (which the selector has already applied) and ties
                 # must remain actionable clarifications.
                 relation = selection_relations[0].relation.value if selection_relations else None
-                reason = (f"{relation}_tie" if relation in {
-                    "leftmost", "rightmost", "frontmost", "backmost",
-                    "highest", "lowest", "nearest", "farthest"
-                } else "selection_not_unique" if relation else "multiple_candidates")
+                reason = (f"{relation}_tie" if relation in SELECTION_RELATIONS and relation != "near"
+                          else "selection_not_unique" if relation else "multiple_candidates")
                 raise GroundingAmbiguous(entity, candidates, reason=reason)
+            if not self.legacy_transfers and (order := (bindings_override or {}).get(entity_id)):
+                # A selector defines membership. Re-evaluating a prior ranking
+                # must not undo an explicit permutation of exactly that set.
+                members = {obj.object_id_in_scene: obj for obj in candidates}
+                if len(order) == len(members) and members.keys() == set(order):
+                    return [members[oid] for oid in order]
             return candidates
         entities = []
         index = SceneIndex(scene)
@@ -110,15 +89,18 @@ class SceneGrounder:
             primary = members[0].object_id_in_scene
             semantic = index.semantic(primary)
             return GroundedEntity(
-                entity_id=entity_id, semantic_name=canonical_name(semantic.semantic_name, self.aliases),
+                entity_id=entity_id,
+                semantic_name=asset_name_for_object(members[0], index, self.assets, self.aliases),
                 scene_object_id=primary,
                 scene_object_ids=[o.object_id_in_scene for o in members],
                 metadata_ref=index.metadata_ref(primary), metadata_type=index.metadata_type(primary), category=semantic.category,
                 category_only=category_only,
                 model_scale=world_transform(scene, primary).scale,
             )
+        bound = {e.entity_id: bind(e) for e in intent.entities}
+        _separate_transfer_roles(intent, bound, bindings_override or {})
         for entity in intent.entities:
-            entities.append(grounded(entity.entity_id, bind(entity.entity_id), entity.category_only))
+            entities.append(grounded(entity.entity_id, bound[entity.entity_id], entity.category_only))
         # An operation role may name an environment reference the contract accepts without a
         # declared entity, and TaskExpander indexes every role, so those references bind here too.
         declared = {entity.entity_id for entity in intent.entities}
@@ -140,3 +122,32 @@ class SceneGrounder:
         return GroundedTask(instruction=intent.instruction, entities=entities,
                             operations=intent.operations, spatial_relations=intent.spatial_relations,
                             scene_id=scene.scene_id, scene_version=scene.scene_version)
+
+
+def _separate_transfer_roles(intent, bound, overrides):
+    """For an unbounded set, the shared destination is not a movable member.
+
+    Bind both sides independently first (including all exclusions and ties).
+    Never narrow a specific quantity, a chosen set of IDs or a reused role.
+    """
+    roles = {entity.entity_id: entity for entity in intent.entities}
+    for op in intent.operations:
+        if op.task_type != "pick_and_place" or op.destination not in bound:
+            continue
+        destinations = bound[op.destination]
+        if len(destinations) != 1 or op.source not in bound:
+            continue
+        target = destinations[0].object_id_in_scene
+        members = bound[op.source]
+        remaining = [obj for obj in members if obj.object_id_in_scene != target]
+        if len(remaining) == len(members):
+            continue
+        source = roles[op.source]
+        if (not source.all_available or source.scene_object_ids or source.dialogue_ref_set
+                or op.source in overrides or any(other is not op and op.source in
+                    (other.source, other.target, other.destination, other.reference)
+                    for other in intent.operations)):
+            raise ValueError("grounding_binding_conflict: source and destination refer to the same object")
+        if not remaining:
+            raise ValueError("grounding_missing: " + op.source)
+        bound[op.source] = remaining

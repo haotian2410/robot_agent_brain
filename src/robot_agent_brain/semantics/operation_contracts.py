@@ -1,6 +1,17 @@
 from ..contracts.task_intent import TaskType
 
 
+def mechanism_owner(name):
+    """Names understood by the simulation's whole-mechanism control contract.
+
+    A wire entity ID is arbitrary (and can be re-keyed in a merged segment).
+    It must never grant a door permission to operate without a handle.
+    """
+    from ..asset_name_normalization import canonical_name
+    key = canonical_name(str(name or ""))
+    return key if key in {"drawer", "cabinet", "microwave"} else None
+
+
 def validate_operation_contract(operation):
     prefix = "task_semantic_invalid: "
     if operation.task_type in {TaskType.GRASP, TaskType.RELEASE, TaskType.PRESS, TaskType.LOCATE, TaskType.SEARCH} and not operation.target:
@@ -37,13 +48,9 @@ def validate_operation_contract(operation):
     elif operation.task_type != TaskType.MOVE and any(v is not None for v in (operation.motion_direction, operation.distance_m, operation.motion_scale, operation.measurement)):
         raise ValueError(prefix + "motion parameters require move operation")
     if operation.task_type in {TaskType.OPEN, TaskType.CLOSE}:
-        # The control atomic skill addresses an articulated drawer by its
-        # scene object ID and chooses the drawer layer/handle itself.  A
-        # reference remains optional for this target; other door-like objects
-        # still require an explicit handle/operation part.
+        # The whole-object exception is checked with the declaring entity
+        # in TaskIntent.validate_references, before any grounding/dispatch.
         if not operation.target:
             raise ValueError(prefix + f"{operation.task_type.value} requires target")
-        if not operation.reference and operation.target not in {"drawer", "cabinet", "microwave"}:
-            raise ValueError(prefix + f"{operation.task_type.value} requires target and reference")
         if operation.reference and operation.target == operation.reference:
             raise ValueError(prefix + "open/close target and reference must differ")

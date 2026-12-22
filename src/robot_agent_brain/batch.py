@@ -2,7 +2,7 @@ import json
 import uuid
 from pathlib import Path
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .adapters.artifact_writer import ArtifactWriter
 
 
@@ -24,6 +24,17 @@ class BatchCase(BaseModel):
     expected: Expected = Field(default_factory=Expected)
     response_language: Literal["zh-CN","en-US"] | None = None
     continue_after_failure: bool = False
+
+
+class TurnExpectation(BaseModel):
+    """Optional row-per-turn expectations; old three-column input stays valid."""
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["scene_updated", "answered", "clarification_required", "plan_ready",
+                     "safe_rejection", "capability_unsupported", "simulation_completed"]
+    routes: list[Literal["scene_edit", "scene_layout", "scene_query", "robot_task"]] = Field(default_factory=list)
+    note: str = ""
+    assertions: dict = Field(default_factory=dict)
+    error_codes: list[str] = Field(default_factory=list)
 
 
 class BatchSession(BaseModel):
@@ -85,6 +96,23 @@ class BatchSession(BaseModel):
     baseline_digest: str | None = None
     parent_snapshot_turn: int | None = None
     role_bindings: dict = Field(default_factory=dict)
+    turn_expectations: list[TurnExpectation] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def aligned_expectations(self):
+        if self.turn_expectations and len(self.turn_expectations) != len(self.instructions):
+            raise ValueError("batch_expectations_length_mismatch")
+        return self
+
+    def for_turn(self, number):
+        if not self.turn_expectations:
+            return self
+        spec = self.turn_expectations[number - 1]
+        assertions = {**self.expected_assertions, **spec.assertions, "intent_note": spec.note}
+        if spec.routes:
+            assertions["expected_routes"] = spec.routes
+        return self.model_copy(update={"expected_outcome": spec.outcome,
+            "expected_error_codes": spec.error_codes, "expected_assertions": assertions})
 
     @field_validator("instructions")
     @classmethod

@@ -6,17 +6,43 @@ normalised. No default colour, vision inference, or asset substitution occurs.
 from __future__ import annotations
 import re
 from ..errors import BrainError
-from ..scene.colors import ALIASES, PALETTE, ColorResolver
+from ..scene.colors import ALIASES, PALETTE, ColorResolver, color_name
 
 
-def noun_colors(instruction, catalog):
+_COLORS = re.compile(
+    r"#[\da-f]{6}(?:[\da-f]{2})?(?![a-z0-9_])|"
+    + "|".join((r"\b" + re.escape(key) + r"\b") if key.isascii() else re.escape(key)
+               for key in sorted({*ALIASES, *PALETTE}, key=lambda word: (-len(word), word))),
+    re.I)
+
+
+def color_choices(text):
+    """Available spellings only. An input token never assigns a colour to a role.
+
+    An observed object's colour is not evidence the user requested a filter.
+    Keep alpha and arbitrary hex literals exact, including on a retry.
+    """
+    choices = set()
+    for match in _COLORS.finditer(text):
+        word = match[0]
+        choices.update((word, color_name(word), ColorResolver.resolve(word)))
+    return sorted(choices)
+
+
+
+def noun_colors(instruction, catalog, *, display_names=False):
     if catalog is None:
         return {}
     labels = {}
     for asset in catalog.models:
-        for label in (asset.name, *asset.aliases):
+        displays = (getattr(asset, "display_name", ""), getattr(asset, "display_name_chinese", "")) if display_names else ()
+        for label in (asset.name, *asset.aliases, *displays):
             if label:
                 labels.setdefault(label.casefold(), set()).add(asset.name.casefold())
+    return _literal_pairs(instruction, labels)
+
+
+def _literal_pairs(instruction, labels, *, citations=False):
     if not labels:
         return {}
     colors = r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?|" + "|".join(
@@ -26,13 +52,80 @@ def noun_colors(instruction, catalog):
     pattern = re.compile(r"(?<![a-zA-Z])(?P<color>" + colors + r")(?:\s|的)*(?P<noun>" + nouns + r")(?:s)?(?![a-zA-Z])", re.I)
     result = {}
     for match in pattern.finditer(instruction):
-        names = labels[match['noun'].casefold()]
+        # A full, quoted role owns its own attributes. Its unqualified
+        # head can also occur as a different role in the same request.
+        names = labels.get(match[0].casefold()) if citations else None
+        if names is None:
+            names = labels[match['noun'].casefold()]
         if len(names) != 1:
             continue
         name = next(iter(names))
         result.setdefault(name, []).append({'color': ColorResolver.resolve(match['color']),
             'modifier': match['color'], 'text': match.group(), 'start': match.start(), 'end': match.end()})
     return result
+
+
+def _quoted_roles(entities, instruction):
+    # Robot U has no OLS snapshot. Check only the model's own role
+    # citations. No scene name or catalog-derived label enters a retry.
+    labels = {}
+    compounds = tuple(k for k in ALIASES if k.endswith("色")) + tuple(c + " " for c in PALETTE)
+    for entity in entities:
+        for noun in (*entity.aliases, entity.semantic_name):
+            word = noun.strip().casefold()
+            if not word:
+                continue
+            labels.setdefault(word, set()).add(entity.entity_id)
+            if word in instruction.casefold():
+                suffix = next((word[len(c):].removeprefix("的") for c in compounds
+                               if word.startswith(c)), "")
+                if suffix:
+                    labels.setdefault(suffix, set()).add(entity.entity_id)
+    return _literal_pairs(instruction, labels, citations=True)
+
+
+def verify_attributes(payload, request, exclusions=None):
+    """A citation may disprove an interpretation, never create a missing filter.
+
+    With multiple occurrences only the author of the plan knows which
+    entity is a new object, an existing selector, or a reference. Negation
+    is represented by a signed predicate, not by rescanning the words in
+    front of a colour. A missing explicit colour still fails verification.
+    """
+    if not payload:
+        return None
+    robot = request.route_hint == "robot_task"
+    if robot:
+        evidence = _quoted_roles(payload.entities, request.instruction)
+    else:
+        # Reuse the symbols supplied to U. Rebuilding a second dictionary
+        # from model names loses category/tag aliases and custom scene names.
+        context = getattr(request, "scene_context", {})
+        names = context.get("reference_names", context.get("query_names"))
+        if names is None:
+            evidence = noun_colors(request.instruction, request.asset_catalog, display_names=True)
+        else:
+            labels = {phrase.casefold(): {n.casefold() for n in options}
+                      for phrase, options in names["names"].items() if options}
+            evidence = _literal_pairs(request.instruction, labels)
+    if evidence:
+        from ..contracts.turn import ExcludedColor
+        offered = {}
+        for entity in payload.entities:
+            name = entity.entity_id if robot else entity.semantic_name.casefold()
+            if name:
+                values = offered.setdefault(name, set())
+                if entity.color:
+                    values.add(str(ColorResolver.resolve(entity.color)))
+                values.update(ColorResolver.resolve(term.cl)
+                              for term in (exclusions or {}).get(entity.entity_id, ())
+                              if isinstance(term, ExcludedColor))
+        for name in evidence.keys() & offered.keys():
+            required = {str(m["color"]) for m in evidence[name]}
+            if not required <= offered[name]:
+                return ("task_understanding_attribute_conflict" if offered[name]
+                        else "task_understanding_attribute_unbound")
+    return None
 
 
 def preserve_edit_colors(turn, request):

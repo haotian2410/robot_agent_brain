@@ -92,7 +92,35 @@ _AMPLITUDE = re.compile(r"一点|一些|稍微|轻微|一段|适中|很多|大�
                         r"\b(a little|a bit|slightly|somewhat|moderately|a lot|far)\b|\bsome\s*$", re.I)
 
 
-def motion_bindings(instruction, operations, kind_field):
+def _quoted_travel(instruction, operations, movers, strokes):
+    """Check role-local citations, without reconstructing clauses or directions.
+
+    A single quote may control a collective move. It remains illegal to
+    replace an explicit amount with a guess or ignore a second distance.
+    """
+    updates = {}
+    citations = set()
+    mover_indices = {i for i, _ in movers}
+    for index, op in [*movers, *strokes]:
+        qty = op.measurement
+        if qty is None:
+            if index in mover_indices and not (op.motion_scale and _AMPLITUDE.search(instruction)):
+                raise ValueError("motion_distance_evidence_missing")
+            continue
+        qty.verify_binding(instruction, getattr(op, "operation_id", None) or f"op-{index+1}", "distance_m")
+        if op.motion_scale or (op.distance_m is not None and not math.isclose(op.distance_m, qty.metres)):
+            raise ValueError("measurement_normalization_mismatch")
+        if qty.metres > 2:
+            raise ValueError("motion_distance_out_of_range")
+        updates[index] = {"distance_m": qty.metres}
+        citations.add(qty.phrase)
+    if len(movers) + len(strokes) == len(operations) and any(
+            m[0] not in citations for m in LENGTH.finditer(instruction)):
+        raise ValueError("motion_distance_evidence_missing")
+    return updates
+
+
+def motion_bindings(instruction, operations, kind_field, *, explicit_roles=False):
     """Resolve lengths for the model's bound movements, preserving direction and roles.
 
     Older payloads lack quotations. For those we accept one unambiguous measure
@@ -106,6 +134,8 @@ def motion_bindings(instruction, operations, kind_field):
     # Python appends dialogue metadata after the user clause. Its comma-separated
     # entity names are not additional movement clauses or evidence of a length.
     instruction = instruction.partition(" [dialogue_")[0]
+    if explicit_roles and all(op.measurement or op.distance_m is None for _, op in moves + strokes):
+        return _quoted_travel(instruction, operations, moves, strokes)
     clauses = [s.strip() for s in _CLAUSE_BREAK.split(instruction) if s.strip()]
     # When D/U supplies one clause per operation, lengths on other
     # operations (for example a landing endpoint) belong to their own slots.
@@ -187,9 +217,9 @@ def motion_bindings(instruction, operations, kind_field):
     return result
 
 
-def normalize_scene_motion(instruction, edit):
+def normalize_scene_motion(instruction, edit, *, explicit_roles=False):
     from ..contracts.turn import SceneEditIntent
-    updates = motion_bindings(instruction, edit.operations, "operation")
+    updates = motion_bindings(instruction, edit.operations, "operation", explicit_roles=explicit_roles)
     return edit.model_copy(update={"operations": [
         SceneEditIntent.model_validate({**op.model_dump(), **updates[i]}) if i in updates else op
         for i, op in enumerate(edit.operations)
@@ -201,7 +231,7 @@ def normalize_scene_motion(instruction, edit):
 _CENTER_DISTANCE = re.compile(
     r"cent(?:er|re)[ -]to[ -]cent(?:er|re)|中心到中心|中心(?:点)?(?:之间|间)?(?:同样|同样地|均|各)?(?:相隔|相距|间隔|距(?:离)?)", re.I)
 _EDGE_DISTANCE = re.compile(
-    r"edge[ -]to[ -]edge|clear(?:ance| gap)|外缘净距|边缘净距|净间距|净距|"
+    r"edge[ -]to[ -]edge|clear(?:ance| gap)|\bgap\b|外缘净距|边缘净距|净间距|净距|"
     r"(?:边缘|外缘)(?:之间|间)?(?:相隔|相距|间隔|空出|留出|留有)", re.I)
 
 
@@ -211,6 +241,7 @@ def landing_quantities(clause):
         before, after = clause[:q.start()], clause[q.end():]
         if (re.search(side + r"(?:边|面|外|方|侧|边界|以外|\s)*$", before, re.I)
                 or re.match(r"\s*(?:(?:to|on|in)\s+(?:the\s+)?)?" + side, after, re.I)
+                or re.match(r"\s*(?:clear\s+)?(?:gap|clearance)\b", after, re.I)
                 or any(m.end() == len(before.rstrip()) for pattern in (_CENTER_DISTANCE, _EDGE_DISTANCE)
                        for m in pattern.finditer(before.rstrip()))):
             yield q
@@ -231,7 +262,7 @@ def explicit_distance_basis(text):
     return None
 
 
-def validate_landings(turn, instruction):
+def validate_landings(turn, instruction, *, explicit_roles=False):
     """Check endpoint evidence before any scene edit or plan is materialized."""
     if turn.status != "accepted" or not (turn.scene_edit or turn.task_intent):
         return
@@ -245,7 +276,7 @@ def validate_landings(turn, instruction):
         clause = clauses[i] if len(clauses) == len(ops) else instruction if len(ops) == 1 else ""
         if not clause:
             continue
-        if offset:
+        if offset and not explicit_roles:
             basis = explicit_distance_basis(clause)
             if offset.basis != (basis or "reference_boundary"):
                 raise ValueError("placement_offset_basis_mismatch")

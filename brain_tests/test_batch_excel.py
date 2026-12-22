@@ -10,6 +10,47 @@ from robot_agent_brain.cli import parser
 openpyxl = pytest.importorskip("openpyxl")
 
 
+@pytest.mark.parametrize("broken", [
+    None, "duplicate", "rejected", "rewritten", "stale", "late_write", "unexpected_step", "implicit",
+])
+def test_earlier_committed_edits_require_explicit_expectation_and_matching_receipts(broken):
+    from robot_agent_brain.batch_oracle import evaluate_turn
+    from robot_agent_brain.web.protocol import digest
+
+    snapshots = [{"scene_schema_version": 1, "scene_id": 8, "scene_version": i, "objects": []}
+                 for i in range(1, 4)]
+    a, b, c = map(digest, snapshots)
+    before, _, after = snapshots
+    kinds = ["scene_edit", "scene_layout"]
+    expected = {"committed_prefix": kinds}
+    steps = [dict(state="completed", kind=kind, outcome="scene_updated", commits=1,
+                  scene_digest_before=x, scene_digest_after=y)
+             for kind, x, y in zip(kinds, (a, b), (b, c), strict=True)]
+    steps.extend([dict(state="stopped", outcome="clarification_required", commits=0,
+                       scene_digest_before=c, scene_digest_after=c), dict(state="not_run", commits=0)])
+    receipts = [dict(transactionID=str(i), status="committed", sceneDigest=value)
+                for i, value in enumerate([b, c])]
+    if broken == "duplicate":
+        receipts[1]["transactionID"] = receipts[0]["transactionID"]
+    if broken == "rejected":
+        receipts[0]["accepted"] = False
+    if broken == "rewritten":
+        steps[2]["scene_digest_after"] = a
+    if broken == "stale":
+        after = snapshots[1]
+    if broken == "late_write":
+        steps[-1]["commits"] = 1
+    if broken == "unexpected_step":
+        steps[0]["kind"] = "robot_task"
+    if broken == "implicit":
+        expected.clear()
+    result = dict(outcome="clarification_required", executed=False, metrics={"steps": steps},
+                  commitReceipts=receipts)
+    check = evaluate_turn(expected=expected, expected_outcome="clarification_required", result=result,
+                          before_scene=before, after_scene=after)
+    assert bool(check["errors"]) == bool(broken)
+
+
 def workbook(tmp_path, rows, headers=("测试大类", "功能小类", "用户指令")):
     book = openpyxl.Workbook()
     sheet = book.active
@@ -21,6 +62,38 @@ def workbook(tmp_path, rows, headers=("测试大类", "功能小类", "用户指
     book.save(path)
     book.close()
     return path
+
+
+def test_preset_scene_and_per_turn_expectations_do_not_leak(tmp_path):
+    from robot_agent_brain.batch_service import _check_expectation
+    path = workbook(tmp_path, [
+        ("预设", "连续", "改色\n拿起来\n有几个", "presets/03.json",
+         'scene_updated|scene_edit|改色\n{"outcome":"plan_ready","routes":["robot_task"]}\nanswered|scene_query'),
+        ("预设", "空白", "增加一个苹果", None, None)
+    ], headers=("测试大类", "功能小类", "用户指令", "预设场景", "逐轮预期"))
+    document = load_batch_input(path)
+    a, b = document["sessions"]
+    assert document["compile_manifest"]["format"] == "operation_matrix_xlsx/2"
+    assert a.scene == "presets/03.json" and b.scene is None
+    assert b.for_turn(1).expected_outcome is None
+    assert a.expected_outcome is None
+    assert a.for_turn(1).expected_assertions["intent_note"] == "改色"
+    assert a.for_turn(2).expected_assertions == {"expected_routes": ["robot_task"], "intent_note": ""}
+    assert a.for_turn(3).expected_outcome == "answered"
+    assert _check_expectation(a.for_turn(2), {"outcome":"plan_ready"}, {})[0] == "passed"
+    assert _check_expectation(a.for_turn(1), {"outcome":"plan_ready"}, {})[0] == "failed"
+
+
+@pytest.mark.parametrize("preset,expectation,column", [
+    ("bad.txt", None, "D"), ("=A2", None, "D"), (None, "answered", "E"),
+    (None, "answered|robot_task\nanswered|unknown", "E"),
+    (None, "bogus\nscene_updated", "E"), (None, "=A2", "E")
+])
+def test_excel_preset_diagnostics(tmp_path, preset, expectation, column):
+    path = workbook(tmp_path, [("多轮", "歧义", "更换\n再看", preset, expectation)],
+                    headers=("测试大类", "功能小类", "用户指令", "预设场景", "逐轮预期"))
+    with pytest.raises(ValueError, match="sheet=测试矩阵 row=2 column=" + column):
+        load_batch_input(path)
 
 
 def test_excel_rows_are_isolated_and_only_newlines_split_turns(tmp_path):

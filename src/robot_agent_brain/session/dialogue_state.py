@@ -15,6 +15,12 @@ class FocusTurn(BaseModel):
 
 class DialogueState(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # A generic noun can refer to an earlier, heterogeneous set. It
+    # describes no particular asset, instance, or number of instances.
+    GENERIC_NOUNS: ClassVar[frozenset[str]] = frozenset({
+        "object", "objects", "item", "items", "物体", "物品", "东西"})
+    # A language projection, separate from all live bindings and object handles.
+    accepted_utterances: list[str] = Field(default_factory=list)
     last_entity_id: SceneId | None = None
     last_entity_ids: list[SceneId] = Field(default_factory=list)
 
@@ -46,10 +52,13 @@ class DialogueState(BaseModel):
                 names = [asset_name_for_object(known[i], index, assets, aliases) for i in ids]
                 entries[key] = dict(role=role, turn_id=turn.turn_id, ids=ids, names=names)
         published = {}
+        active = self.last_entity_ids or ([self.last_entity_id] if self.last_entity_id is not None else [])
         for item in entries.values():
             identity = (self.focus_scope, scene.scene_id, scene.scene_version, scene.scene_sub_version,
                         item["turn_id"], item["role"], tuple(item["ids"]))
             handle = "f" + hashlib.sha256(repr(identity).encode()).hexdigest()[:20]
+            if not self.incomplete_focus_set and active and item["ids"] == active:
+                item["current"] = True
             published[handle] = item
         return published
 
@@ -80,8 +89,14 @@ class DialogueState(BaseModel):
     # pronouns are matched here rather than left to the model.  他/她 count as 它 because
     # that typo is what people actually type (and what the five-clause sentence used), and
     # the lookbehind keeps 其他/其它 -- "the others" -- out of the match.
-    PRONOUN_PLURAL: ClassVar[re.Pattern] = re.compile(r"它们|他们|她们|这些|那些|\b(?:them|these|those)\b", re.I)
-    PRONOUN_SINGULAR: ClassVar[re.Pattern] = re.compile(r"(?<!其)(?:它|他|她)(?!们)|刚才那个|这个物体|上一个物体|\bit\b|\bthe one (?:you |we )?just added\b|\b(?:this|that)(?: (?:one|object)\b|(?=\s*[.!?]?$))", re.I)
+    # Grammatical case does not change a focus grant. U decides which
+    # participant (including a landmark) uses the granted reference.
+    PRONOUN_PLURAL: ClassVar[re.Pattern] = re.compile(
+        r"它们|他们|她们|[这那](?:些|俩|几|[二两三四五六七八九十百\d]+(?=[个只支件根把块种枚台辆瓶颗]))"
+        r"|\b(?:they|them|theirs?|these|those)\b", re.I)
+    PRONOUN_SINGULAR: ClassVar[re.Pattern] = re.compile(
+        r"(?<!其)(?:它|他|她)(?!们)|刚才那个|这个物体|上一个物体|\bits?\b"
+        r"|\bthe one (?:you |we )?just added\b|\b(?:this|that)(?: (?:one|object)\b|(?=\s*[.!?]?$))", re.I)
 
     @staticmethod
     def _exclusion_info(instruction):
@@ -92,11 +107,17 @@ class DialogueState(BaseModel):
             return ("single" if match.group() == "另一个" or match.group().lower() == "the other" and not re.match(r"\s+\w+s\b", suffix, re.I) else "all"), suffix
         return None, ""
 
-    def contextualize(self, instruction, scene, *, aliases=None, assets=None):
+    def reference_scope(self, instruction, scene, *, aliases=None, assets=None, typed_scope=True):
+        """Publish the *available* previous subjects, never select a U role.
+
+        The role protocol carries the requested noun, filter and quantity.
+        Keep the whole set available until bindings() intersects each role
+        with the confirmed IDs. Only old text-only consumers preselect names.
+        """
         by_id = {o.object_id_in_scene: o for o in scene.objects}
         ids = self.last_entity_ids or ([self.last_entity_id] if self.last_entity_id is not None else [])
         plural = bool(self.PRONOUN_PLURAL.search(instruction))
-        exclusion_kind, _ = self._exclusion_info(instruction)
+        exclusion_kind = None if typed_scope else self._exclusion_info(instruction)[0]
         if (plural or exclusion_kind == "all") and self.incomplete_focus_set:
             raise ValueError("dialogue_reference_missing")
         if exclusion_kind:
@@ -106,25 +127,23 @@ class DialogueState(BaseModel):
             names = [asset_name_for_object(by_id[i], SceneIndex(scene), assets, aliases) for i in excluded]
             if not all(names):
                 raise ValueError("dialogue_reference_missing")
-            return instruction + f" [dialogue_exclude={','.join(dict.fromkeys(names))}]"
+            return {"dialogue_exclude": list(dict.fromkeys(names))}
         if not (plural or self.PRONOUN_SINGULAR.search(instruction)):
-            return instruction
+            return {}
         if not ids or any(i not in by_id for i in ids):
             # Demonstratives on the first turn may describe the visible
             # current scene; only a singular pronoun requires a prior binding.
             if plural and not ids and not re.search(r"\bthem\b", instruction, re.I):
-                return instruction
+                return {}
             raise ValueError("dialogue_reference_missing")
         if not plural and len(ids) != 1:
             raise ValueError("dialogue_reference_ambiguous")
         marker = "dialogue_ref_set" if plural else "dialogue_ref"
-        semantics = [SceneIndex(scene).semantic(i) for i in ids]
-        if any(value is None for value in semantics):
+        index = SceneIndex(scene)
+        names = list(dict.fromkeys(asset_name_for_object(by_id[i], index, assets, aliases) for i in ids))
+        if not all(names):
             raise ValueError("dialogue_reference_missing")
-        names = list(dict.fromkeys(canonical_name(value.semantic_name) for value in semantics))
-        if plural:
-            index = SceneIndex(scene)
-            names = list(dict.fromkeys(asset_name_for_object(by_id[i], index, assets, aliases) for i in ids))
+        if plural and not typed_scope:
             suffix = instruction[self.PRONOUN_PLURAL.search(instruction).end():].lstrip(' 的')
             labels = {**{name: name for name in names}, **(aliases or {})}
             matches = {canonical_name(name, aliases) for label, name in labels.items()
@@ -132,10 +151,57 @@ class DialogueState(BaseModel):
             if matches:
                 names = [name for name in names if name in matches]
                 if not names:
-                    return instruction
-        return instruction + f" [{marker}={','.join(names)}]"
+                    return {}
+        return {marker: names}
 
-    def apply_exclusions(self, turn, scene, *, aliases=None):
+    def contextualize(self, instruction, scene, *, aliases=None, assets=None, typed_scope=False):
+        """Compatibility adapter for text-only providers and archived prompts."""
+        scope = self.reference_scope(instruction, scene, aliases=aliases, assets=assets, typed_scope=typed_scope)
+        return self.legacy_annotation(instruction, scope)
+
+    @staticmethod
+    def legacy_annotation(instruction, scope):
+        return instruction + "".join(f" [{key}={','.join(names)}]" for key, names in scope.items())
+
+    def bind_complements(self, turn, scene, *, aliases=None, assets=None, category_aliases=None):
+        """Apply the declared scope to just those roles. Never infer quantity.
+
+        Positive membership, sibling roles and instance filters are independent
+        of which IDs were in the last confirmed focus.
+        """
+        from ..grounding.semantic_entity_selector import discover_candidates
+
+        previous = self.last_entity_ids or [self.last_entity_id]
+        known = {obj.object_id_in_scene for obj in scene.objects}
+        if self.incomplete_focus_set or not previous or not set(previous) <= known:
+            raise ValueError("dialogue_reference_missing")
+        field = {"robot_task": "task_intent", "scene_edit": "scene_edit", "scene_query": "scene_query"}[turn.turn_kind]
+        payload = getattr(turn, field)
+        roles = set(turn.focus_complements)
+        forbidden = set()
+        if turn.scene_edit:
+            forbidden = {op.target for op in payload.operations if op.operation == "add"}
+            forbidden.update(op.replacement_entity for op in payload.operations if op.operation == "replace")
+        if roles & forbidden or not roles <= {e.entity_id for e in payload.entities}:
+            raise ValueError("grounding_binding_conflict: focus requires an existing role")
+        result = []
+        for entity in payload.entities:
+            if entity.entity_id not in roles:
+                result.append(entity)
+                continue
+            if entity.dialogue_ref or entity.dialogue_ref_set or entity.scene_object_ids:
+                raise ValueError("grounding_binding_conflict: competing instance scopes")
+            base = entity.model_copy(update={"color": None, "tags": [], "exclude_scene_object_ids": []})
+            pool = discover_candidates(base, scene, category_aliases, aliases=aliases, assets=assets,
+                                       strict_category=True)
+            exclude = set(previous).intersection(obj.object_id_in_scene for obj in pool)
+            if not exclude:
+                raise ValueError("dialogue_reference_missing")
+            result.append(entity.model_copy(update={
+                "exclude_scene_object_ids": sorted(exclude.union(entity.exclude_scene_object_ids))}))
+        return turn.model_copy(update={field: payload.model_copy(update={"entities": result})})
+
+    def apply_exclusions(self, turn, scene, *, aliases=None, assets=None):
         """Bind 'another' in Python; never ask the model for physical IDs."""
         exclusion_kind, suffix = self._exclusion_info(turn.instruction)
         if not exclusion_kind or turn.status != "accepted":
@@ -144,7 +210,8 @@ class DialogueState(BaseModel):
                     self.last_entity_ids or [self.last_entity_id])
         if not excluded or any(i is None for i in excluded):
             raise ValueError("dialogue_reference_missing")
-        semantics = [SceneIndex(scene).semantic(i) for i in excluded]
+        index = SceneIndex(scene)
+        semantics = [index.semantic(i) for i in excluded]
         if any(semantic is None for semantic in semantics):
             raise ValueError("dialogue_reference_missing")
         field = {"robot_task": "task_intent", "scene_edit": "scene_edit",
@@ -157,11 +224,12 @@ class DialogueState(BaseModel):
         aliases = {key.casefold(): value.casefold() for key, value in (aliases or {}).items()}
         def canonical(name):
             return canonical_name(name, aliases)
+        identities = [asset_name_for_object(index.object(i), index, assets, aliases) for i in excluded]
         candidates = [entity for entity in payload_entities
-                      if any(canonical(semantic.semantic_name) in
+                      if any(identity in
                       {canonical(name) for name in [entity.semantic_name, *entity.aliases]}
                       or entity.category_only and not entity.semantic_name and entity.category == semantic.category
-                      for semantic in semantics)]
+                      for identity, semantic in zip(identities, semantics))]
         noun_phrase = re.split(r"都|改|换|移|挪|放|删|拿|抓|推|拉|旋|缩|摆|排|在|到|是|有", suffix, maxsplit=1)[0]
         described = set()
         for entity in payload_entities:
@@ -278,7 +346,7 @@ class DialogueState(BaseModel):
                 if narrowed:
                     ids = narrowed
                 elif (not entity.category_only or canonical_name(entity.semantic_name, aliases)
-                      not in {"object", "objects", "item", "items", "物体", "物品", "东西"}):
+                      not in self.GENERIC_NOUNS):
                     raise ValueError("dialogue_reference_missing")
                 if narrowed:
                     from ..grounding.semantic_entity_selector import discover_candidates

@@ -171,9 +171,9 @@ ARM_ASSIGNMENT_PROMPT = _load_prompt("arm_assignment_v1.txt")
 ATOMIC_MULTI_ARM_RULES_PROMPT = _load_prompt("atomic_multi_arm_rules_v1.txt")
 VISION_GROUNDING_PROMPT = _load_prompt("vision_grounding_v1.txt")
 SKILL_PLANNING_PROMPT = _load_prompt("skill_planning_v2.txt")
-def build_atomic_draft_output_rules() -> str:
+def build_atomic_draft_output_rules(*, fusion=False) -> str:
     """Separate the model's draft envelope from the Control file envelope."""
-    return """
+    instructions = """
 
 ## Brain 规划阶段专用输出格式
 上面的 Control 文档定义技能语义，不要求本次模型生成完整控制请求文件。
@@ -186,9 +186,20 @@ mechanism_state 按关节名给出当前场景实测的 current 和行程 limits
 按已绑定的操作与机构实际状态规划。已有开口可供放置时直接抓放；仅把可动机构作为放置目的地，不代表用户要求操作把手。
 pick_and_place 中只 pick 已绑定的 source，只 put 到 destination。行程上限不是目标开度；不得因尚有剩余行程而补拉到上限。
 独立的机构开合操作按 operations 顺序执行。需要先开机构再搬运时，先完成把手操作、释放并撤离，再抓取搬运物。
-抓放动作保留相应的 retreat。
+"""
+    if not fusion:
+        instructions += "抓放动作保留相应的 retreat。\n"
+    instructions += """\
 推拉成功后仍夹持同一把手，release 的 target 是该把手。
 不要输出 Markdown、解释文字或完整请求文件。不要因为省略文件级字段而省略必要动作。
+"""
+    if fusion:
+        return instructions + """
+operation 表示最终任务。grasp 对应持物抬起的 PickUp。图里的 Pick 只是抓住的中间阶段。pick_and_place 对应完整搬运图，保留抓放各自的 retreat。若已持有源物，直接展开 PlaceOn。
+空手接到 grasp、目标编号 17 时的完整草稿：
+{"commands":[{"command_id":"1","skill_name":"approach","parameters":{"target":17}},{"command_id":"2","skill_name":"pick","parameters":{"target":17}},{"command_id":"3","skill_name":"lift_up","parameters":{}}]}
+"""
+    return instructions + """\
 格式示例：{"commands":[{"command_id":"1","skill_name":"approach","parameters":{"target":17}}]}。
 此例只说明格式，17不是默认目标，也不是完整任务计划；实际目标和完整动作序列必须来自本次任务。
 """
@@ -210,7 +221,7 @@ def _atomic_skill_interface(source_path):
     return source.partition("\n## 4. 常用任务级 Skill Graph")[0], sha
 
 
-def build_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
+def build_atomic_skill_prompt(source_path: str | Path | None = None, *, fusion=False) -> tuple[str, str | None]:
     from ..contracts.task_recipes import load_task_graphs
     interface, sha = _atomic_skill_interface(source_path)
     # Control documents both arm modes. Keep shared skill definitions and
@@ -220,7 +231,7 @@ def build_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[st
     recipes = [f"{name} = " + " → ".join(step.skill for step in graph.steps)
                for name, graph in catalog.graphs.items() if graph.mode == "single"]
     return (interface + "\nBrain 任务图 " + catalog.revision + "\n" + "\n".join(recipes)
-            + build_atomic_skill_reference_tables() + build_atomic_draft_output_rules(), sha)
+            + build_atomic_skill_reference_tables() + build_atomic_draft_output_rules(fusion=fusion), sha)
 
 
 def build_dual_atomic_skill_prompt(source_path: str | Path | None = None) -> tuple[str, str | None]:
@@ -308,7 +319,7 @@ def build_asset_catalog_prompt(assets, aliases=None, *, snapshot=None, registere
                      "can_place": item.can_place})
         rows[-1].update(scalable=item.scalable, scale_range=item.scale_range)
     lines = ["\n当前 OLS 资产目录（revision=%s）。新建/替换只能选择其中真实存在的 asset_key；不要输出目录外名称、数字实例ID或本地路径：" % snapshot.revision]
-    lines.append("tags 是物体语义标签（中文），用于匹配用户指令中的物体描述。从用户指令中提取相关标签填入 entities[].tags 数组。")
+    lines.append("tags 是目录的语义标签，用于匹配用户描述。对象属性只填指令中明确指定的颜色、材质或款式。")
     if compact and rows:
         # One shared header avoids repeating the same field names on every
         # asset. JSON arrays preserve nulls, booleans and every OLS alias.

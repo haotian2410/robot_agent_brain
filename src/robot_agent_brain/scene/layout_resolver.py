@@ -192,9 +192,10 @@ class LayoutResolver:
 
     def resolve_candidate(self, spec, plan, scene, *, defaults=None,
                           seen_scene_object_ids=None, next_scene_object_id=None, instance_ids=None):
-        """Search spacing only when explicitly authorized; publish no trials.
+        """Search only where explicitly authorized; publish no trials.
 
-        Regular patterns retain their center, region, ordering and exact count.
+        An unrestricted support region can use a rigid shift. An explicit
+        center or anchor always stays fixed. Preserve ordering and count.
         Automatic circles search their derived radius; fixed radii and free
         paths are not retried. Every trial undergoes the full geometry checks.
         """
@@ -203,6 +204,7 @@ class LayoutResolver:
                     and (spec.pattern.kind in {"line", "grid", "checker", "alternating"} or auto_radius)
                     and spec.operation != "replace")
         attempts = 48 if adaptive else 1
+        last_collision = None
         for attempt in range(attempts):
             try:
                 result = self._resolve_candidate_once(spec, plan, scene, defaults=defaults,
@@ -223,10 +225,19 @@ class LayoutResolver:
                                                operation=spec.operation,
                                                requested_count=spec.items.requested_count,
                                                clearance_m=spec.constraints.min_clearance_m)
-                # Increasing a centered regular pattern cannot repair capacity
-                # or support failures. Never retry identity/schema/asset errors.
+                # A larger spacing which no longer fits does not prove the
+                # original group is too large. Keep the last real conflict.
+                if str(error) == "scene_layout_capacity_exceeded" and last_collision is not None:
+                    last_collision.issue.details.update(
+                        candidate_attempts=attempt + 1,
+                        search_stopped_by=str(error),
+                        last_rejected_spacing_factor=1.1 ** attempt,
+                    )
+                    raise last_collision from error
                 if str(error) != "scene_layout_collision" or attempt + 1 == attempts:
                     raise
+                if isinstance(error, BrainError):
+                    last_collision = error
 
     def _resolve_candidate_once(self, spec, plan, scene, *, defaults=None,
                           seen_scene_object_ids=None, next_scene_object_id=None,
@@ -359,6 +370,27 @@ class LayoutResolver:
                 yaws = pattern_yaws(spec, [(s.u, s.v) for s in plan.slots],
                     scale=tuple(origin_high[a] - origin_low[a] for a in (0, 1)))
                 quaternions, linears = self._linears(yaws, scene, instance_ids if rearranging else None)
+        shift = None
+        if (not path_region and not direct_centers
+                and spec.region.kind == "surface_region" and spec.region.side == "any"
+                and spec.spacing.mode == "auto" and spec.spacing.auto
+                and spec.operation in {"create", "rearrange"}
+                and spec.pattern.kind in {"line", "grid", "checker", "alternating", "circle"}):
+            from .group_translation import nearest_translation
+            top = world_bounds(facts.asset(support, scene), world_transform(scene, ref.object_id))[1][2]
+            footprints = []
+            for slot, (low, high) in zip(plan.slots, sizes, strict=True):
+                midpoint = [center[a] + (v - .5) * spans[a] for a, v in enumerate((slot.u, slot.v))]
+                half = [(high[a] - low[a]) / 2 for a in (0, 1)]
+                footprints.append(((midpoint[0]-half[0], midpoint[1]-half[1], top),
+                                   (midpoint[0]+half[0], midpoint[1]+half[1], top+high[2]-low[2])))
+            ignored = {ref.object_id}
+            if rearranging:
+                ignored.update(instance_ids)
+            shift = nearest_translation(footprints, editor._obstacle_bounds(scene, facts, ignored),
+                lo, hi, margin=spec.region.margin_m, clearance=spec.constraints.min_clearance_m)
+            if shift is not None:
+                center = [value + delta for value, delta in zip(center, shift, strict=True)]
         operations, ids = [], []
         candidate = scene
         for index, (slot, model) in enumerate(zip(plan.slots, models)):
@@ -436,6 +468,8 @@ class LayoutResolver:
             assumptions = ["layout_origin_bounds_xy_m=" + json.dumps([origin_low, origin_high])]
         else:
             assumptions = [f"layout_spacing_m={spacing}"]
+        if shift and any(shift):
+            assumptions.append(f"layout_group_translation_xy_m=[{shift[0]}, {shift[1]}]")
         if len(ids) != spec.items.requested_count:
             reason = ("explicit_grid_at_least" if spec.pattern.kind in {"grid", "checker"}
                       and spec.pattern.rows is not None and spec.pattern.cols is not None

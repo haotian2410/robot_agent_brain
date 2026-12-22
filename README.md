@@ -9,6 +9,11 @@ It intentionally does **not** depend on MuJoCo, `robot_agent_control`, MJCF,
 IK, robot collision checking, reachability, path/trajectory planning, gripper
 simulation, runtime playback, or execution verification.
 
+## 仿真对话与批测
+
+浏览器与服务批测共用任务入口。现有版本的隔离启动和四类路由见 [融合版 V2](docs/fusion_v2.md)。
+新会话可按 [V3 试用说明](docs/fusion_v3.md) 在独立端口验证统一上下文理解、语义拆分、对象引用和任务修订。V3 默认关闭。
+
 ## 双臂与原始场景扩展
 
 已支持部署 profile 驱动的单/双臂配置、双臂分阶段抓取/放置/移动规划、逐臂反馈，

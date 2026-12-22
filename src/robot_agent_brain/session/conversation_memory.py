@@ -12,6 +12,9 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from ..context_v3.contracts import Pending, TurnFact
+from ..context_v3.manifest.state import ManifestState
+from .fusion_memory import GoalMemory
 
 
 class FailureChainState(StrEnum):
@@ -77,6 +80,9 @@ class StepLedgerEntry(BaseModel):
     original_step_index: int
     task_revision: int = 0
     instruction: str
+    # Adjacent motion clauses share an execution segment. Retain their
+    # language boundaries for amendments and for recovering that segment.
+    source_clauses: list[str] = Field(default_factory=list)
     route_hint: str | None = None
     status: Literal[
         "planned", "processing", "committed", "executed_confirmed", "answered",
@@ -127,6 +133,7 @@ class ConversationTurn(BaseModel):
     client_request_id: str | None = None
     web_task_id: str | None = None
     raw_user_text: str
+    context_facts: list[TurnFact] = Field(default_factory=list)
     effective_instruction: str | None = None
     assistant_final_text: str = ""
     final_outcome: str
@@ -191,14 +198,72 @@ class FailureChain(BaseModel):
     def failed_user_turn_count(self) -> int:
         return len(self.failed_user_turn_ids)
 
+    def capture_steps(self, turn: ConversationTurn, result: dict, *, context=None) -> None:
+        """Use one authoritative source, in order of fidelity.
+
+        The pre-dispatch checkpoint includes exact receipts, the full suffix
+        and assistant-independent operation labels. Single-step failures may
+        have no checkpoint. Only those need a projection from the response.
+        """
+        if turn.step_ledger:
+            self.step_ledger = [item.model_copy(deep=True) for item in turn.step_ledger]
+            return
+        if context is not None and self.step_ledger:
+            if context.get("resume"):
+                from .fusion_memory import retain_revision
+                retain_revision(self, turn)
+                return
+            if context.get("intent") == "ask":
+                return
+        metrics = result.get("metrics")
+        rows = metrics.get("steps") if isinstance(metrics, dict) else None
+        rows = rows or [{"step": 1, "outcome": turn.final_outcome, "execution": result.get("execution")}]
+        entries = []
+        for index, row in enumerate(rows, 1):
+            step = int(row.get("step", index))
+            route = row.get("decomposition_kind") or result.get("turn_kind")
+            if context is not None and route not in {"robot_task", "scene_edit", "scene_layout", "scene_query"}:
+                route = None
+            status = {"clarification_required": "clarification", "failed": "rejected"}.get(row.get("outcome"), "not_run")
+            if row.get("executed"):
+                status = "executed_confirmed"
+            if row.get("state") == "completed":
+                status = {"scene_updated": "committed", "answered": "answered"}.get(row.get("outcome"), status)
+            execution = row.get("execution") or {}
+            partial = execution.get("steps", []) if execution.get("effect") == "partial" else []
+            entries.append(StepLedgerEntry(
+                step_id=f"step-{step}", original_step_index=step, route_hint=route,
+                instruction=row.get("instruction") or turn.effective_instruction or turn.raw_user_text,
+                status=status, request_ids=[str(row["request_id"])] if row.get("request_id") else [],
+                confirmed_effects=[str(c["command_id"]) for c in partial if c.get("status") == "success"],
+                receipts=list(result.get("commitReceipts") or [])))
+        self.step_ledger = entries
+
 
 class ConversationMemory(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal["1.0"] = "1.0"
+    goals: GoalMemory = Field(default_factory=GoalMemory)
+    pending_context: list[Pending] = Field(default_factory=list)
+    manifest: ManifestState | None = Field(default=None, exclude_if=lambda value: value is None)
     recent_turns: list[ConversationTurn] = Field(default_factory=list)
     active_failure_chain: FailureChain | None = None
     archived_turn_ids: list[str] = Field(default_factory=list)
     max_recent_turns: int = Field(default=5, ge=1, le=100)
+
+    @property
+    def unresolved_chain(self) -> FailureChain | None:
+        """A closed chain remains in the journal, never owns a future failure.
+
+        An exhausted or blocked chain still guards against unsafe resumption.
+        Apply this view both before interpreting input and when saving its result.
+        """
+        chain = self.active_failure_chain
+        if chain and chain.state in {
+            FailureChainState.RESOLVED, FailureChainState.CANCELLED, FailureChainState.SUPERSEDED,
+        }:
+            return None
+        return chain
 
     def upsert_turn(self, turn: ConversationTurn) -> None:
         for index, old in enumerate(self.recent_turns):
@@ -230,11 +295,8 @@ class ConversationMemory(BaseModel):
 
     def begin_failure(self, turn: ConversationTurn, *, question: str | None = None,
                       draft: SemanticDraft | None = None, policy: dict[str, Any] | None = None) -> FailureChain:
-        chain = self.active_failure_chain
-        if chain is None or chain.state in {
-            FailureChainState.RESOLVED, FailureChainState.CANCELLED,
-            FailureChainState.EXHAUSTED, FailureChainState.SUPERSEDED,
-        }:
+        chain = self.unresolved_chain
+        if chain is None or chain.state == FailureChainState.EXHAUSTED:
             chain = FailureChain(
                 chain_id=f"chain-{turn.turn_id}",
                 root_failure_turn_id=turn.turn_id,

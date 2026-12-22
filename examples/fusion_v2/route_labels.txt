@@ -1,0 +1,204 @@
+[scene_edit]
+在桌面加个苹果|Add an apple on the table.
+生成三个红球|Create three red balls.
+给我一个新杯子|Make me a new mug.
+在左上角添个香蕉|Add a banana in the top left corner.
+把里面的钢笔删掉|Delete the pen inside.
+移除桌上所有水果|Remove all fruit from the table in the editor.
+把最左边的苹果改蓝|Turn the leftmost apple blue.
+给它换个颜色|Change its color.
+把这两个杯子变成绿色|Make both cups green.
+右侧那只变黄|Recolor the one on the right yellow.
+螺丝刀顺时针旋转九十度|Rotate the screwdriver clockwise by ninety degrees.
+把托盘绕世界Z轴转一圈|Rotate the tray a full turn about the world Z axis.
+将它逆时针转一点|Rotate it slightly counterclockwise.
+把篮子放大一倍|Double the size of the basket.
+把托盘缩小到原来的一半|Scale the tray down to half its original size.
+让这个球大一点|Make this ball a little larger.
+用香蕉替换最前面那个苹果|Replace the frontmost apple with a banana.
+把大的换成小的|Replace the large one with a small one.
+把钢笔往右挪五厘米|Move the pen five centimeters to the right.
+香蕉移到桌子中间|Move the banana to the center of the table.
+把它向后移动10毫米|Move it back ten millimeters.
+把记号笔挪到托盘旁边|Move the marker beside the tray.
+把苹果移动到篮子里|Move the apple into the basket.
+直接把杯子移到右下角|Move the mug straight to the lower right corner.
+把这几个都往左移动一些|Move all of these a little to the left.
+整体向前平移两厘米|Translate the whole group forward by two centimeters.
+把香蕉移动到苹果右边|Move the banana to the right of the apple.
+在托盘里新增一个杯子|Add one mug inside the tray.
+往水果旁边加一只熊猫|Add a toy panda next to the fruit.
+在右边创建一个蓝色托盘|Create a blue tray on the right.
+再生成两个一样的|Create another two identical ones.
+把所有蓝色的换成白色|Recolor all the blue ones white.
+只删除刚加的两个|Delete just the two we just added.
+把刚才那几个也改成黑色|Color those earlier ones black as well.
+把最远的那个替换成积木|Replace the farthest one with a block.
+删除除篮子以外的物品|Delete everything except the basket.
+在原始场景里面新增一只马克杯|Add a mug in the original scene.
+把原来的笔改成粉色|Recolor the original pen pink.
+将篮子缩放为原来的120%|Scale the basket to 120 percent.
+桌上增加一根笔和两个球|Add a pen and two balls to the table.
+在杯子左右各增加一把勺子|Add one spoon on each side of the cup.
+把香蕉涂成橙色|Paint the banana orange.
+把它设置为#0000FF|Set its color to #0000FF.
+直接编辑场景把苹果放进托盘|Put the apple into the tray using the scene editor.
+把左边这几个向东移5厘米|Move the ones on the left five centimeters east.
+把盒子绕自身X轴转半圈|Rotate the box half a turn about its local X axis.
+去掉最右侧的杯子|Delete the rightmost cup.
+把桌上那支笔变短一点|Make that pen on the table a little shorter.
+把另一个苹果也改蓝|Make the other apple blue too.
+在两个杯子中间生成一个棒球|Spawn a baseball between the two mugs.
+[scene_layout]
+用十个苹果拼个大字|Arrange ten apples into the Chinese character 大.
+把香蕉摆成心形|Arrange the bananas in a heart shape.
+排成一排|Arrange them in a row.
+用剩下的球排个圆|Form a circle with the remaining balls.
+把杯子排成两列|Arrange the mugs in two columns.
+把三个球从左到右排好|Line up the three balls from left to right.
+用一些水果拼出你好|Spell 你好 with some fruit.
+把它们摆成字母H|Make a letter H out of them.
+把这些物体排成S形|Arrange these items in an S shape.
+让笔沿桌边等距排列|Space the pens evenly along the table edge.
+把水果和棒球交替排开|Arrange fruit and baseballs alternately.
+摆一个三乘三的网格|Make a three by three grid.
+用球拼个笑脸|Make a smiley face with the balls.
+把桌面上现有的玩偶围成一圈|Arrange the existing toys in a ring.
+把杯子按照高矮排成一行|Line the cups up by height.
+把这组从小到大排列|Sort this group from smallest to largest in a line.
+让苹果围着篮子摆一圈|Make a ring of apples around the basket.
+把香蕉排成一条斜线|Arrange the bananas along a diagonal line.
+把这几个摆成三角形|Arrange these as a triangle.
+帮我用笔拼个五角星|Form a five pointed star using pens.
+用十二个积木摆个正方形|Make a square from twelve blocks.
+把它们重新排列成两排|Rearrange them into two rows.
+把刚才那组改成圆形排列|Rearrange the previous group in a circle.
+用八到十二个苹果摆个字母Z|Arrange eight to twelve apples into the letter Z.
+在托盘前方把球排成一行|Line the balls up in front of the tray.
+把这些东西排成平行的两排|Arrange these things in two parallel rows.
+把苹果和香蕉分两组排列|Arrange apples and bananas in two separate groups.
+用若干积木摆一个箭头|Make an arrow out of some blocks.
+排成一个十字|Arrange them in a cross.
+让它们摆成波浪线|Arrange them in a wave.
+把球摆成弧形|Arrange the balls in an arc.
+在桌面右侧排一列苹果|Make a column of apples on the right side of the table.
+笔按颜色分组摆放|Group the pens by color.
+用一些香蕉拼成数字7|Form the digit seven with some bananas.
+把积木排成三角阵|Arrange the blocks in a triangular formation.
+把手边的水果沿边缘排一排|Line the nearby fruit up along the edge.
+用这些物体拼一个问号|Make a question mark out of these objects.
+让其余的排成矩形|Arrange the rest into a rectangle.
+把蓝色苹果排成竖列|Arrange the blue apples in a vertical column.
+用多种工具拼出字母T|Form the letter T with different tools.
+按从前到后排列香蕉|Arrange the bananas from front to back.
+用六个球摆成两行三列|Arrange six balls in two rows of three.
+把桌面物体排成左右对称的图案|Arrange the objects symmetrically across the table.
+摆个圆环，数量你定|Form a ring with as many as you choose.
+用螺丝刀拼个V字|Form a V with the screwdrivers.
+把两个棒球横向排开|Place the two baseballs in a horizontal row.
+这些苹果摆得均匀点|Evenly space these apples.
+在原始场景把积木重排成网格|Rearrange the blocks on the original scene into a grid.
+把刚才那排改成三列|Rearrange the row into three columns.
+用铅笔摆出一个日字|Make the character 日 out of pencils.
+[robot_task]
+抓起那个红色的苹果|Pick up the red apple.
+把水果放到托盘里|Put the fruit in the tray.
+把香蕉放进篮子|Put the banana into the basket.
+拿起桌上最左边的笔|Pick up the leftmost pen on the table.
+帮我打开柜门|Open the cabinet door for me.
+关上第二个抽屉|Close the second drawer.
+把抽屉拉开一点|Pull the drawer open a bit.
+把抽屉推回去|Push the drawer shut.
+打开微波炉|Open the microwave.
+把苹果放在魔方上|Put the apple on the cube.
+把叉子放到盘子左边|Place the fork to the left of the plate.
+把勺子放在碗右侧|Put the spoon on the right of the bowl.
+把魔方放到托盘后面|Put the cube behind the tray.
+用机械臂把杯子移动到桌子中间|Move the mug to the middle of the table with the robot arm.
+拿起离托盘最近的工具|Pick up the tool closest to the tray.
+夹住瓶子|Grasp the bottle.
+松开夹爪|Release the gripper.
+放下手里的东西|Put down what you are holding.
+把手里的苹果放进柜子|Put the apple you are holding inside the cupboard.
+把它放进去|Put it in there.
+左手拿起水瓶|Pick up the water bottle with the left arm.
+右臂把香蕉放进篮子|Use the right arm to put the banana in the basket.
+用双臂把水倒到杯子里|Pour water into the cup with both arms.
+把水瓶递给另一只手|Hand the water bottle over to the other arm.
+把瓶里的水倒进碗里|Pour the water from the bottle into the bowl.
+按下开关|Press the switch.
+把按钮按下去|Push the button.
+让机械臂回到初始位置|Send the robot arm home.
+抓起两个苹果中的右边那个|Pick up the one on the right of the two apples.
+把苹果和香蕉都放入篮子|Put both the apple and the banana in the basket.
+把除了香蕉以外的水果放进托盘|Put all fruit except bananas into the tray.
+将桌面上的笔放到笔筒里|Put the pens from the table in the pen holder.
+让机械臂挪动一下篮子|Have the robot arm move the basket a little.
+把熊猫放到苹果右侧|Put the panda on the right of the apple.
+关上微波炉门|Shut the microwave door.
+打开下面那层抽屉|Open the bottom drawer.
+把水果放回原处|Put the fruit back where it was.
+把这个罐子放到另一个旁边|Place this jar next to the other one.
+把叉子和勺子分别放到盘子两边|Put the fork and spoon on opposite sides of the plate.
+拿起苹果，别松手|Pick up the apple and hold on to it.
+从抽屉里取出香蕉|Take the banana out of the drawer.
+给我把杯子拿起来|Lift the cup for me.
+把那个蓝色的也放进去|Put the blue one in there too.
+用左臂接过右臂拿的杯子|Take the mug from the right arm with the left arm.
+夹起桌面前方的记号笔|Pick up the marker at the front of the table.
+把螺丝刀放到西兰花上|Place the screwdriver on the broccoli.
+把糖盒放到柜子里面|Put the sugar box in the cabinet.
+关一下门|Close the door.
+把那个球放在托盘前面|Place that ball in front of the tray.
+让右手把瓶子递到左手|Hand the bottle from the right arm to the left.
+[scene_query]
+桌上有哪些水果|What fruit is on the table?
+现在一共几个苹果|How many apples are there now?
+苹果现在在哪里|Where is the apple now?
+篮子里有什么|What is inside the basket?
+哪个球离杯子最近|Which ball is nearest the cup?
+最左侧的是什么|What is on the far left?
+告诉我笔的颜色|Tell me the color of the pen.
+这个杯子是蓝色的吗|Is this mug blue?
+柜子开着吗|Is the cabinet open?
+抽屉是不是关好了|Is the drawer closed?
+刚才加的两个还在吗|Are the two we just added still there?
+苹果在香蕉的左边吗|Is the apple to the left of the banana?
+桌面右边有几把螺丝刀|How many screwdrivers are on the right of the table?
+我能看到几个杯子|How many cups are visible?
+算上托盘里的有几个水果|How many pieces of fruit are there including those in the tray?
+蓝色的苹果有多少|How many blue apples are there?
+哪个杯子最大|Which cup is the largest?
+机械臂现在拿着什么|What is the robot holding now?
+桌子后面那一排有什么|What is in the back row of the table?
+桌面还剩下什么|What is left on the tabletop?
+这几个都是什么颜色|What colors are these?
+它们都在托盘里面吗|Are they all inside the tray?
+有没有红色的记号笔|Is there a red marker?
+托盘和苹果相距多远|How far is the tray from the apple?
+香蕉有多长|How long is the banana?
+上层抽屉里有苹果吗|Is there an apple in the upper drawer?
+有多少层抽屉|How many drawers are there?
+柜子里面有没有东西|Is there anything inside the cabinet?
+盘子左右分别是什么|What is on either side of the plate?
+苹果放到哪里了|Where was the apple put?
+刚才移动的是哪个物体|Which object was just moved?
+离篮子最远的水果是什么|Which fruit is farthest from the basket?
+杯子在托盘上还是在桌上|Is the cup on the tray or on the table?
+哪些物品是绿色的|Which items are green?
+还有几根香蕉没有放进篮子|How many bananas are still outside the basket?
+场景里有几个机器人|How many robots are in the scene?
+这里有扳手吗|Is there a wrench here?
+右边的是香蕉还是苹果|Is the one on the right a banana or an apple?
+帮我数数桌上的球|Count the balls on the table.
+列出所有的工具|List all the tools.
+桌面中间放了些什么|What has been placed in the middle of the table?
+刚才那个苹果现在是什么颜色|What color is that apple now?
+左手是不是空着|Is the left hand empty?
+笔放进篮子了吗|Has the pen been put into the basket?
+抽屉打开了吗|Has the drawer been opened?
+现在篮子在哪儿|Where is the basket now?
+哪些东西在托盘旁边|Which things are next to the tray?
+最大的齿轮在什么位置|Where is the largest gear?
+有几个西红柿在砧板上|How many tomatoes are on the cutting board?
+桌上有没有摆成一排的东西|Is anything arranged in a row on the table?

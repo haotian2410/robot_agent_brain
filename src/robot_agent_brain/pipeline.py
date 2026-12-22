@@ -15,7 +15,7 @@ from .contracts.grounded_task import GroundedTask
 from .contracts.scene import SceneConfig, ScenePatch, SceneId
 from .contracts.skill_plan import SkillPlan
 from .contracts.task_intent import TaskIntent
-from .asset_name_normalization import canonical_name
+from .asset_name_normalization import canonical_name, asset_name_for_object
 from .contracts.turn import BrainTurn, SceneQueryIntent, SessionControlIntent, TurnKind, TurnStatus, SceneEditPlan, SceneEditIntent
 from .contracts.task_intent import TaskEntity
 from .contracts.arrangement import LayoutPlan, LayoutResolution
@@ -149,6 +149,8 @@ class BrainResult(BaseModel):
     skill_plan: SkillPlan | None = None
     commands: CommandsFile | AtomicCommandsFile | CommandsFileV4 | None = None
     scene_patch: ScenePatch | None = None
+    edit_bindings: dict[str, list[SceneId]] = Field(default_factory=dict, exclude=True)
+    expansion_origins: dict[str, dict[str,str]] = Field(default_factory=dict, exclude=True)
     scene_replacement: SceneConfig | None = None
     scene_source_snapshot: str | None = None
     scene_id_remap: dict[int, int] | None = None
@@ -212,8 +214,10 @@ class BrainPipeline:
                  primary_table_metadata_ref=None, workspace_center_m=None,
                  placement_policy_version="grid-v2", motion_policy_version="motion-v1",
                  scene_reference_catalog=None, catalog_for_provider: bool = True, layout_fonts=None,
-                 control_skill_contract=None, dual_skill_recipe=None, cooperation_facts_path=None):
+                 control_skill_contract=None, dual_skill_recipe=None, cooperation_facts_path=None,
+                 context_mode: Literal["v2", "v3", "v3.1"] = "v2"):
         self.understanding = understanding
+        self.context_mode = context_mode
         self.assets = assets
         # This is the configured command/export profile, not a guess from the
         # scene image.  A scene may declare another arm platform; before an
@@ -255,13 +259,14 @@ class BrainPipeline:
             motion_policy_version=motion_policy_version)
         self.category_aliases = getattr(getattr(assets, "metadata", None), "category_aliases", {})
         self.grounder = SceneGrounder(aliases=self.aliases, category_aliases=self.category_aliases, assets=assets,
+                                      legacy_transfers=getattr(understanding, "fusion_router", None) is None,
                                       scene_reference_catalog=scene_reference_catalog,
                                       table_metadata_ref=primary_table_metadata_ref)
         self.motion = MotionScaleResolver(assets)
         self.planner = RecipePlanner()
         self.skill_planner = SkillPlannerRouter(assets=assets, mode=planner_mode, recipe_planner=self.planner,
                                                model_provider=skill_planning_provider, registry=REGISTRY)
-        self.expander = TaskExpander()
+        self.expander = TaskExpander(assets=self.assets, aliases=self.aliases)
         self.scene_editor = scene_editor or SceneEditor(assets, aliases=self.aliases, category_aliases=self.category_aliases)
         self.exporter = CommandExporter(robot=robot)
         self.vision_provider = vision_provider
@@ -313,6 +318,11 @@ class BrainPipeline:
             canonical_asset_name = canonical_name(semantic_name, self.aliases)
             metadata_ref = index.metadata_ref(oid)
             metadata_type = index.metadata_type(oid)
+            # Stale Scene labels may name a different model after an OLS
+            # upgrade. Use the same catalogue identity as grounding. Robot
+            # labels still describe the deployment role (left/right/wrist).
+            if metadata_type == "model" and getattr(self.assets, "typed_namespaces", False):
+                canonical_asset_name = asset_name_for_object(item, index, self.assets, self.aliases)
             if configured_ref is not None:
                 is_table = (metadata_ref == configured_ref and metadata_type == "model"
                             and (canonical_asset_name in table_aliases
@@ -416,7 +426,8 @@ class BrainPipeline:
         )
 
     def understand_turn(self, instruction: str, *, scene: SceneConfig | None = None,
-                        dialogue=None, arrangement_index=None, original_context=None, mode_context=None, step_kind=None) -> BrainTurn:
+                        dialogue=None, arrangement_index=None, original_context=None, mode_context=None, step_kind=None,
+                        predecessor=None, resolved_roles=None, step_units=None, role_names=None) -> BrainTurn:
         """Call understanding once; keep injected context out of the user text."""
         import re
         if re.search(r"(?:交换|互换).*(?:位置|坐标)|(?:位置|坐标).*互换", instruction):
@@ -427,8 +438,55 @@ class BrainPipeline:
         initial_robot, task_instruction = split_initial_robot(instruction)
         if initial_robot is not None:
             turn = self.understand_turn(task_instruction, scene=scene, dialogue=dialogue,
-                                       arrangement_index=arrangement_index, original_context=original_context, mode_context=mode_context, step_kind=step_kind)
+                                       arrangement_index=arrangement_index, original_context=original_context,
+                                       mode_context=mode_context, step_kind=step_kind, resolved_roles=resolved_roles,
+                                       step_units=step_units, role_names=role_names)
             return turn.model_copy(update={"initial_robot_asset": initial_robot, "instruction": instruction})
+        fusion = getattr(self.understanding, "fusion_router", None) is not None
+        instruction = re.sub(r"\s*\[dialogue_(?:ref_set|ref|exclude)=[^\]]*\]", "", instruction)
+        if fusion and not step_kind:
+            # Direct, single-turn API callers also use the same split-only D;
+            # only the session runner can execute a multi-step plan.
+            plan = self.decompose(instruction)
+            if plan.composite:
+                raise ValueError("composite_requires_session_runner")
+            step_kind = plan.steps[0].kind.value
+        isolated = fusion and step_kind == "robot_task"
+        step_references = None
+        step_members = None
+        if resolved_roles is not None:
+            # The context model has already chosen the participants. U
+            # cannot infer another history from old utterances, layout
+            # descriptions, focus ranks or pronoun regular expressions.
+            from .context_v3.binding import public_roles
+            # C+D precedes routing: a generic subject becomes the member
+            # role on a layout. Share this view with both U and binding.
+            if self.context_mode == "v3.1" and step_kind == "scene_layout":
+                subjects = {"target", "source", "members"}.intersection(resolved_roles)
+                if len(subjects) == 1 and "members" not in subjects:
+                    resolved_roles = dict(resolved_roles)
+                    resolved_roles["members"] = resolved_roles.pop(subjects.pop())
+            step_references = public_roles(resolved_roles)
+            if not isolated:
+                from collections import Counter
+                step_members = {role: dict(Counter(ptr.kinds)) for role, ptr in resolved_roles.items()}
+            dialogue = None
+            predecessor = None
+        typed_scope = (fusion and step_kind in {"robot_task", "scene_query", "scene_edit", "scene_layout"}
+                       and getattr(self.understanding, "understanding_wire_format", None) == "compact_v1")
+        if isolated:
+            # Bind AFTER language extraction. Do not even build the scene summary
+            # or dynamic catalog for a robot U request, including its repair.
+            request = TaskUnderstandingRequest(instruction=instruction, route_hint=step_kind,
+                step_units=step_units, role_names=role_names, preserve_omissions=self.context_mode=="v3.1",
+                task_memory=list(getattr(dialogue, "accepted_utterances", ())) if resolved_roles is None else None,
+                step_references=step_references)
+            if self.context_mode == "v3.1" and resolved_roles:
+                subjects = [p for role, p in resolved_roles.items()
+                            if role in {"source", "target", "members"}]
+                if len(subjects) == 1 and len(subjects[0].ids) == len(subjects[0].kinds) == 1:
+                    request._bound_subject_kind = subjects[0].kinds[0]
+            turn = self.understanding.understand_turn(request)
         # The OLS directory is a per-turn input, not a process-start constant.
         # Adapters backed by a read-only local index can cheaply return the same
         # revision; adapters that refresh from OLS expose the new revision here.
@@ -437,50 +495,89 @@ class BrainPipeline:
         self._refresh_understanding_catalog()
         # Bracketed markers are an internal hint in old prompt transcripts.
         # Only annotations created for this call may grant reference authority.
-        instruction = re.sub(r"\s*\[dialogue_(?:ref_set|ref|exclude)=[^\]]*\]", "", instruction)
         deferred_reference_error = None
+        markers = {}
+        provider_instruction = instruction
         try:
             from .semantics.spatial_phrases import requests_original_scene
             original_requested = requests_original_scene(instruction)
             from .session.dialogue_state import DialogueState
-            context_kwargs = {"aliases": self.aliases, "assets": self.assets} if isinstance(dialogue, DialogueState) else {}
-            provider_instruction = dialogue.contextualize(instruction, scene, **context_kwargs) if dialogue and scene is not None and not original_requested else instruction
+            from .semantics.robot_language_binding import self_contained_roles
+            local = isolated and typed_scope and self_contained_roles(turn.task_intent, instruction)
+            if dialogue and scene is not None and not original_requested and not local:
+                if typed_scope and isinstance(dialogue, DialogueState):
+                    scope = dialogue.reference_scope(instruction, scene, aliases=self.aliases, assets=self.assets)
+                    markers = {key: names for key, names in scope.items() if key != "dialogue_exclude"}
+                else:
+                    # Keep the original text-provider extension point, including
+                    # DialogueState subclasses which override contextualize().
+                    options = (dict(aliases=self.aliases, assets=self.assets)
+                               if isinstance(dialogue, DialogueState) else {})
+                    provider_instruction = dialogue.contextualize(instruction, scene, **options)
+                    markers = {m[1]: m[2].split(",") for m in re.finditer(
+                        r"\[(dialogue_ref_set|dialogue_ref)=([^\]]+)\]", provider_instruction[len(instruction):])}
         except ValueError as exc:
             if str(exc) not in {"dialogue_reference_missing", "dialogue_reference_ambiguous"}:
                 raise
             # Only parsed lifecycle can establish whether 'it' is a new object
             # introduced in this turn. Do not reject it before understanding.
             deferred_reference_error = exc
-            provider_instruction = instruction
-        scene_context = self._understanding_scene_context(scene, arrangement_index, dialogue=None if original_requested else dialogue)
-        markers = {m[1]: m[2].split(",") for m in re.finditer(
-            r"\[(dialogue_ref_set|dialogue_ref)=([^\]]+)\]", provider_instruction[len(instruction):])}
-        if markers:
-            scene_context["focus_markers"] = markers
-            if markers.get("dialogue_ref_set"):
-                from collections import Counter
-                focus_ids = set(dialogue.last_entity_ids)
-                scene_context["focused_member_counts"] = dict(Counter(
-                    obj["semantic_name"] for obj in scene_context["objects"]
-                    if obj["object_id"] in focus_ids and obj["semantic_name"] in markers["dialogue_ref_set"]))
-        if mode_context is not None:
+        original_layout = typed_scope and step_kind == "scene_layout" and original_requested
+        if original_layout:
+            if original_context is None:
+                raise ValueError("original_scene_unavailable")
+            # A layout binds whole sets. Never offer a current ID in an
+            # original-snapshot group even if it has the same display name.
+            scene_context = dict(original_context, basis="original")
+        else:
+            scene_context = {} if isolated else self._understanding_scene_context(
+                scene, arrangement_index, dialogue=None if original_requested else dialogue)
+        if not isolated:
+            from .models.fusion_roles import project_focus
+            project_focus(scene_context, markers, dialogue,
+                          instruction if typed_scope and not original_requested else "")
+            if typed_scope and predecessor and not original_requested and step_kind in {"scene_edit", "scene_query"}:
+                for item in scene_context.get("focus", {}).values():
+                    if item.get("turn_id") == predecessor and item.get("current"):
+                        item["step_result"] = True
+        if mode_context is not None and not isolated:
             scene_context["robot_mode"] = mode_context
-        if original_context is not None:
+        if original_context is not None and not isolated and not original_layout and (not fusion or original_requested):
             from copy import deepcopy
             scene_context["original_snapshot"] = deepcopy(original_context)
         # Resolve only the product's unambiguous action default, before U.
         # This is context for parsing, never a conversion of an edit payload
         # into executable robot commands. Mixed requests remain with U/D.
-        route_hint = _action_route_hint(instruction) or step_kind
+        route_hint = step_kind if fusion else (_action_route_hint(instruction) or step_kind)
+        vocabulary = groups = None
+        if (fusion and self.asset_catalog and
+                (step_kind == "scene_query" or typed_scope and step_kind == "scene_edit")):
+            from .semantics.noun_index import reference_names, reference_vocabulary
+            vocabulary = reference_vocabulary(self.asset_catalog, scene, self.assets)
+            names = reference_names(instruction, vocabulary, self.asset_catalog, self.category_aliases,
+                                    canonical_singles=step_kind == "scene_edit")
+            scene_context["reference_names"] = names
+            groups = names["groups"]
         from .semantics.layout_membership import operation_hint, ordering_evidence
-        order_hint, order_only = ordering_evidence(instruction)
-        request = TaskUnderstandingRequest(instruction=provider_instruction,
+        if not isolated:
+            use_layout = not fusion or route_hint == "scene_layout" and not typed_scope
+            order_hint, order_only = ordering_evidence(instruction) if use_layout else (None, False)
+            request = TaskUnderstandingRequest(instruction=provider_instruction,
                                            asset_catalog=self.asset_catalog if self.catalog_for_provider else None,
                                            workspace=self.workspace_context,
                                            scene_context=scene_context, route_hint=route_hint,
-                                           layout_operation_hint=operation_hint(instruction, has_scene=bool(scene and scene.objects)),
+                                           step_references=step_references, step_members=step_members, role_names=role_names,
+                                           preserve_omissions=self.context_mode=="v3.1",
+                                           layout_operation_hint=operation_hint(instruction, has_scene=bool(scene and scene.objects)) if use_layout else None,
                                            layout_order_hint=order_hint, layout_order_only=order_only)
-        if hasattr(self.understanding, "understand_turn"):
+        if isolated:
+            from .semantics.robot_language_binding import bind_language_roles
+            if resolved_roles is not None:
+                from .context_v3.binding import resolve_placeholders
+                turn = resolve_placeholders(turn, resolved_roles, role_names=role_names)
+            turn = bind_language_roles(turn, markers, instruction, self.asset_catalog, self.aliases,
+                                       self.category_aliases, scene=scene, assets=self.assets)
+        elif hasattr(self.understanding, "understand_turn"):
             turn = self.understanding.understand_turn(request)
         else:
             intent = self.understanding.understand(request)
@@ -488,11 +585,17 @@ class BrainPipeline:
         # Keep unambiguous existence/count language on the read-only query
         # route even if a provider emits an accepted scene_edit envelope.  A
         # query must never acquire, resolve or commit an edit lease.
-        turn = _canonicalize_query_route(turn, instruction)
+        if not fusion:
+            turn = _canonicalize_query_route(turn, instruction)
+        elif vocabulary is not None:
+            from .semantics.noun_index import bind_existing_roles
+            turn = bind_existing_roles(turn, self.asset_catalog, self.category_aliases,
+                                       scene=scene, assets=self.assets, aliases=self.aliases,
+                                       vocabulary=vocabulary, groups=groups)
         # Legacy understand() providers encode direct scene moves inside a
         # TaskIntent and the downstream compatibility adapter handles them.
         # Enforce the envelope contract only for typed understand_turn().
-        if hasattr(self.understanding, "understand_turn"):
+        if not fusion and hasattr(self.understanding, "understand_turn"):
             turn = _check_action_route(turn, instruction, route_hint)
         # Bind the canonical turn to the exact catalog used in its provider
         # request.  This is checked again immediately before scene editing so
@@ -540,16 +643,44 @@ class BrainPipeline:
                 raise deferred_reference_error
         if turn.task_intent is not None:
             turn = turn.model_copy(update={"task_intent": turn.task_intent.model_copy(update={"instruction": instruction})})
-        if dialogue is not None and scene is not None and not (turn.scene_edit and turn.scene_edit.scene_basis == "original"):
-            if isinstance(dialogue, DialogueState):
+        use_current = dialogue is not None and scene is not None and not (turn.scene_edit and turn.scene_edit.scene_basis == "original")
+        if turn.focus_complements and not use_current and resolved_roles is None:
+            raise ValueError("dialogue_reference_missing")
+        if use_current:
+            # Compact roles carry their own focus or an authorised handle.
+            # A second noun/word-order pass here could also turn the other
+            # endpoint into a pronoun, or broaden an explicit count.
+            if not typed_scope and isinstance(dialogue, DialogueState):
                 turn = dialogue.apply_references(turn, provider_instruction, aliases=self.aliases)
-            turn = dialogue.apply_exclusions(turn, scene, aliases=self.aliases)
-        turn = self.domain_policy.classify(turn, instruction)
+            if turn.focus_complements:
+                turn = dialogue.bind_complements(turn, scene, aliases=self.aliases, assets=self.assets,
+                                                 category_aliases=self.category_aliases)
+            elif not typed_scope:
+                turn = dialogue.apply_exclusions(turn, scene, aliases=self.aliases, assets=self.assets)
+        if resolved_roles is not None:
+            from .context_v3.binding import authorize
+            turn = authorize(turn, resolved_roles, scene, original=original_requested,
+                             grounder=self.grounder, scoped=self.context_mode=="v3.1",
+                             primary_table_id=scene_context.get("primary_table_object_id"))
+        turn = self.domain_policy.classify(turn, instruction, **({"locked_kind": step_kind} if fusion else {}))
         if turn.scene_edit is not None and turn.scene_edit.scene_basis == "original" and not original_requested:
             raise ValueError("original_scene_requires_explicit_request")
-        if turn.status == TurnStatus.ACCEPTED and turn.turn_kind == TurnKind.ROBOT_TASK:
+        if typed_scope and turn.arrangement_spec is not None:
+            if (turn.arrangement_spec.basis == "original") != original_requested:
+                raise ValueError("original_scene_requires_explicit_request" if not original_requested
+                                 else "scene_layout_basis_conflict")
+        # The role decoder has already verified and converted each cited
+        # length. Only legacy providers can still supply unbound measures.
+        if not typed_scope and turn.status == TurnStatus.ACCEPTED and turn.turn_kind == TurnKind.ROBOT_TASK:
             turn = turn.model_copy(update={"task_intent": normalize_motion_language(turn.task_intent)})
         return turn
+
+    def decompose_pending(self, instruction, additions):
+        """Split deferred user messages independently, then route in one pass."""
+        from .models.task_decomposition import TaskDecompositionRequest
+        return self.understanding.decompose_group([
+            TaskDecompositionRequest(instruction=text) for text in (instruction, *additions)
+        ])
 
     def decompose(self, instruction: str, *, scene: SceneConfig | None = None, original_instruction=None, dialogue=None, mode_context=None):
         """Run semantic decomposition once per external task; replay providers may omit D."""
@@ -557,6 +688,8 @@ class BrainPipeline:
 
         if not hasattr(self.understanding, "decompose"):
             return None
+        if getattr(self.understanding, "fusion_router", None) is not None:
+            return self.understanding.decompose(TaskDecompositionRequest(instruction=instruction))
         context = self._understanding_scene_context(scene, dialogue=dialogue)
         if dialogue is not None and scene is not None and hasattr(dialogue, "contextualize"):
             try:
@@ -605,6 +738,15 @@ class BrainPipeline:
             workspace=self.workspace_context, scene_context=context)
         return CompositeTask.model_validate(self.understanding.understand_composite(request))
 
+    def bound_edit(self, turn, scene):
+        """Bind the same typed selection against either an original or a live snapshot."""
+        if not turn.role_exclusions:
+            return turn.scene_edit
+        from .semantics.role_exclusions import bind_omissions
+        members = bind_omissions(turn, turn.scene_edit.entities, self.asset_catalog, scene,
+                                 assets=self.assets, aliases=self.aliases, category_aliases=self.category_aliases)
+        return turn.scene_edit.model_copy(update={"entities": members})
+
     def process_turn(self, request_id: str, turn: BrainTurn, scene: SceneConfig | None, *,
                      dialogue=None, bindings_override=None, edit_defaults=None,
                      capture: Callable[[], CameraFrame] | None = None,
@@ -638,11 +780,12 @@ class BrainPipeline:
         if scene is None:
             raise ValueError("scene_required")
         if turn.turn_kind == TurnKind.SCENE_EDIT:
-            edited = self.scene_editor.edit_result(turn.scene_edit, scene, dialogue=dialogue, defaults=edit_defaults,
+            edited = self.scene_editor.edit_result(self.bound_edit(turn, scene), scene, dialogue=dialogue, defaults=edit_defaults,
                                                   bindings_override=bindings_override,
                                                   seen_scene_object_ids=seen_scene_object_ids,
                                                   next_scene_object_id=next_scene_object_id)
             return BrainResult(turn_kind=turn.turn_kind, scene_patch=edited.patch,
+                               edit_bindings=edited.entity_bindings,
                                focus_object_ids=edited.focus_object_ids or None,
                                deleted_object_ids=edited.deleted_object_ids,
                                assumptions=edited.assumptions)
@@ -653,7 +796,8 @@ class BrainPipeline:
             validate_explicit_layout_constraints(turn.instruction, turn.arrangement_spec)
             spec = turn.arrangement_spec
             from .semantics.layout_selection import selection_evidence
-            evidence = selection_evidence(turn.instruction, self.asset_catalog)
+            from .models.layout_roles import typed_layout
+            evidence = {} if typed_layout(self) else selection_evidence(turn.instruction, self.asset_catalog)
             if evidence.get("single_asset"):
                 if {asset.alias for asset in spec.items.assets} != {evidence["single_asset"]}:
                     raise ValueError("scene_layout_requested_asset_mismatch")
@@ -762,6 +906,7 @@ class BrainPipeline:
             if visual and (self.vision_provider is None or capture is None):
                 raise ValueError("query_visual_evidence_required")
             query = SceneQueryEngine(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets,
+                                    include_extents=self.context_mode in {"v3", "v3.1"},
                                     near_distance_m=self.query_near_distance_m).query(
                                         turn.scene_query.model_copy(update={"evidence_source": "scene"}), scene, dialogue)
             if visual:
@@ -775,7 +920,8 @@ class BrainPipeline:
                     raise ValueError("query_visual_evidence_required: 无候选不能证明画面中没有物体")
                 for oid in sorted(identifiers):
                     semantic = index.semantic(oid)
-                    entity = TaskEntity(entity_id=semantic.semantic_name, semantic_name=semantic.semantic_name,
+                    name = asset_name_for_object(index.object(oid), index, self.assets, self.aliases)
+                    entity = TaskEntity(entity_id=name, semantic_name=name,
                                         category=semantic.category)
                     self.vision_fallback.resolve(entity, [index.object(oid)], scene, frame, self.vision_provider)
                 query.evidence_source = "image_and_scene_geometry"
@@ -786,14 +932,28 @@ class BrainPipeline:
         # tasks cannot fall through to the fixed UR5e exporter.
         if not native_dual:
             self._validate_robot_platform(scene, robot_profile=robot_profile)
-        from .semantics.transfer_selection import bind_transfer_category
-        intent = bind_transfer_category(turn.task_intent, scene, self.asset_catalog, self.category_aliases)
+        intent = turn.task_intent
+        if getattr(self.understanding, "fusion_router", None) is None:
+            from .semantics.transfer_selection import bind_transfer_category
+            intent = bind_transfer_category(intent, scene, self.asset_catalog, self.category_aliases)
+        elif turn.role_exclusions:
+            from .semantics.role_exclusions import bind_omissions
+            members = bind_omissions(turn, intent.entities, self.asset_catalog, scene,
+                                     assets=self.assets, aliases=self.aliases, category_aliases=self.category_aliases)
+            intent = intent.model_copy(update={"entities": members})
         if robot_profile is not None and not dual:
             if arm_states is None or not arm_states.arms["single"].state_known:
                 raise ValueError("robot_runtime_state_unknown")
             if robot_profile.v2_robot is None:
                 raise ValueError("robot_profile_v2_robot_missing")
             held_object = arm_states.arms["single"].holding_object
+        if getattr(self.understanding, "fusion_router", None) is not None:
+            from .models.fusion_domains import validate_named_scope
+            from .semantics.robot_language_binding import bind_confirmed_hands
+            validate_named_scope(intent.entities, self.asset_catalog)
+            intent = bind_confirmed_hands(intent, scene, arm_states=arm_states, held=held_object,
+                by_arm=holding_by_arm, assets=self.assets, aliases=self.aliases, held_roles=turn.held_roles,
+                allow_pinned_hands=self.context_mode in {"v3", "v3.1"})
         overrides = dialogue.bindings(intent, scene, aliases=self.aliases, assets=self.assets) if dialogue else {}
         for entity_id, ids in (bindings_override or {}).items():
             if entity_id in overrides and overrides[entity_id] != ids:
@@ -838,7 +998,11 @@ class BrainPipeline:
                 overrides[exc.entity.entity_id] = ids
         # v4 schedules per-arm chains after assignment; the legacy global
         # barrier would incorrectly serialize independent opposite-arm work.
-        grounded = self.expander.expand(grounded, scene,
+        origins = {}
+        if self.context_mode == "v3.1":
+            from .context_v3.manifest.members import check_cardinality
+            check_cardinality(turn,grounded)
+        grounded = self.expander.expand(grounded, scene, origins=origins if self.context_mode=="v3.1" else None,
             serial_barriers=not (native_dual or dual and robot_profile.commands_version == "4.1"))
         grounded = self.motion.resolve(grounded)
         if native_dual:
@@ -846,7 +1010,7 @@ class BrainPipeline:
             commands, trace = plan_dual_scene(request_id, grounded, scene, holding_by_arm,
                                               assets=self.assets, arm_usage=intent.arm_usage)
             self.skill_planner.last_trace = trace
-            return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands,
+            return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands, expansion_origins=origins,
                 focus_object_ids=[e.scene_object_id for e in grounded.entities],
                 planner_used=trace.used_planner, planner_trace=trace.debug_payload(),
                 selection_decisions=list(self.grounder.last_selection_decisions))
@@ -864,17 +1028,23 @@ class BrainPipeline:
                 planner=self.skill_planner, recipe=self.dual_skill_recipe, capture=assignment_capture or capture,
                 facts_path=self.cooperation_facts_path, graph_catalog=self.task_graphs)
             by_entity = {e.entity_id: e.scene_object_id for e in grounded.entities}
-            return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands,
+            return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands, expansion_origins=origins,
                 focus_object_ids=list(dict.fromkeys(by_entity[op.source or op.target] for op in grounded.operations)),
                 planner_used=trace.used_planner, planner_trace={**trace.debug_payload(), "arm_assignment": assignment_audit},
                 selection_decisions=list(self.grounder.last_selection_decisions))
         # The control runtime consumes the atomic-skill document directly, so
         # the semantic SkillPlan and the legacy exporter stay off this path.
+        satisfied = []
+        if getattr(self.understanding, "fusion_router", None) is not None:
+            from .planning.atomic_planner import resolve_access_goals
+            grounded, satisfied = resolve_access_goals(grounded, scene, self.assets)
         commands = self.skill_planner.plan_atomic(request_id, grounded, scene, held_object=held_object)
         trace = self.skill_planner.last_trace
+        if satisfied:
+            trace.validation["satisfied_access"] = satisfied
         by_entity = {e.entity_id:e.scene_object_id for e in grounded.entities}
         focus = list(dict.fromkeys(by_entity[op.source or op.target] for op in grounded.operations))
-        return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands,
+        return BrainResult(task_intent=intent, grounded_task=grounded, commands=commands, expansion_origins=origins,
                            focus_object_ids=focus, planner_used=trace.used_planner,
                            planner_trace=trace.debug_payload(),
                            selection_decisions=list(self.grounder.last_selection_decisions))

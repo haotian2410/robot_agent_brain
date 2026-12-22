@@ -253,6 +253,15 @@ class AtomicPlanValidator:
                 if cursor[target] + 1 < len(operations_for_object[target]):
                     cursor[target] += 1
 
+        # A contracted PickUp ends with a vertical lift, still holding the
+        # requested object. This is distinct from an unfinished placement,
+        # a handle stroke, or an approach with no interaction.
+        if (held is not None and open_interaction.get(held) is AtomicSkillName.PICK
+                and interaction_index[held] == len(commands.commands) - 2
+                and commands.commands[-1].skill_name is AtomicSkillName.LIFT_UP):
+            owner = operations[command_operations[interaction_index[held]]]
+            if owner.task_type == "grasp" and bindings.get(owner.target or owner.source) == [held]:
+                del open_interaction[held]
         if open_interaction:
             self.fail("atomic_plan_missing_retreat", "以下 target 的交互没有对应 retreat: "
                                                     + ",".join(str(key) for key in sorted(open_interaction)))

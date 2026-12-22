@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import os
 from types import SimpleNamespace
@@ -6,7 +7,7 @@ import pytest
 
 from robot_agent_brain.adapters.final_models_library import FinalModelsLibraryAdapter
 from robot_agent_brain.adapters.ols_robot_assembly import OlsRobotAssemblyAdapter
-from robot_agent_brain.contracts.scene import SceneConfig, SceneSnapshot
+from robot_agent_brain.contracts.scene import SceneConfig, SceneSnapshot, parse_scene_document
 from robot_agent_brain.session.brain_session import BrainSession
 from robot_agent_brain.scene.component_access import SceneIndex
 
@@ -44,6 +45,15 @@ def _empty_scene_path():
     raise AssertionError("OLS empty scene fixture is missing")
 
 
+def _installed_empty_scene():
+    # Real OLS files have a multilingual envelope and an arm manifest. Load
+    # them using the same lossless import boundary as a Gateway request.
+    source = json.loads(_empty_scene_path().read_text(encoding="utf-8"))
+    scene = parse_scene_document(source).view
+    assert scene.raw_document() == source
+    return scene
+
+
 def test_ols_catalog_classifies_arm_gripper_and_camera(adapter):
     catalog = {item["semantic_name"]: item for item in adapter.catalog()}
     assert catalog.get("ur5e_arm", catalog.get("ur5"))["role"] == "arm"
@@ -53,7 +63,7 @@ def test_ols_catalog_classifies_arm_gripper_and_camera(adapter):
 
 
 def test_platform_rebind_preserves_ids_and_increments_only_subversion(adapter):
-    scene = SceneConfig.model_validate_json(_empty_scene_path().read_text())
+    scene = _installed_empty_scene()
     platform = _Platform()
     session = BrainSession(scene, SimpleNamespace(robot="ur5e"), platform)
     session.robot_assembly_adapter = adapter
@@ -82,7 +92,7 @@ def test_platform_rebind_preserves_ids_and_increments_only_subversion(adapter):
 
 
 def test_normal_scene_edit_cannot_replace_platform_metadata(adapter):
-    scene = SceneConfig.model_validate_json(_empty_scene_path().read_text())
+    scene = _installed_empty_scene()
     candidate, _ = adapter.rebind_scene(scene, robot_asset="piper")
     platform = _Platform()
     session = BrainSession(scene, SimpleNamespace(robot="ur5e"), platform)
@@ -94,7 +104,7 @@ def test_normal_scene_edit_cannot_replace_platform_metadata(adapter):
 
 
 def test_camera_only_rebind_does_not_reposition_arm_or_remove_pedestal(adapter):
-    scene = SceneConfig.model_validate_json(_empty_scene_path().read_text())
+    scene = _installed_empty_scene()
     candidate, _ = adapter.rebind_scene(scene, camera_asset="d455")
     before = {item.object_id_in_scene: item for item in scene.objects}
     after = {item.object_id_in_scene: item for item in candidate.objects}

@@ -1,4 +1,4 @@
-"""Recover a category-valued source from one unambiguous tabletop transfer clause."""
+"""Compatibility for legacy U outputs. Not used with typed fusion roles."""
 import re
 from dataclasses import dataclass
 
@@ -7,6 +7,36 @@ from ..planning.layout_constraints import _number
 from ..scene.colors import ALIASES, PALETTE, color_name
 from ..scene.component_access import SceneIndex
 from .category_aliases import default_category_aliases
+
+
+def legacy_complement(intent, aliases):
+    """Old U could express 'others' as an invented distance comparison.
+
+    Limit this lossy compatibility transform to old single-operation input.
+    The typed path retains observed exclusions and never reads the clause here.
+    """
+    from ..asset_name_normalization import canonical_name
+
+    if len(intent.operations) != 1:
+        return intent
+    op, = intent.operations
+    roles = {e.entity_id: e for e in intent.entities}
+    if not op.source or op.source == op.destination or op.destination not in roles:
+        return intent
+    match = re.fullmatch(r"\s*(?:请)?把(?:其他|其余)(?:的)?([^，。]+?)(?:放到|放在|放进)(.+?)[。！]?\s*", intent.instruction)
+    if not match or op.source not in roles:
+        return intent
+    noun = canonical_name(match.group(1), aliases)
+    if any(canonical_name(roles[key].semantic_name, aliases) != noun for key in (op.source, op.destination)):
+        return intent
+    group = roles[op.source].model_copy(update={
+        "scene_object_ids": [], "exclude_scene_object_ids": [], "quantity_mode": QuantityMode.ALL,
+        "all_available": True, "select_count_from_candidates": False,
+    })
+    return intent.model_copy(update={
+        "entities": [group if e.entity_id == op.source else e for e in intent.entities],
+        "spatial_relations": [r for r in intent.spatial_relations if r.subject != op.source],
+    })
 
 
 def _alternatives(values):
@@ -33,6 +63,7 @@ class SourceSelection:
     color: str | None = None
     excluded_names: frozenset[str] = frozenset()
     name: str | None = None
+    on_table: bool = False
 
 
 def _named_assets(noun, catalog):
@@ -41,7 +72,7 @@ def _named_assets(noun, catalog):
         for label in (asset.name, asset.display_name_chinese, *asset.aliases) if label)]
 
 
-def _source_evidence(text, catalog, category_aliases):
+def _source_evidence(text, catalog, category_aliases, *, table_scope=False):
     text = text.strip().casefold()
     excluded = None
     # An exclusion can precede the entire clause or qualify its source noun.
@@ -56,6 +87,20 @@ def _source_evidence(text, catalog, category_aliases):
     if not match or re.search(r"然后|接着|[把将]|\bthen\b|\band\s+(?:put|place|move)\b", match["destination"]):
         return None
     source = match["source"].strip()
+    on_table = False
+    if table_scope:
+        # "the fruit on the table" belongs to the source. It must not
+        # be confused with a destination or authorize moving stored items.
+        prefix = re.match(r"^(?:(?:所有|全部)的?)?(?:在|位于)?(?:桌子|桌面|桌|台面)上(?:面)?的?", source)
+        qualifier = re.match(r"^(?:the\s+)?(?:table|desk|tabletop)\s+(?:into|inside|onto|in|on|to)\s+", match["destination"])
+        if prefix:
+            source = source[prefix.end():]
+            on_table = True
+        elif qualifier and text[match.end("source"):match.start("destination")].strip() == "on":
+            on_table = True
+        elif source.endswith((" from the table", " from the desk", " from the tabletop")):
+            source = source.rsplit(" from the ", 1)[0]
+            on_table = True
     exception = re.fullmatch(r"除了(.+?)(?:之外|以外|外)的?(.*)", source)
     if exception:
         excluded, source = exception.groups()
@@ -90,7 +135,7 @@ def _source_evidence(text, catalog, category_aliases):
             token = "one"
         count = (_EN_COUNTS[token] if token in _EN_COUNTS else int(_number(token))) if token else None
         return SourceSelection(category, count, color_name(m["color"]) if m["color"] else None,
-                               frozenset(excluded_names))
+                               frozenset(excluded_names), on_table=on_table)
     if not excluded:
         bare = re.sub(r"^(?:the|an?)\s+", "", source)
         named = {(a.name, a.category) for a in _named_assets(bare, catalog) if a.category}
@@ -102,13 +147,13 @@ def _source_evidence(text, catalog, category_aliases):
     return None
 
 
-def bind_transfer_category(intent, scene, catalog, category_aliases):
+def bind_transfer_category(intent, scene, catalog, category_aliases, *, table_scope=False):
     """Normalize before grounding; the standard expander and validator check each member's put."""
     if not catalog or not scene or intent.requires_dual or not intent.operations:
         return intent
     if any(op.task_type != "pick_and_place" for op in intent.operations):
         return intent
-    evidence = _source_evidence(intent.instruction, catalog, category_aliases)
+    evidence = _source_evidence(intent.instruction, catalog, category_aliases, table_scope=table_scope)
     if evidence is None:
         return intent
     category, count = evidence.category, evidence.count
@@ -141,6 +186,15 @@ def bind_transfer_category(intent, scene, catalog, category_aliases):
     refs = {a.metadata_ref for a in catalog.models if a.name in evidence.excluded_names and a.metadata_ref}
     index = SceneIndex(scene)
     excluded_ids = []
+    if evidence.on_table:
+        from ..asset_name_normalization import canonical_name
+        tables = {obj.object_id_in_scene for obj in index.semantic_objects()
+                  if canonical_name(index.semantic(obj.object_id_in_scene).semantic_name)
+                  in {"table", "work_table", "desk", "desktop", "桌子", "桌面", "台面"}}
+        if not tables:
+            raise ValueError("grounding_missing: table")
+        excluded_ids.extend(obj.object_id_in_scene for obj in index.semantic_objects()
+                            if index.semantic(obj.object_id_in_scene).support not in tables)
     if evidence.excluded_names:
         for obj in index.semantic_objects():
             oid = obj.object_id_in_scene
@@ -151,7 +205,7 @@ def bind_transfer_category(intent, scene, catalog, category_aliases):
                 excluded_ids.append(oid)
     member = TaskEntity(entity_id=source_id, semantic_name=evidence.name or "", category=category,
                         category_only=evidence.name is None, color=evidence.color,
-                        exclude_scene_object_ids=excluded_ids, count=count if count is not None else 1,
+                        exclude_scene_object_ids=sorted(set(excluded_ids)), count=count if count is not None else 1,
                         all_available=count is None,
                         quantity_mode=QuantityMode.SINGLE if count == 1 else QuantityMode.ALL)
     relations = [r.model_copy(update={"subject": source_id}) if r.subject in sources else r

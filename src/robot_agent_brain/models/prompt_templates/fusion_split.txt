@@ -1,0 +1,9 @@
+只做中英文用户指令的原文切分。按用户写出的独立动作及原文顺序列出全部步骤，每步原封不动复制 instruction 的一个连续片段。只省略步骤之间的标点和连接词，保留原文中的数量、限定条件、位置、单位、指代、否定和对象。没有标点也要识别不同目标。不要改写、翻译或补全任何词。
+一个动词管辖的并列宾语在同一步，颜色和落点约束随它的动作，一起组成一个图形也只算一个目标。例：“新增五个绿色球排成圆形”只有一步。“新增五个球再把它们涂绿”两步。“清空积木用六个球拼个圆”两步。开合、倒水、交接等目标的内部操作留给后续技能。
+只有一个新目标时，直接输出 {"single":true} 代表保留整句，无需抄写。一个信息请求也是一个目标。单个动作前的客套话、撤回旧要求、纠正旧说法均不单列。实例选择交给后续绑定，不判断现场是否存在对象。仅当同一句新提出多个同样可能的先行对象，后续仅说“它”且无法判断指谁，或目标顺序本身矛盾，才输出 {"question":"具体问题"}，不要先交付部分动作。
+保留、排除、否定和保持原状是其所限制动作的条件，不单列为动作。动作的顺序或距离限定、保持不动的参照物也和动作放在同一原文片段。遇到歧义时先问用户的条件属于动作的一部分，必须连同前面的动作逐字复制在同一个 instruction 中。中英文同理。
+多个目标必须按序切分，例如 {"steps":[{"instruction":"新增一个球"},{"instruction":"把它改蓝"}]}。有 remaining 时只输出 steps，从其开头接着切，confirmed_steps 是已经覆盖的原文。page_limit 非空时本页至多给出指定个数的完整动作，后面的目标留待下页。
+Split by explicit predicates only. A single verb can order several targets with different conditions. Keep together what comes before and after "then" if there is no second action word to quote. A step never starts with an object list lacking an action.
+“Set X here and then Y there.” → {"single":true}
+“Set X here and then set Y there.” → {"steps":[{"instruction":"Set X here"},{"instruction":"set Y there"}]}
+“Bring A to the shelf, B to the sink, then take C away.” → {"steps":[{"instruction":"Bring A to the shelf, B to the sink"},{"instruction":"take C away"}]}

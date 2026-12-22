@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import re
 import time
 import uuid
+from pathlib import Path
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
@@ -24,6 +26,16 @@ from .task_understanding import (TaskUnderstandingRequest, parse_qwen_turn,
                                   task_understanding_v3_wire_schema)
 from .vision_grounding import VisionEntity, VisionGroundingOutput
 from .failure_context import FailureContextRequest, FailureContextDecision, failure_context_wire_schema
+from .literal_evidence import ClauseLiterals
+from . import legacy_understanding
+# Preserve import paths used by v1 diagnostics. No role decoder calls these.
+from .legacy_understanding import (
+    _normalize_recovery_comparative_selection as _normalize_recovery_comparative_selection,
+    _repair_drawer_push_synonym as _repair_drawer_push_synonym,
+    _repair_live_explicit_instance_delete as _repair_live_explicit_instance_delete,
+    _repair_live_posture_clarification as _repair_live_posture_clarification,
+    _repair_live_scene_edit_quantity as _repair_live_scene_edit_quantity,
+)
 
 
 class QwenProviderError(RuntimeError):
@@ -42,6 +54,12 @@ class QwenStageRequest:
     schema: dict[str, Any]
     response_format: str
     max_completion_tokens: int | None = None
+    # Diagnostic metadata only. Kept on the request so retry copies also
+    # describe the actual input, independent of the provider's catalog cache.
+    understanding_domain: str | None = None
+    # Local evidence stays with this clause, including during a retry. Never
+    # serialize this object as model content or share it across sessions.
+    literals: ClauseLiterals | None = field(default=None, repr=False, compare=False)
 
     @property
     def system_prompt(self) -> str:
@@ -83,495 +101,6 @@ class QwenStageRequest:
 ATOMIC_OUTPUT_CODES = frozenset({"skill_plan_output_invalid", "planner_unknown_skill", "model_output_not_json"})
 
 
-def _color_mentions(text):
-    from ..scene.colors import ALIASES, PALETTE, color_name
-    labels = sorted(set((*ALIASES, *PALETTE)), key=len, reverse=True)
-    pattern = re.compile("|".join(re.escape(label) for label in labels), re.IGNORECASE)
-    return [(match.start(), match.end(), color_name(match.group())) for match in pattern.finditer(text)]
-
-
-def _repair_live_color_update_selector(value, instruction, catalog):
-    """Convert Qwen's unreferenced ``near`` noise into the explicit color selector."""
-    if not isinstance(value, dict):
-        return value
-    edit = value.get("scene_edit")
-    operations = edit.get("operations") if isinstance(edit, dict) else None
-    entities = edit.get("entities") if isinstance(edit, dict) else None
-    if value.get("status") != "accepted" or len(operations or []) != 1 or len(entities or []) != 1:
-        return value
-    operation, entity = operations[0], entities[0]
-    if (not isinstance(operation, dict) or not isinstance(entity, dict)
-            or operation.get("operation") != "update_properties" or set(operation.get("properties") or {}) != {"color"}
-            or operation.get("target") != entity.get("entity_id")):
-        return value
-    markers = ("改成", "改为", "变成", "换成", "涂成", "染成", "to ", "into ")
-    marker = next((instruction.find(word) for word in markers if instruction.find(word) >= 0), -1)
-    if marker < 0:
-        return value
-    before = instruction[:marker]
-    after = instruction[marker:]
-    semantic = str(entity.get("semantic_name") or "").casefold()
-    names = {label.casefold() for item in catalog.models if item.name.casefold() == semantic
-             for label in (item.name, *item.aliases) if label}
-    if not names:
-        return value
-    source_colors = []
-    for _, end, color in _color_mentions(before):
-        for name in names:
-            noun = before.casefold().find(name)
-            if noun >= end and before[end:noun].strip() in {"", "的"}:
-                source_colors.append(color)
-                break
-    destination = next((color for _, _, color in _color_mentions(after)), None)
-    output_colors = _color_mentions(str(operation.get("properties", {}).get("color", "")))
-    if not source_colors or destination is None or not output_colors or destination != output_colors[0][2]:
-        return value
-    source_color = source_colors[0]
-    relations = edit.get("relations") or []
-    invalid = [rel for rel in relations if rel.get("subject") == entity.get("entity_id")
-               and rel.get("relation") == "near" and not rel.get("reference")]
-    if not invalid:
-        return value
-    updated_entity = {**entity, "color": source_color}
-    return {**value, "scene_edit": {**edit,
-            "entities": [updated_entity],
-            "relations": [rel for rel in relations if rel not in invalid]}}
-
-
-def _repair_live_color_add_clarification(value, instruction, catalog):
-    """Use a unique listed model and instance color for an explicit color add."""
-    if not isinstance(value, dict) or value.get("status") != "clarification_required":
-        return value
-    question = str(value.get("clarification_question") or "").casefold()
-    catalog_mismatch = (("目录" in question or "资产" in question or "catalog" in question)
-                        and ("没有" in question or "不存在" in question or "not available" in question
-                             or "not found" in question))
-    if not catalog_mismatch:
-        return value
-    if not any(word in instruction.casefold() for word in
-               ("生成", "创建", "添加", "增加", "放置", "摆放", "create", "add ", "place ")):
-        return value
-    mentions = _color_mentions(instruction)
-    if not mentions:
-        return value
-    folded = instruction.casefold()
-    matches = []
-    for item in catalog.models:
-        if not item.selectable_for_add:
-            continue
-        description = " ".join((item.name, *item.aliases)).casefold()
-        if ((item.category or "").casefold() in {"surface", "support_surface", "table"}
-                or any(term in description for term in ("table", "desktop", "work table", "桌面", "桌子", "台面"))):
-            continue
-        positions = [folded.find(label.casefold()) for label in (item.name, *item.aliases)
-                     if label and folded.find(label.casefold()) >= 0]
-        if positions and any(end <= min(positions) for _, end, _ in mentions):
-            matches.append(item)
-    unique = {item.asset_key: item for item in matches}
-    if len(unique) != 1:
-        return value
-    item = next(iter(unique.values()))
-    name_positions = [folded.find(label.casefold()) for label in (item.name, *item.aliases)
-                      if label and folded.find(label.casefold()) >= 0]
-    if not name_positions:
-        return value
-    noun_position = min(name_positions)
-    colors_before_noun = [color for _, end, color in mentions if end <= noun_position]
-    if not colors_before_noun:
-        return value
-    for other in catalog.models:
-        if other.asset_key == item.asset_key:
-            continue
-        mentioned = any(label and label.casefold() in folded for label in (other.name, *other.aliases))
-        is_surface = ((other.category or "").casefold() in {"surface", "support_surface", "table"}
-                      or "table" in other.name.casefold() or "desk" in other.name.casefold())
-        if mentioned and not is_surface:
-            return value
-    if any(term in folded for term in ("里面", "内部", "附近", "旁边", "左侧", "右侧", "左边", "右边",
-                                       "前面", "后面", "inside", "near", "beside", "left of", "right of")):
-        return value
-    if (re.search(r"(?:放在|摆在|置于|放到|摆到|置放于|在)\s*", folded)
-            and not any(term in folded for term in ("桌", "台面", "table", "desktop", "work table"))):
-        return value
-    color = colors_before_noun[-1]
-    entity_id = re.sub(r"\W+", "_", item.name.casefold()).strip("_") or "target"
-    edit = {"scene_basis": "current",
-            "entities": [{"entity_id": entity_id, "semantic_name": item.name,
-                          "category": item.category or "object", "count": 1,
-                          "quantity_mode": "single"}],
-            "relations": [],
-            "asset_choices": [{"entity_id": entity_id, "asset_key": item.asset_key}],
-            "operations": [{"operation": "add", "target": entity_id, "relation": "on",
-                            "reference": "table", "placement_hint": "any",
-                            "placement_region": None, "properties": {"color": color}}]}
-    return {**value, "status": "accepted", "turn_kind": "scene_edit",
-            "clarification_question": None, "scene_edit": edit, "scene_query": None,
-            "session_control": None, "robot_setup_request": None,
-            "robot_asset_switch": None, "robot_asset": None, "gripper_asset": None,
-            "camera_asset": None, "profile_id": None, "entities": [], "operations": [], "relations": []}
-
-
-def _catalog_match(text, catalog):
-    folded = text.casefold()
-    found = {}
-    for item in catalog.models:
-        if any(label and label.casefold() in folded for label in (item.name, *item.aliases)):
-            found[item.asset_key] = item
-    return list(found.values())
-
-
-def _parse_scene_quantity(token):
-    if token.isdigit():
-        return int(token)
-    digits = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
-              "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-    if token == "十":
-        return 10
-    if "十" in token:
-        tens, _, ones = token.partition("十")
-        return (digits.get(tens, 1) * 10) + digits.get(ones, 0)
-    return digits.get(token)
-
-
-def _repair_live_scene_edit_quantity(value, instruction, catalog):
-    """Preserve explicit modification counts and all-objects wording."""
-    if (not isinstance(value, dict) or value.get("status") != "accepted"
-            or value.get("turn_kind") != "scene_edit" or not isinstance(value.get("scene_edit"), dict)
-            or catalog is None):
-        return value
-    edit = value["scene_edit"]
-    operations = edit.get("operations") or []
-    entities = [dict(entity) for entity in edit.get("entities") or [] if isinstance(entity, dict)]
-    if not operations or not entities:
-        return value
-    folded = instruction.casefold()
-    explicit_ids = re.search(r"(?:object_?id|instance_?id|(?<![a-z])ids?\s*(?:为|是|=|:|\d)|对象编号|实例编号)", folded)
-    stripped_ids = False
-    if not explicit_ids:
-        for entity in entities:
-            if entity.get("scene_object_ids"):
-                entity["scene_object_ids"] = []
-                stripped_ids = True
-    # Explicit instance lists carry IDs, not an arbitrary quantity request.
-    if re.search(r"(?:\bobject\s*_?id\b|\binstance\s*_?id\b|\bid\s*(?:为|是|=|:)|对象编号|实例编号)", folded):
-        return value
-    by_id = {entity.get("entity_id"): entity for entity in entities}
-    changed = stripped_ids
-    operations = [dict(operation) for operation in operations]
-    compound = len(operations) > 1
-    all_words = re.compile(r"(?:所有|全部|每个|\ball\b|\bevery\b)")
-    count_pattern = re.compile(
-        r"(\d+|[零〇一二两三四五六七八九十]+)\s*(?:个|只|件|颗|枚|支|台)?\s*$"
-    )
-    english_counts = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-                      "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
-    for operation in operations:
-        if not isinstance(operation, dict) or operation.get("operation") not in {
-                "remove", "replace", "update_properties", "update", "scale", "orient"}:
-            continue
-        entity = by_id.get(operation.get("target"))
-        if entity is None:
-            continue
-        if entity.get("quantity_mode") == "candidate_pool" and re.search(r"(?:中|among).*(?:那个|one)", folded) and any(
-                relation.get("subject") == entity.get("entity_id")
-                and relation.get("relation") in {
-                    "leftmost", "rightmost", "frontmost", "backmost", "highest", "lowest",
-                    "nearest", "farthest",
-                }
-                for relation in edit.get("relations") or [] if isinstance(relation, dict)):
-            entity["select_count_from_candidates"] = False
-            continue
-        semantic = str(entity.get("semantic_name") or "").casefold()
-        labels = {label.casefold() for item in catalog.models
-                  if item.name.casefold() == semantic
-                  or semantic in {alias.casefold() for alias in item.aliases}
-                  for label in (item.name, *item.aliases) if label}
-        scoped = folded
-        if compound:
-            # Never borrow a quantity from another action mentioning the same
-            # noun. Only explicit, uniquely aligned remove clauses are repaired.
-            verbs = {"remove": r"删除|移除|去除|删掉|remove|delete"}
-            pattern = verbs.get(operation.get("operation"))
-            if pattern is None:
-                continue
-            clauses = re.split(r"(?:然后|接着|随后|并且|并|再|，|,|；|;|\band\b)", folded)
-            matches = [clause for clause in clauses if re.search(pattern, clause)
-                       and any(label in clause for label in labels)]
-            if len(matches) != 1:
-                raise ValueError("scene_edit_quantity_scope_ambiguous")
-            scoped = matches[0]
-            if sum(op.get("target") == operation.get("target") for op in operations) > 1:
-                if any(r.get("subject") == entity["entity_id"] or r.get("reference") == entity["entity_id"]
-                       for r in edit.get("relations") or []):
-                    raise ValueError("scene_edit_quantity_scope_ambiguous")
-                original_id = entity["entity_id"]
-                new_id = original_id + "_remove_scope"
-                if new_id in by_id:
-                    raise ValueError("scene_edit_quantity_scope_ambiguous")
-                entity = {**entity, "entity_id": new_id}
-                entities.append(entity)
-                by_id[new_id] = entity
-                operation["target"] = new_id
-                changed = True
-        mentions = [(match.start(), label) for label in labels
-                    for match in re.finditer(re.escape(label), scoped)]
-        if not mentions:
-            continue
-        # Use the closest noun mention to the operation's local wording.
-        positions = sorted({position for position, _ in mentions})
-        candidates = []
-        for position in positions:
-            nearby = scoped[max(0, position - 24):position]
-            nearby = re.split(r"(?:,|，|;|；|然后|接着|再|\band\b|和)", nearby)[-1].strip()
-            if all_words.search(nearby):
-                if not re.search(r"(?:not|no|不是|并非)\s*(?:all|所有|全部)", nearby):
-                    candidates.append((position, None, True))
-                continue
-            quantity = count_pattern.search(nearby)
-            if quantity:
-                count = _parse_scene_quantity(quantity.group(1))
-                if count is not None:
-                    candidates.append((position, count, False))
-                    continue
-            english = re.search(r"\b(one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+of\s+(?:the\b\s*)?)?\s*$", nearby)
-            if english:
-                candidates.append((position, english_counts[english.group(1)], False))
-        if not candidates:
-            if entity.get("select_count_from_candidates"):
-                entity["select_count_from_candidates"] = False
-                changed = True
-            if (entity.get("quantity_mode") == "all" and entity.get("count", 1) == 1
-                    and not entity.get("all_available")):
-                entity["quantity_mode"] = "single"
-                changed = True
-            continue
-        # A single entity may be repeated in a compound instruction. Require
-        # a consistent explicit quantity rather than guessing which clause wins.
-        quantities = {(count, all_available) for _, count, all_available in candidates}
-        if len(quantities) != 1:
-            continue
-        count, all_available = next(iter(quantities))
-        entity["quantity_mode"] = "all"
-        if all_available:
-            entity["count"] = 1
-            entity["all_available"] = True
-            entity["select_count_from_candidates"] = False
-        elif count == 1 and not re.search(r"任选|随便选|任意|\bany (?:one|single)\b", scoped):
-            # A count of one identifies no particular instance. Preserve
-            # normal grounding (including descriptive filters and ties).
-            entity.update(count=1, quantity_mode="single", all_available=False,
-                          select_count_from_candidates=False)
-        else:
-            entity["count"] = count
-            entity["all_available"] = False
-            entity["select_count_from_candidates"] = True
-            if count > 1:
-                selectors = {"最前面": "frontmost", "最前边": "frontmost", "最上面": "frontmost",
-                             "最后面": "backmost", "最左边": "leftmost", "最右边": "rightmost"}
-                prefix = folded[:positions[0]]
-                kinds = {kind for label, kind in selectors.items() if label in prefix}
-                if len(kinds) == 1:
-                    relations = list(edit.get("relations") or [])
-                    kind = next(iter(kinds))
-                    if not any(r.get("subject") == entity.get("entity_id") and r.get("relation") == kind for r in relations):
-                        relations.append({"scope": "selection", "subject": entity["entity_id"], "relation": kind})
-                    edit = {**edit, "relations": relations}
-        changed = True
-    return {**value, "scene_edit": {**edit, "entities": entities, "operations": operations}} if changed else value
-
-
-def _normalize_recovery_comparative_selection(value, instruction):
-    """Turn short recovery phrases into an extremum selector.
-
-    In a failed robot-task chain, ``左边的`` means the leftmost candidate,
-    not the whole left half of the table.  The latter is a valid layout/region
-    relation and must remain ``left``.  This narrow normalization only applies
-    to an accepted robot task: an explicitly named noun selects that role;
-    a standalone cue selects the unique source role. It never changes
-    scene-edit placement semantics or another object's selection.
-    """
-    if not isinstance(value, dict) or value.get("status") != "accepted" \
-            or value.get("turn_kind") != "robot_task":
-        return value
-    text = str(instruction or "").casefold()
-    cues = (("左边的", "leftmost"), ("左边那个", "leftmost"), ("左面的", "leftmost"),
-            ("右边的", "rightmost"), ("右边那个", "rightmost"), ("右面的", "rightmost"),
-            ("前面的", "frontmost"), ("前面那个", "frontmost"), ("后面的", "backmost"),
-            ("后面那个", "backmost"),
-            ("the left ", "leftmost"), ("the right ", "rightmost"),
-            ("the front ", "frontmost"), ("the back ", "backmost"))
-    entities = value.get("entities") or []
-    operations = value.get("operations") or []
-    source_ids = {item.get("source") for item in operations if isinstance(item, dict) and item.get("source")}
-    relations = [dict(item) for item in value.get("relations") or [] if isinstance(item, dict)]
-    for cue, selected in cues:
-        if cue not in text:
-            continue
-        # Bind the adjective to its noun, never blindly to the grasp source.
-        suffixes = [text[m.end():].lstrip() for m in re.finditer(re.escape(cue), text)]
-        matches = {e.get("entity_id") for e in entities if any(
-            suffix.startswith(str(name).casefold()) for suffix in suffixes for name in
-            [e.get("semantic_name"), e.get("entity_id"), *(e.get("aliases") or []), *(e.get("tags") or [])]
-            if name)}
-        if text.rstrip("。！？!? ") == cue and len(source_ids) == 1:
-            matches = source_ids
-        if len(matches) != 1:
-            continue
-        subject = next(iter(matches))
-        matching = [r for r in relations if r.get("scope", "selection") == "selection" and r.get("subject") == subject]
-        for relation in matching:
-            if relation.get("relation") == selected.removesuffix("most") and relation.get("reference") in {None, "table", "桌子", "桌面"}:
-                relation.update(relation=selected, reference=None)
-        if not matching:
-            relations.append({"scope":"selection", "subject":subject,"relation":selected,"reference":None})
-    return {**value, "relations": relations}
-
-
-def _repair_live_top_view_replace_clarification(value, instruction, catalog):
-    """Interpret unqualified tabletop 'topmost' as frontmost in the top view."""
-    if not isinstance(value, dict) or value.get("status") != "clarification_required":
-        return value
-    question = str(value.get("clarification_question") or "")
-    if not ("最上面" in instruction or "最上方" in instruction) or not ("Y" in question and "Z" in question):
-        return value
-    if any(token in instruction for token in ("最高", "高度", "Z轴", "z轴")):
-        return value
-    match = re.search(r"(?:换成|替换成|替换为|更换为)\s*([\w一-龥 -]+)", instruction)
-    if not match:
-        return value
-    source_text, replacement_text = instruction[:match.start()], match.group(1).strip(" ，,。.!！?？\t\n")
-    source = _catalog_match(source_text, catalog)
-    replacement = _catalog_match(replacement_text, catalog)
-    replacement = [item for item in replacement if item.selectable_for_add]
-    if len(source) != 1 or len(replacement) != 1:
-        return value
-    source_item, replacement_item = source[0], replacement[0]
-    source_id = re.sub(r"\W+", "_", source_item.name.casefold()).strip("_") or "source"
-    replacement_id = re.sub(r"\W+", "_", replacement_item.name.casefold()).strip("_") or "replacement"
-    edit = {"scene_basis": "current",
-            "entities": [{"entity_id": source_id, "semantic_name": source_item.name,
-                          "category": source_item.category or "object", "count": 1,
-                          "quantity_mode": "candidate_pool"},
-                         {"entity_id": replacement_id, "semantic_name": replacement_item.name,
-                          "category": replacement_item.category or "object", "count": 1,
-                          "quantity_mode": "single"}],
-            "relations": [{"scope": "selection", "subject": source_id,
-                           "relation": "frontmost", "reference": None}],
-            "asset_choices": [{"entity_id": replacement_id, "asset_key": replacement_item.asset_key}],
-            "operations": [{"operation": "replace", "target": source_id,
-                            "replacement_entity": replacement_id}]}
-    return {**value, "status": "accepted", "turn_kind": "scene_edit",
-            "clarification_question": None, "scene_edit": edit, "scene_query": None,
-            "session_control": None, "robot_setup_request": None,
-            "robot_asset_switch": None, "robot_asset": None, "gripper_asset": None,
-            "camera_asset": None, "profile_id": None, "entities": [], "operations": [], "relations": []}
-
-
-def _repair_live_posture_clarification(value, instruction, catalog):
-    """Recover only a simple, explicit supported target-posture request."""
-    if not isinstance(value, dict) or value.get("status") not in {"accepted", "clarification_required"}:
-        return value
-    match = re.fullmatch(r"\s*(?:把|将)?\s*(.+?)\s*(放平|放倒|平放|立起来|竖起来|竖放|立起)\s*[。！!]?\s*", instruction)
-    if not match or catalog is None:
-        return value
-    subject, word = match.groups()
-    items = _catalog_match(subject, catalog)
-    if len(items) != 1 or subject.strip() not in {items[0].name, *items[0].aliases}:
-        return value
-    item = items[0]
-    posture = "flat" if word in {"放平", "放倒", "平放"} else "upright"
-    if value.get("status") == "accepted":
-        edit = value.get("scene_edit")
-        if value.get("turn_kind") != "scene_edit" or not isinstance(edit, dict):
-            return value
-        operations = edit.get("operations") or []
-        entities = edit.get("entities") or []
-        if len(operations) != 1 or len(entities) != 1:
-            return value
-        operation, entity = operations[0], entities[0]
-        if (not isinstance(operation, dict) or not isinstance(entity, dict)
-                or operation.get("operation") != "orient" or operation.get("posture") is not None
-                or operation.get("target") != entity.get("entity_id")
-                or entity.get("semantic_name") != item.name):
-            return value
-        return {**value, "scene_edit": {**edit, "operations": [{**operation, "posture": posture}]}}
-    edit = {"scene_basis": "current", "entities": [{"entity_id": "target",
-            "semantic_name": item.name, "category": item.category or "object"}],
-            "relations": [], "asset_choices": [], "operations": [{"operation": "orient",
-            "target": "target", "posture": posture}]}
-    return {**value, "status": "accepted", "turn_kind": "scene_edit", "clarification_question": None,
-            "scene_edit": edit, "scene_query": None, "session_control": None,
-            "robot_setup_request": None, "robot_asset_switch": None,
-            "entities": [], "operations": [], "relations": []}
-
-
-def _repair_live_explicit_instance_delete(value, instruction, scene_context, catalog):
-    """Resolve an explicit scene-instance ID when Qwen asks what it means."""
-    if not isinstance(value, dict) or value.get("status") != "clarification_required":
-        return value
-    text = instruction.casefold()
-    if not re.search(r"\b(delete|remove)\b|删除|移除|删掉|去掉", text):
-        return value
-    if re.search(r"(?:不要|别|禁止)\s*(?:删除|移除|删掉|去掉)|\b(do not|don't)\s+(?:delete|remove)\b", text):
-        return value
-    id_list = r"((?:#?\d+)(?:\s*(?:[,，、和及]\s*|\s+)#?\d+)*)"
-    patterns = (
-        rf"(?:scene\s*object|object|instance)\s*_?\s*ids?\s*(?:are|为|是|=|:)?\s*{id_list}",
-        rf"(?:对象\s*id|实例\s*id|对象编号|实例编号)\s*(?:为|是|=|:)?\s*{id_list}",
-        rf"(?<![A-Za-z0-9_])id\s*(?:为|是|=|:)?\s*{id_list}",
-    )
-    id_groups = [match.group(1) for pattern in patterns for match in re.finditer(pattern, text)]
-    ids = list(dict.fromkeys(int(value) for group in id_groups
-                             for value in re.findall(r"\d+", group)))
-    if not ids or not isinstance(scene_context, dict):
-        return value
-    objects = scene_context.get("objects")
-    if not isinstance(objects, list):
-        return value
-    by_id = {item["object_id"]: item for item in objects if isinstance(item, dict)
-             and type(item.get("object_id")) is int}
-    if any(identifier not in by_id for identifier in ids):
-        return value
-    matches = [by_id[identifier] for identifier in ids]
-    semantics = {str(item.get("semantic_name") or "").strip().casefold() for item in matches}
-    categories = {str(item.get("category") or "").strip() for item in matches}
-    if len(semantics) != 1 or not next(iter(semantics)) or len(categories) != 1 or not next(iter(categories)):
-        return value
-    semantic_name = str(matches[0]["semantic_name"]).strip()
-    category = str(matches[0]["category"]).strip()
-    semantic_folded = semantic_name.casefold()
-    if catalog is not None:
-        named_assets = _catalog_match(instruction, catalog)
-        named = [item for item in named_assets
-                 if item.name.casefold() == semantic_folded
-                 or semantic_folded in {alias.casefold() for alias in item.aliases}]
-        extras = [item for item in named_assets if item not in named
-                  and (item.category or "").casefold() not in {"surface", "support_surface", "table"}]
-        if len(named) > 1 or extras:
-            return value
-        object_names = {str(item.get("object_name") or "").casefold() for item in matches}
-        if not named and semantic_folded not in text and not any(name and name in text for name in object_names):
-            return value
-    else:
-        object_names = {str(item.get("object_name") or "").casefold() for item in matches}
-        if semantic_folded not in text and not any(name and name in text for name in object_names):
-            return value
-    entity_id = re.sub(r"\W+", "_", semantic_name.casefold()).strip("_") or "target"
-    edit = {
-        "scene_basis": "current",
-        "entities": [{"entity_id": entity_id, "semantic_name": semantic_name,
-                      "category": category, "count": len(ids),
-                      "quantity_mode": "all" if len(ids) > 1 else "single",
-                      "scene_object_ids": ids}],
-        "asset_choices": [], "relations": [],
-        "operations": [{"operation": "remove", "target": entity_id}],
-    }
-    return {**value, "status": "accepted", "turn_kind": "scene_edit",
-            "clarification_question": None, "scene_edit": edit, "scene_query": None,
-            "session_control": None, "robot_setup_request": None,
-            "robot_asset_switch": None, "entities": [], "operations": [], "relations": []}
-
-
 class QwenHTTPProvider:
     """OpenAI-compatible Qwen adapter with strict Brain contracts."""
 
@@ -588,6 +117,10 @@ class QwenHTTPProvider:
         planner_max_completion_tokens: int = 1024,
         skill_planning_response_format: str = "json_schema",
         understanding_wire_format: str = "compact_v1",
+        fusion_router_url: str | None = None,
+        fusion_router_model: str = "Qwen3-1.7B",
+        fusion_router_weights: Path | None = None,
+        fusion_evidence_dir: Path | None = None,
         asset_catalog=None,
         live_catalog: bool | None = None,
         atomic_skill_prompt_path: str | None = None,
@@ -602,6 +135,15 @@ class QwenHTTPProvider:
         if understanding_wire_format not in {"full", "compact_v1"}:
             raise ValueError("unknown_understanding_wire_format")
         self.understanding_wire_format = understanding_wire_format
+        from .fusion_router import DecisionRouter
+        if fusion_router_weights is not None and not fusion_router_url:
+            raise ValueError("router_weights_require_local_endpoint")
+        self.fusion_router = (
+            DecisionRouter(fusion_router_url, fusion_router_model, weights=fusion_router_weights)
+            if fusion_router_url else None
+        )
+        self.fusion_evidence_dir = Path(fusion_evidence_dir) if fusion_evidence_dir else None
+        self.fusion_task_id = None
         if client is not None and transport is not None:
             raise ValueError("supply either client or transport")
         self.client, self.transport = client, transport
@@ -624,7 +166,7 @@ class QwenHTTPProvider:
         with span("planning.skill_prompt.load", component="brain.planning",
                   source="models/qwen_http.py:QwenHTTPProvider.__init__") as timing:
             self.atomic_skill_prompt, self.atomic_skill_source_sha256 = build_atomic_skill_prompt(
-                atomic_skill_prompt_path
+                atomic_skill_prompt_path, fusion=self.fusion_router is not None
             )
             self.dual_atomic_skill_prompt, self.dual_atomic_skill_source_sha256 = build_dual_atomic_skill_prompt(
                 atomic_skill_prompt_path)
@@ -644,6 +186,30 @@ class QwenHTTPProvider:
             self.asset_catalog_snapshot, aliases=aliases, snapshot=self.asset_catalog_snapshot,
             registered_profiles=registered_profiles, compact=self.understanding_wire_format == "compact_v1")
 
+    @contextmanager
+    def web_task(self, identifier):
+        """Bound transient model data to one serialized Web worker request.
+
+        Recovery and decomposition run before the first child begin_turn.
+        They must not inherit the last session's turn ID, output or page.
+        Detailed requests have their own on-disk evidence, even on exceptions.
+        """
+        self.fusion_task_id = identifier
+        self.calls = []
+        self.last_decomposition_pages = []
+        self.begin_turn(f"web-{identifier}")
+        try:
+            yield
+        finally:
+            self.calls = []
+            self.last_decomposition_pages = []
+            self.last_raw_values.clear()
+            self.last_raw_text.clear()
+            self.turn_id = self.fusion_task_id = None
+            if self.fusion_router is not None:
+                self.fusion_router.calls = []
+                self.fusion_router.payload = self.fusion_router.raw = None
+
     def begin_turn(self, request_id: str) -> None:
         """Scope the raw model evidence to one turn.
 
@@ -659,77 +225,289 @@ class QwenHTTPProvider:
     def _redact(self, text):
         return text.replace(self.api_key, "[REDACTED]") if self.api_key else text
 
+    def _record_evidence(self, record, payload, raw):
+        """Local, opt-in audit. Never persist HTTP headers or duplicate camera frames."""
+        if not self.fusion_evidence_dir:
+            return
+        location = self.fusion_evidence_dir / record["stage"] / (record["request_id"] + ".json")
+        try:
+            from ..web.gateway import durable_json
+            data = {"task_id": self.fusion_task_id, "turn": self.turn_id, "call": record,
+                    "request": payload, "response": raw}
+            if record["stage"] == "task_understanding":
+                data["expanded"] = self.last_raw_values.get("task_understanding_canonical")
+            value = self._redact(json.dumps(data, ensure_ascii=False))
+            value = re.sub(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", "[frame saved separately]", value)
+            durable_json(location, json.loads(value))
+        except (OSError, ValueError, TypeError) as exc:
+            # A logging failure cannot invalidate a completed model call.
+            record["evidence_error"] = type(exc).__name__
+
+    def decide_routes(self, clauses):
+        from .fusion_router import RouteError
+        from .task_decomposition import DecompositionClarification
+        router = self.fusion_router
+        try:
+            return router.decide(clauses)
+        except RouteError as exc:
+            if router.calls:
+                router.calls[-1]["guard_status"] = (
+                    "blocked" if router.calls[-1].get("status") == "succeeded" else "no_decision")
+                router.calls[-1]["route_error"] = str(exc)
+            if str(exc) in {"router_ambiguous", "router_read_conflict", "router_motion_conflict"}:
+                from ..response_language import language
+                raise DecompositionClarification(
+                    "Which action should I take?" if language() == "en-US"
+                    else "请明确要执行的动作，或补充要查询的内容。") from exc
+            raise QwenProviderError(str(exc), code=str(exc)) from exc
+        finally:
+            self.calls.extend(router.calls)
+            for item in router.calls:
+                self._record_evidence(item, router.payload, router.raw)
+
     def build_understanding_request(self, request: TaskUnderstandingRequest) -> QwenStageRequest:
         """Build the canonical task-understanding wire request."""
+        wire = self._understanding_request(request)
+        if not request.role_names:
+            return wire
+        if (self.fusion_router is None or not request.preserve_omissions
+                or request.step_references is None or request.step_units
+                or request.role_names.keys() & request.step_references.keys()):
+            raise ValueError("context_role_scope_conflict")
+        payload = json.loads(wire.content)
+        payload["role_names"] = request.role_names
+        return replace(wire, content=prompt_payload(payload), prompt=wire.prompt +
+            "\nrole_names 是本步骤已明确的角色名称，用于填入指令中未指明或已被更正的对象。保留动作与未修改的条件。")
+
+    def _understanding_request(self, request: TaskUnderstandingRequest) -> QwenStageRequest:
         from .understanding_wire import compact_prompt, compact_schema
+        compact = self.understanding_wire_format == "compact_v1"
+        fusion = self.fusion_router is not None
+        if request.step_references is not None:
+            from ..context_v3.binding import public_input
+            request = public_input(request)
+        literals = ClauseLiterals(request.instruction, complement=(
+            compact and request.route_hint in {"scene_edit","scene_query"}
+            and bool(request.scene_context.get("except_focus")))) if fusion else None
+        if fusion:
+            from .fusion_domains import domain_prompt, robot_request, specialize
+            if not request.route_hint:
+                raise ValueError("fusion_route_required")
+            if request.route_hint == "robot_task":
+                prompt, payload, schema = robot_request(request, compact, literals=literals)
+                return QwenStageRequest(stage="task_understanding", prompt=prompt,
+                    content=prompt_payload(payload), schema=schema, response_format="json_schema",
+                    understanding_domain="robot_task", literals=literals)
+            if compact and request.route_hint == "scene_edit":
+                from .edit_roles import project_references
+                request = project_references(request)
         if request.asset_catalog is not None and (
                 self.asset_catalog_snapshot is None or
                 request.asset_catalog.revision != self.asset_catalog_snapshot.revision):
             self.set_asset_catalog(request.asset_catalog)
-        compact = self.understanding_wire_format == "compact_v1"
         from ..semantics.layout_selection import selection_evidence
-        evidence = selection_evidence(request.instruction, request.asset_catalog)
+        typed_layout = fusion and compact and request.route_hint == "scene_layout"
+        group_allowed = False
+        member_counts = None
+        evidence = (selection_evidence(request.instruction, request.asset_catalog)
+                    if not fusion or request.route_hint == "scene_layout" and not compact else None)
         make_schema = compact_schema if compact else task_understanding_v3_wire_schema
         schema = make_schema(layout_evidence=evidence)
         payload = self._understanding_payload(request)
         if request.asset_catalog is not None:
             from .request_schema import constrain_landing_basis, reference_schema
             schema = reference_schema(schema, request.instruction, compact=compact,
+                                      grant=literals.references if fusion else None,
                                       focus=request.scene_context.get("focus"), markers=request.scene_context.get("focus_markers"))
-            constrain_landing_basis(schema, request.instruction, compact=compact)
-            if compact:
+            if not (fusion and compact):
+                constrain_landing_basis(schema, request.instruction, compact=compact)
+            if compact and (not fusion or request.route_hint == "scene_edit"):
                 from .request_schema import constrain_qualitative_scale
                 constrain_qualitative_scale(schema, request.instruction)
-            if evidence:
-                payload["layout_member_evidence"] = evidence
-            if request.layout_operation_hint == "rearrange":
-                from .request_schema import constrain_tabletop_anchors
-                constrain_tabletop_anchors(schema, request.scene_context, request.instruction, compact=compact)
-            if request.layout_operation_hint:
-                definition = schema["$defs"]["ArrangementSpec"]
-                op_key, member_key = ("op", "mb") if compact else ("operation", "members")
-                definition["properties"][op_key] = {"type": "string", "const": request.layout_operation_hint}
-                if request.layout_operation_hint == "rearrange" and (not request.scene_context.get("arrangements")
-                        or "[dialogue_" in request.instruction):
-                    definition["properties"][member_key]["minItems"] = 1
-                    definition["required"] = list(dict.fromkeys([*definition.get("required", []), member_key]))
-            # A bare plural focus binds the whole previously selected set.
-            # Explicit spatial qualifiers still belong to the current clause.
-            from ..semantics.layout_membership import whole_focus_layout
-            if request.layout_order_only or whole_focus_layout(request):
-                relation_key = "ls" if compact else "selection_relations"
-                schema["$defs"]["ArrangementSpec"]["properties"][relation_key] = {"type": "array", "const": [], "maxItems": 0}
-            counts = request.scene_context.get("focused_member_counts") or {}
-            if whole_focus_layout(request) and counts:
-                # Use the actual selected instances, including mixed asset types.
-                items = {"mode": "counts", "assets": [{"alias": name, "count": count} for name,count in counts.items()],
-                         "requested_count": sum(counts.values()), "count_mode": "exact"}
-                if compact:
-                    from .understanding_wire import FIELDS
-                    items = {FIELDS[k]: ([{FIELDS[a]: b for a,b in member.items()} for member in val]
-                                          if k == "assets" else val) for k,val in items.items()}
-                schema["$defs"]["ArrangementSpec"]["properties"]["it" if compact else "items"] = {"const": items}
-            if request.layout_order_hint and compact:
-                for branch in schema["$defs"]["ArrangementPattern"].get("anyOf", []):
-                    if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
-                        branch["properties"]["ax"] = {"type": "string", "const": request.layout_order_hint}
-                        branch["required"] = list(dict.fromkeys([*branch.get("required", []), "ax"]))
-        prompt = compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT
-        if request.scene_context.get("focused_member_counts"):
+        if typed_layout:
+            from .layout_roles import specialize_layout
+            markers = request.scene_context.get("focus_markers") or {}
+            counts = request.scene_context.get("focused_member_counts")
+            group_allowed = bool(counts and markers.get("dialogue_ref_set")
+                                 and set(counts) == set(markers["dialogue_ref_set"]))
+            if "members" in (request.step_references or {}):
+                member_counts = (request.step_members or {}).get("members", {})
+            from .fusion_roles import has_group_reference
+            union = (request.step_references is not None and not member_counts
+                     and has_group_reference(request.instruction))
+            groups = specialize_layout(schema["$defs"], whole_group=group_allowed,
+                                       context=request.scene_context, evidence=literals,
+                                       member_counts=member_counts, allow_unions=union)
+            if groups:
+                payload["inventory"] = groups
+        elif request.asset_catalog is not None and (not fusion or request.route_hint == "scene_layout"):
+            from .request_schema import legacy_layout_schema
+            legacy_layout_schema(schema, request, payload, evidence, compact=compact)
+        if fusion:
+            schema, keys = specialize(schema, request.route_hint, compact)
+            if compact and request.route_hint == "scene_layout":
+                from .layout_roles import VERSION as layout_version
+                for branch in schema["anyOf"]:
+                    branch["properties"]["v"] = {"type":"string", "const":layout_version}
+                keys.add("layout_members")
+                if group_allowed and "previous:all" not in groups:
+                    keys.add("previous_group")
+                if "previous:all" in groups:
+                    keys.add("current_inventory")
+            # The workspace has an internal role called primary_table.
+            # Only the environment selector is meaningful on the wire.
+            # Reads have no implicit support scope at all.
+            workspace = payload.get("workspace", {})
+            if request.route_hint == "scene_query":
+                payload["workspace"] = {key: workspace[key] for key in
+                                        ("mode", "coordinate_convention", "default_plane") if key in workspace}
+            elif workspace.get("default_support") == "primary_table":
+                from ..semantics.scene_references import SceneReferenceCatalog
+                payload["workspace"] = dict(workspace, default_support=SceneReferenceCatalog().canonical("table"))
+            # The legacy pipeline carries a trusted reference annotation in a
+            # suffix. It helps select instances but can never be part of the
+            # user's quoted clause (e.g. a measured length). Only expose it
+            # separately, also when the same stage is retried.
+            from .fusion_domains import scene_payload
+            payload["scene_context"] = scene_payload(payload["scene_context"], request.instruction,
+                                                     grant=literals.references)
+            if "current_inventory" in keys:
+                selected = {oid for row in request.scene_context["focus"].values()
+                            if row.get("current") for oid in row["ids"]}
+                payload["scene_context"]["objects"] = [
+                    {**obj, "in_previous_selection": True} if obj["object_id"] in selected else obj
+                    for obj in payload["scene_context"]["objects"]]
+            if "previous_group" in keys or "current_inventory" in keys:
+                for field in ("focus", "focus_markers", "focused_member_counts"):
+                    if "previous_group" in keys and field == "focused_member_counts":
+                        continue
+                    payload["scene_context"].pop(field, None)
+            annotation = re.search(r" (\[dialogue_(?:ref_set|ref|exclude)=[^\]]+\])\Z",
+                                   request.instruction)
+            if annotation:
+                payload["instruction"] = request.instruction[:annotation.start()]
+                if "previous_group" not in keys:
+                    payload["scene_context"]["dialogue_annotation"] = annotation[1]
+            if request.route_hint in {"scene_edit", "scene_query"}:
+                from .fusion_domains import constrain_entity_scope
+                options = constrain_entity_scope(schema, request, compact)
+                dictionary = request.scene_context.get("reference_names", request.scene_context.get("query_names"))
+                groups = (dictionary or {}).get("groups")
+                if options:
+                    additional = options if request.route_hint == "scene_edit" else {
+                        k:v for k,v in options.items() if not groups or k not in groups}
+                    if additional:
+                        payload["mentioned_names"] = additional
+                if groups:
+                    payload["name_sets"] = groups
+            if compact and request.route_hint == "scene_edit":
+                from .fusion_domains import restrict_creation_colors
+                restrict_creation_colors(schema, literals)
+            if request.route_hint == "scene_edit":
+                from .fusion_domains import constrain_measurements, constrain_placement_evidence
+                constrain_placement_evidence(schema, literals, compact)
+                constrain_measurements(schema, literals, compact)
+            from .fusion_domains import constrain_focus_identity
+            constrain_focus_identity(schema, request.scene_context, compact)
+            if request.route_hint == "scene_query":
+                from .fusion_domains import constrain_query_fields
+                constrain_query_fields(schema, compact, payload["instruction"])
+            if compact and request.route_hint != "scene_layout":
+                from .fusion_roles import project_grammar
+                names = {name for matches in options.values() for name in matches}
+                project_grammar(schema, keys, request.route_hint, literals, names,
+                    catalog=request.asset_catalog,
+                    step_references=request.step_references,
+                    reference_context=request.scene_context if dictionary is not None else None)
+                if request.step_references is not None and request.route_hint == "scene_edit":
+                    from .edit_roles import restrict_existing_counts
+                    restrict_existing_counts(schema["$defs"], literals, request.step_members)
+            if compact and request.route_hint == "scene_edit":
+                from .edit_roles import project_history
+                if project_history(schema["$defs"], payload["scene_context"]):
+                    keys.add("whole_focus")
+            prompt = domain_prompt(request.route_hint, compact, keys, unified=request.step_references is not None)
+            if request.step_references is not None:
+                payload["step_references"] = request.step_references
+                if compact and request.route_hint in {"scene_edit", "scene_query"}:
+                    if "exclude" in request.step_references:
+                        prompt += ("\n上游已按实例排除前文成员。剩余集合直接用 remaining，"
+                                   "不要根据上轮位置或颜色再排除一次。by 只表达本轮额外指定的条件。"
+                                   if "remaining" in keys else
+                                   "\n引用的排除项已按实例绑定，不要用其位置或属性重复筛除。")
+                    elif (request.route_hint == "scene_query" and not request.step_references
+                          and len(options) == 1 and request.instruction.count(next(iter(options))) == 1):
+                        prompt += ("\n本轮只出现一个已知名词。若询问它的位置，sq 只填 qt=position 和 t。"
+                                   "rf 代表用户另外点名的比较对象，绝不能用 object 作为缺省的参照物。")
+                    elif (request.route_hint == "scene_edit" and not request.step_references
+                          and literals.placement[0] and len(options) == 1
+                          and request.instruction.count(next(iter(options))) == 1):
+                        from .edit_roles import separate_unary_directions
+                        separate_unary_directions(schema["$defs"])
+                        prompt += ("\n只有一个名词角色。选同类候选中的一侧时只写一元筛选，"
+                                   "两者比较用最值，不要把这个名词再填为自身的参照物。")
+                if typed_layout and union and len(groups) > 1:
+                    prompt += ("\n重排多个种类的全部实例时，it 直接写由多个互不重叠的 inventory 键组成的数组，"
+                               "顺序按原句。按属性或具体数量筛选再用 via=existing。")
+                if request.step_references:
+                    payload["step_members"] = request.step_members or {}
+                    group = ("bound_set 为可供选择的一组，按本轮要求筛选，ct 是筛选后实际操作的数量"
+                             if request.preserve_omissions else "bound_set 为指定整组")
+                    prompt += ("\nstep_references 是该步骤已授权的角色，step_members 给出对应的名称与数量。"
+                               f"bound 是已有实例，{group}，exclude 是要排除的实例。"
+                               "按角色填写相应的实体和数量，由本地绑定实例，不猜测对象编号。")
+                    if request.route_hint == "scene_edit" and "bound_set" in request.step_references.values():
+                        prompt += ("\n集合本身已由上游限定，操作组内全部同类成员时用 by=any、ct=all。"
+                                   "只有本步要求按成员原位置进一步筛选时才加空间条件，移动方向不算筛选条件。")
+                    if member_counts:
+                        prompt += ("\n本步重排已指定的成员，op 用 rearrange，it.via 用 existing。"
+                                   "在 it.as 中按 step_members.members 每种名称填写一次 ay 和对应的 ct。")
+            from ..semantics.spatial_phrases import requests_original_scene
+            original = request.scene_context.get("original_snapshot")
+            if requests_original_scene(request.instruction) and isinstance(original, dict):
+                payload["scene_context"]["original_snapshot"] = scene_payload(original, request.instruction,
+                                                                              grant=literals.references)
+            if request.route_hint != "scene_layout" or typed_layout:
+                for name in ("layout_order_only", "layout_order_hint", "layout_member_evidence", "layout_operation_hint"):
+                    payload.pop(name, None)
+        else:
+            prompt = compact_prompt(TASK_UNDERSTANDING_PROMPT) if compact else TASK_UNDERSTANDING_PROMPT
+        if (request.scene_context.get("focused_member_counts") and
+                (not fusion or request.route_hint == "scene_edit" and "whole_focus" not in keys)):
             payload["group_binding"] = {"members_by_semantic_name": request.scene_context["focused_member_counts"],
                 "rule": "对整组共同编辑时，每种语义名分别建立实体，并各自引用对应的完整焦点子集。同一位移适用于每个目标，不要将多个资产名拼接成一个名称。"}
-        prompt += self.asset_catalog_prompt
-        if request.scene_context.get("task_recipes"):
+        if fusion and compact and "base" in keys and "except_focus" in request.scene_context:
+            # A non-mutating description of both domains. Never derive which entity
+            # (if any) uses the complement by scanning the UI instruction.
+            previous = payload["scene_context"].pop("except_focus")["excluded_counts"]
+            payload["candidate_scopes"] = {
+                "previous_selection": previous,
+                ("remaining" if "remaining" in keys else "except_focus"):
+                    "其余成员、其他对象、另一个 / remaining, the other(s) = 排除上轮已选成员",
+                ("including_previous" if "remaining" in keys else "scene"):
+                    "所有成员、全部、未排除上轮成员 / all, including previous",
+            }
+        if not fusion or request.route_hint != "scene_query":
+            prompt += self.asset_catalog_prompt
+        if not fusion and request.scene_context.get("task_recipes"):
             from .prompts import cooperative_understanding_rules
             from .request_schema import cooperative_operation_schema
             schema = cooperative_operation_schema(schema, compact=compact)
             prompt += cooperative_understanding_rules(compact)
-        if request.asset_catalog is not None:
+        if not fusion and request.asset_catalog is not None:
             from .request_schema import require_robot_targets
             require_robot_targets(schema, compact=compact, instruction=request.instruction)
+        # A query expresses a selector, never a list of results. Bound the
+        # generation separately from D and from multi-operation plans.
+        query_limit = None
+        if fusion and request.route_hint == "scene_query":
+            query_limit = min(self.planner_max_completion_tokens,
+                              max(1024 if compact else 2048, 12 * len(request.instruction)))
         return QwenStageRequest(
             stage="task_understanding", prompt=prompt,
             content=prompt_payload(payload),
+            understanding_domain=request.route_hint if fusion else None, literals=literals,
+            max_completion_tokens=query_limit,
             schema=schema,
             response_format="json_schema" if self.structured_output else "text",
         )
@@ -771,7 +549,9 @@ class QwenHTTPProvider:
             stage="skill_planning",
             prompt=prompt,
             content=prompt_payload(context.model_dump(mode="json", exclude_none=True)),
-            schema=AtomicCommandDraft.model_json_schema(),
+            schema=(AtomicCommandDraft.single_arm_schema()
+                    if self.fusion_router is not None and self.skill_planning_response_format == "json_schema"
+                    else AtomicCommandDraft.model_json_schema()),
             response_format=(self.skill_planning_response_format
                              if self.structured_output else "text"),
             max_completion_tokens=budget,
@@ -794,7 +574,8 @@ class QwenHTTPProvider:
     def _call_request(self, request: QwenStageRequest, parse=None, *, retry_index=0, retry_reason=None):
         """Execute one already-built request and retain historical diagnostics."""
         from ..response_language import language
-        if request.stage in {"task_understanding", "composite_understanding", "task_decomposition", "failure_context"}:
+        if request.stage in {"task_understanding", "composite_understanding", "task_decomposition",
+                              "context_decomposition", "failure_context"}:
             request = replace(request, prompt=request.prompt +
                 "\nWrite user-facing questions in " + language() + ". Keep protocol keys and enum values unchanged.")
         stage = request.stage
@@ -829,7 +610,12 @@ class QwenHTTPProvider:
             record.update(retry_index=retry_index, retry_reason=retry_reason)
         if stage == "task_understanding":
             record["wire_format"] = self.understanding_wire_format
-        if stage == "task_understanding" and self.asset_catalog_sha256:
+            if request.understanding_domain:
+                record["understanding_domain"] = request.understanding_domain
+                if self.understanding_wire_format == "compact_v1":
+                    record["wire_protocol"] = request.schema["anyOf"][0]["properties"]["v"]["const"]
+        if (stage == "task_understanding" and self.asset_catalog_sha256
+                and request.understanding_domain not in ("robot_task", "scene_query")):
             record["asset_catalog_sha256"] = self.asset_catalog_sha256
             if self.asset_catalog_snapshot is not None:
                 record["catalog_revision"] = self.asset_catalog_snapshot.revision
@@ -882,6 +668,8 @@ class QwenHTTPProvider:
                 raise QwenProviderError(f"{stage}: response content is not text")
             self.last_raw_text[stage] = self._redact(raw)
             if record["finish_reason"] == "length":
+                if record.get("understanding_domain") == "scene_query":
+                    raise QwenProviderError("model_output_truncated", code="model_output_truncated")
                 raise QwenProviderError("model_output_truncated")
             with span("qwen.json_parse", component="brain.models", source="models/qwen_http.py:_extract_json", stage=stage):
                 value = _extract_json(raw)
@@ -940,6 +728,7 @@ class QwenHTTPProvider:
         finally:
             record["elapsed_seconds"] = time.monotonic() - started
             self.calls.append(record)
+            self._record_evidence(record, payload, self.last_raw_text.get(stage))
             # Reuse the provider's existing usage record; never estimate tokens
             # from characters or put raw responses/exception text in PerfTrace.
             if http_timing is not None:
@@ -1016,7 +805,15 @@ class QwenHTTPProvider:
             prompt=base.prompt + COMPOSITE_ENVELOPE_RULES, schema=schema), parse)
 
     def understand_turn(self, request: TaskUnderstandingRequest):
-        if request.asset_catalog is None and self.asset_catalog_snapshot is not None:
+        fusion = self.fusion_router is not None
+        robot = fusion and request.route_hint == "robot_task"
+        subject_kind = request._bound_subject_kind if robot else None
+        if robot:
+            request = TaskUnderstandingRequest(instruction=request.instruction,
+                route_hint="robot_task", task_memory=request.task_memory,
+                step_references=request.step_references, step_units=request.step_units,
+                role_names=request.role_names, preserve_omissions=request.preserve_omissions)
+        if not robot and request.asset_catalog is None and self.asset_catalog_snapshot is not None:
             # Direct callers use the same immutable snapshot for prompt,
             # revision and validation, just like BrainPipeline callers.
             request = request.model_copy(update={"asset_catalog": self.asset_catalog_snapshot})
@@ -1028,56 +825,94 @@ class QwenHTTPProvider:
             # on exactly the same catalog revision.
             self.set_asset_catalog(request.asset_catalog)
         def parse(value):
-            if request.asset_catalog is not None and self.understanding_wire_format == "compact_v1":
-                from jsonschema import Draft202012Validator, ValidationError as SchemaValidationError
-                try:
-                    Draft202012Validator(stage_request.schema).validate(value)
-                except SchemaValidationError as exc:
-                    raise QwenProviderError(str(exc), code="provider_output_schema_invalid") from exc
-            if self.understanding_wire_format == "compact_v1":
-                from .understanding_wire import decode
-                try:
-                    value = decode(value)
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise QwenProviderError(str(exc), code="provider_output_schema_invalid") from exc
-                except Exception as exc:
-                    from jsonschema import ValidationError as SchemaValidationError
-                    if not isinstance(exc, SchemaValidationError):
+            from jsonschema import Draft202012Validator, ValidationError as SchemaValidationError
+            compact = self.understanding_wire_format == "compact_v1"
+            layout_bindings = {}
+            try:
+                if fusion:
+                    from .fusion_domains import decode_output
+                    from .fusion_roles import UnlistedNoun
+                    try:
+                        value = decode_output(request.route_hint, stage_request.schema, value, compact,
+                                              preserve_omissions=request.preserve_omissions,
+                                              group_counts=request.scene_context.get("focused_member_counts"),
+                                              layout_context=request.scene_context, layout_bindings=layout_bindings)
+                    except UnlistedNoun as noun:
+                        value = noun.clarification(request.instruction, request.route_hint)
+                    except SchemaValidationError as exc:
+                        if compact and request.route_hint == "scene_edit":
+                            from .edit_roles import duplicate_effect
+                            if issue := duplicate_effect(exc):
+                                raise QwenProviderError(issue, code=issue) from exc
                         raise
-                    raise QwenProviderError(str(exc), code="provider_output_schema_invalid") from exc
+                    if compact and request.route_hint == "scene_edit":
+                        from .edit_roles import expand_references
+                        expand_references(value, request.scene_context)
+                elif compact:
+                    # Legacy mixed envelopes and fixture adapters have their
+                    # own compatibility grammar, not a sealed U domain.
+                    from .understanding_wire import decode
+                    if request.asset_catalog is not None:
+                        Draft202012Validator(stage_request.schema).validate(value)
+                    value = decode(value)
+            except (SchemaValidationError, ValueError, KeyError, TypeError) as exc:
+                raise QwenProviderError(str(exc), code="provider_output_schema_invalid") from exc
+            if compact:
                 self.last_raw_values["task_understanding_canonical"] = deepcopy(value)
                 self.last_raw_text["task_understanding_canonical"] = json.dumps(value, ensure_ascii=False)
-            # Old replay fixtures may opt into the narrow formatting adapter,
-            # but live v3.1 requests must be interpreted exactly as emitted.
-            # In particular, do not rewrite cup/mug or invent replacement
-            # entities after the catalog has been supplied.
-            if request.asset_catalog is None:
-                value = _repair_explicit_replace(value, request.instruction)
-                value = _repair_explicit_selector_clarification(value, request.instruction)
-            else:
-                value = _repair_live_posture_clarification(value, request.instruction, request.asset_catalog)
-                value = _repair_live_replace_entity(value, request.instruction, request.asset_catalog)
-                value = _repair_live_scene_edit_quantity(value, request.instruction,
-                                                         request.asset_catalog)
-                value = _repair_live_top_view_replace_clarification(
-                    value, request.instruction, request.asset_catalog)
-                value = _repair_live_color_update_selector(value, request.instruction,
-                                                           request.asset_catalog)
-                value = _repair_live_color_add_clarification(value, request.instruction,
-                                                             request.asset_catalog)
-                value = _repair_live_explicit_instance_delete(
-                    value, request.instruction, request.scene_context, request.asset_catalog)
-                value = _normalize_recovery_comparative_selection(value, request.instruction)
-                value = _repair_drawer_push_synonym(value, request.instruction)
-            if request.asset_catalog is not None or request.scene_context.get("focus"):
+            if not fusion:
+                value = legacy_understanding.adapt(value, request)
+            if robot or request.asset_catalog is not None or request.scene_context.get("focus"):
                 from .request_schema import validate_reference_authority
                 value = validate_reference_authority(value, request.instruction,
+                    grant=stage_request.literals.references if fusion else None,
+                    whole_edits=fusion and compact and request.route_hint == "scene_edit",
                     markers=request.scene_context.get("focus_markers"), focus=request.scene_context.get("focus"))
-            turn = parse_qwen_turn(value, request.instruction)
-            from ..semantics.layout_membership import preserve_ordering
-            turn = preserve_ordering(turn, request)
-            from ..semantics.attribute_evidence import preserve_edit_colors
-            turn, color_evidence = preserve_edit_colors(turn, request)
+            if layout_bindings:
+                # Inventory is an opaque set reference, not model-supplied
+                # scene IDs. Bind only after checking every emitted selector.
+                for role in value["arrangement_spec"]["members"]:
+                    role["scene_object_ids"] = layout_bindings[role["entity_id"]]
+            if fusion:
+                from .fusion_roles import ROLE_DOMAINS, parse_turn
+                if compact and subject_kind:
+                    from ..context_v3.binding import resolve_mechanism_subject
+                    value = resolve_mechanism_subject(value, subject_kind)
+                turn = parse_turn(value, request.instruction,
+                                  explicit_roles=compact and request.route_hint in ROLE_DOMAINS)
+            else:
+                turn = parse_qwen_turn(value, request.instruction)
+            if fusion:
+                from .fusion_domains import check_creation, validate_named_scope, validate_turn
+                validate_turn(request.route_hint, turn)
+                if robot:
+                    from .fusion_domains import check_actor_order
+                    try:
+                        check_actor_order(turn, stage_request.literals.actors)
+                    except ValueError as exc:
+                        raise QwenProviderError(str(exc), code="explicit_actor_order_mismatch") from exc
+                if not robot and (turn.scene_edit or turn.scene_query):
+                    try:
+                        validate_named_scope((turn.scene_edit or turn.scene_query).entities, request.asset_catalog)
+                    except ValueError as exc:
+                        raise QwenProviderError(str(exc), code="concrete_name_category_conflict") from exc
+                if request.route_hint == "scene_edit" and (problem := check_creation(turn, stage_request.literals)):
+                    raise QwenProviderError(problem, code=problem)
+                if compact:
+                    from ..semantics.attribute_evidence import verify_attributes
+                    problem = verify_attributes(turn.scene_edit or turn.scene_query or turn.task_intent, request,
+                                                turn.role_exclusions)
+                    if problem:
+                        raise QwenProviderError(problem, code=problem)
+            if robot:
+                return turn
+            if not (fusion and compact):
+                from ..semantics.layout_membership import preserve_ordering
+                turn = preserve_ordering(turn, request)
+            color_evidence = []
+            if not (fusion and compact):
+                from ..semantics.attribute_evidence import preserve_edit_colors
+                turn, color_evidence = preserve_edit_colors(turn, request)
             if color_evidence:
                 self.last_raw_text["task_understanding_color_evidence"] = json.dumps(color_evidence, ensure_ascii=False)
             else:
@@ -1091,13 +926,76 @@ class QwenHTTPProvider:
         except QwenProviderError as exc:
             previous = self.last_raw_values.get("task_understanding", {})
             compact = self.understanding_wire_format == "compact_v1"
+            if fusion and exc.code in {"task_understanding_attribute_unbound", "task_understanding_attribute_conflict"}:
+                source = json.loads(stage_request.content)
+                source.update(previous_output=previous, validation_error=exc.code)
+                return self._call_request(replace(stage_request, content=prompt_payload(source),
+                    prompt=stage_request.prompt + "\n核对原句各名词的颜色修饰及对应角色。按上面的协议保留筛选、排除、"
+                    "创建或改色的区别，保留其他条件，重新输出完整结果。"), parse, retry_index=1, retry_reason=exc.code)
+            if fusion and request.route_hint == "scene_query" and exc.code == "model_output_truncated":
+                # Never concatenate a truncated JSON document or use an old
+                # answer. Retry exactly once under the original closed grammar.
+                return self._call_request(replace(stage_request,
+                    prompt=stage_request.prompt + "\n仅返回一个完整查询表达式，不展开或重复匹配结果。",
+                    max_completion_tokens=min(self.planner_max_completion_tokens,
+                                              2 * stage_request.max_completion_tokens)),
+                    parse, retry_index=1, retry_reason=exc.code)
+            if fusion and robot and exc.code == "explicit_actor_order_mismatch":
+                source = json.loads(stage_request.content)
+                source.update(previous_output=previous, validation_error=exc.code,
+                              explicit_actors_in_text=stage_request.literals.actors)
+                return self._call_request(replace(stage_request, content=prompt_payload(source),
+                    prompt=stage_request.prompt+"\n按指令中明确的动作、目标和执行手重新给出完整任务。"),
+                    parse, retry_index=1, retry_reason=exc.code)
+            if fusion and exc.code == "duplicate_edit_effect":
+                # Don't execute a deduplicated guess. A second participant
+                # may be missing, or this may genuinely require clarification.
+                source = json.loads(stage_request.content)
+                source.update(previous_output=previous, validation_error=exc.code)
+                return self._call_request(replace(stage_request, content=prompt_payload(source),
+                    prompt=stage_request.prompt + "\n同一步中相同操作重复。根据原句核对每个目标及数量，"
+                    "每项效果只写一次，保留不同目标和落点。无法确定时澄清。"),
+                    parse, retry_index=1, retry_reason=exc.code)
+            if (fusion and request.route_hint == "scene_edit" and request.asset_catalog is not None
+                    and exc.code in {"asset_catalog_key_invalid", "unrequested_creation_color",
+                                     "duplicate_creation_target", "explicit_creation_quantity_mismatch",
+                                     "creation_requires_finite_count", "concrete_name_category_conflict"}):
+                source = json.loads(stage_request.content)
+                source.update(previous_output=previous, validation_error=str(exc)[:300])
+                correction = (
+                    "\n根据原指令和本次目录重新给出完整编辑。所选资产的键与规范名必须对应同一项，"
+                    "每个新增实体只用一个 add，数量写在实体中。不同落点分配不同实体。"
+                    "保留正确的方向、数量和操作。没有颜色要求时使用默认外观。"
+                    "按名称前的颜色筛选原对象，目标是颜色时修改属性，目标是新物体时才替换。"
+                    "目录中找不到符合要求的资产时请求澄清。")
+                return self._call_request(replace(stage_request, prompt=stage_request.prompt+correction,
+                    content=prompt_payload(source)), parse, retry_index=1, retry_reason=exc.code)
             operations = previous.get("o" if compact else "operations", []) if isinstance(previous, dict) else []
             from ..contracts.task_intent import TaskType
             issue = getattr(exc.__cause__, "issue", None)
-            detail = [str(exc), *[err.get("msg", "") for err in
-                       ((issue.details or {}).get("errors", []) if issue else []) if isinstance(err, dict)]]
+            detail = [str(exc)]
+            details = (issue.details or {}) if issue else {}
+            # Schema failures from BrainError may wrap validation errors in
+            # another "details" node. Do not include echoed user data in this
+            # decision or mistake a quoted error name for a provider failure.
+            while isinstance(details, dict):
+                detail.extend(err.get("msg", "") for err in details.get("errors", [])
+                              if isinstance(err, dict))
+                if not fusion:
+                    break
+                details = details.get("details")
             measurement_errors = " ".join(detail)
-            if request.asset_catalog is not None and any(key in measurement_errors for key in (
+            if fusion:
+                from .fusion_domains import reference_repair
+                repair = reference_repair(request.route_hint, previous, compact, measurement_errors)
+                if repair:
+                    reason, hint = repair
+                    source = json.loads(stage_request.content)
+                    source.update(previous_output=previous, validation_error=reason)
+                    return self._call_request(replace(stage_request,
+                        prompt=stage_request.prompt + "\n" + hint + "保留原指令约束，重新输出完整结果。",
+                        content=prompt_payload(source)), parse, retry_index=1, retry_reason=reason)
+            if (robot or request.asset_catalog is not None) and any(key in measurement_errors for key in (
                     "placement_offset_evidence_missing", "measurement_binding_mismatch",
                     "measurement_source_mismatch", "measurement_normalization_mismatch", "placement_offset_basis_mismatch")):
                 self.last_raw_values["measurement_rejected"] = deepcopy(previous)
@@ -1113,10 +1011,18 @@ class QwenHTTPProvider:
                     "to center_to_center for a distance between centers, edge_to_edge for a gap between edges, "
                     "or reference_boundary for the default distance from the reference boundary."
                 )
+                if fusion:
+                    endpoint = (f"{key('placement_target')}.{offset_path}" if robot
+                                else f"{key('placement_goal')}.{offset_path}" if compact
+                                else f"{key('placement_offset')}.{key('measurement')}")
+                    citation = ("Copy only the original length phrase including the unit."
+                                if compact else "Provide the phrase, unit, number and operation ID.")
+                    correction = (f"Reissue the complete task. {citation} For an endpoint offset use {endpoint}. "
+                                  "Use center_to_center for center distance or edge_to_edge for a clear gap.")
                 return self._call_request(replace(stage_request, prompt=stage_request.prompt+"\n"+correction,
                     content=prompt_payload(source)), parse, retry_index=1, retry_reason="measurement_binding_invalid")
             cooperative = {kind.value for kind in TaskType if kind.dual_recipe}
-            if (request.scene_context.get("task_recipes") and exc.code == "semantic_protocol_error"
+            if ((robot or request.scene_context.get("task_recipes")) and exc.code == "semantic_protocol_error"
                     and any(isinstance(op, dict) and op.get("op" if compact else "operation") in cooperative
                             for op in operations)):
                 # Preserve the rejected U output for diagnostics. Ask U again
@@ -1146,13 +1052,81 @@ class QwenHTTPProvider:
                 "不要省略其他必填字段，不要解释文字，只返回 JSON。"
             )
             if self.understanding_wire_format == "compact_v1":
+                selection = ("为每条创建动作提供一个对应的目录项。add 的资产对应 t，replace 对应 rp。" if fusion
+                             else "se.ch 必须为每个 add/replace 实体提供 id 和 ak，ak 必须来自目录。")
                 repair_prompt = stage_request.prompt + (
-                    "\n上一轮缺少资产选择。只返回同一 u.compact.v1 JSON；"
-                    "se.ch 必须为每个 add/replace 实体提供 id 和 ak，ak 必须来自目录。"
+                    f"\n上一轮缺少资产选择。只返回同一 {stage_request.schema['anyOf'][0]['properties']['v']['const']} JSON；"
+                    f"{selection}"
                     "保留全部必要操作信息，不输出旧协议字段。"
                 )
             return self._call_request(replace(stage_request, prompt=repair_prompt), parse,
                                       retry_index=1, retry_reason="asset_choice_missing")
+    def resolve_follow_up(self, text, previous):
+        """Resolve language goals without handing old commands or Scene evidence to the model."""
+        from importlib.resources import files
+        from .failure_context import continuation_contract, read_continuation
+        # Superseded language is not part of the current goal. Offer an
+        # opaque undo action instead of four competing sets of constraints.
+        visible = dict(previous)
+        prior = visible.pop("prior_wording", [])
+        restorable = ()
+        if prior and previous.get("state") == "planned_only":
+            if prior[-1].get("answers"):
+                # A bare instruction with separately confirmed answers needs
+                # a semantic revision before it can be replayed safely.
+                visible["prior_wording"] = prior[-1:]
+            else:
+                restorable = prior[-1]["remaining"]
+        # Do not offer an operation on the ENTIRE group to a reply with
+        # no sequencing evidence. The model alone identifies the member.
+        priority = bool(re.search(r"先|优先|打头|开头|率先|\b(?:first|prioriti[sz]e|start with|begin with)\b", text, re.I))
+        contract = continuation_contract(previous, restorable=bool(restorable), priority=priority, text=text)
+        template = ("fusion_pending_revision.txt" if previous.get("state") == "planned_only"
+                    else "fusion_follow_up.txt")
+        schema = contract.json_schema()
+        rules = files("robot_agent_brain.models.prompt_templates")
+        prompt = rules.joinpath(template).read_text(encoding="utf-8")
+        if "_Reaffirm" in schema.get("$defs", {}):
+            prompt += ("\n上一目标尚未执行，参与对象已经选定。明确肯定原选择、要求用之前选中的同一对象"
+                       "继续原动作，且没有改变任何条件，选 keep_choice。status 仅用于询问进度或执行结果。"
+                       "confirmation 必须原样摘录 current 中肯定原选择或要求照旧做的动作短语。"
+                       "改变属性、动作或位置必须表达新要求。只给代词或位置没有确认或动作时用 unresolved_goal。")
+        if "{order_change}" in prompt:
+            order = (rules.joinpath("fusion_order.txt").read_text(encoding="utf-8").strip()
+                     if "_Reorder" in schema.get("$defs", {}) else "")
+            if "_Permute" in schema.get("$defs", {}):
+                order = ("• 只调整先后用 reorder。remaining 中的每项都已经绑定了对象和完整去向，"
+                         "new_order 按所需顺序列出原动作序号，从 1 开始，每项恰好一次。"
+                         "若还要改变成员、动作或去向则用 revise。")
+            prompt = prompt.replace("{order_change}", order)
+        if "_SetSeparation" in schema.get("$defs", {}):
+            prompt += ("\n上一轮相对位置已提交。follow_up 时按下列优先级填写 distance_is："
+                       "\n1. 询问距离或可行性用 query。改变对象、参照物、方位或同时做别的操作用 other。"
+                       "平移多少用 travel，增减多少（farther / closer）用 increment。"
+                       "这些都要在 instruction 写出本轮完整目标，保留所有动作和条件。"
+                       "\n2. 只有本轮唯一要求是给原来同一对物体沿原方向指定最终距离，才仅填距离基准。"
+                       "空隙、留出的间隔、space between、clearance 用 edge_to_edge，中心距 center_to_center，"
+                       "参照物外边界起算 reference_boundary，未说明基准用 final_default。"
+                       "\nstatus 只询问任务完成情况。不要向用户展示协议字段。")
+        elif previous.get("relative_placement"):
+            prompt += ("\n现场属性、位置、间隔或可行性的问题是场景查询。若依赖上轮对象，选 follow_up，"
+                       "instruction 补齐对象并保留疑问，不能改成执行动作。status 只能回答任务进度。")
+        if priority and visible.get("shared_action_member_count"):
+            prompt += ("\n共有动作包含多个待搬成员。若只指定优先处理哪个成员，选 member_first，"
+                       "first 只描述该成员在组内的位置，目的地和全组成员都不变。"
+                       "仅取一件、另选目的地则用 revise。")
+        if visible.get("editable_selection"):
+            prompt += ("\n只纠正 answers 中 editable_selection 指定的那项筛选时，选 reselect，"
+                       "保留其他条件。color 原样摘录本轮颜色词。rank 是候选之间的最值，region 是原桌面区域，"
+                       "按 criterion 填写并用 quote 摘录原话。"
+                       "更换物体类别、改变动作、数量或放置位置时用 revise。")
+        return self._call("dialogue_follow_up", prompt,
+            prompt_payload({"previous": visible, "current": text}), schema,
+            lambda raw: read_continuation(contract, raw, text, active_clauses=visible.get("remaining", ()),
+                                          previous_clauses=restorable,
+                                          english=not re.search(r"[\u3400-\u9fff]", text)),
+            max_completion_tokens=self.planner_max_completion_tokens)
+
     @timed("recovery.qwen", component="brain.models")
     def recover_failure(self, request: FailureContextRequest) -> FailureContextDecision:
         """Run the isolated failure-context.v1 round.
@@ -1162,11 +1136,26 @@ class QwenHTTPProvider:
         result is still subject to ``RecoveryGuard`` before reattachment.
         """
         from importlib.resources import files
-        template = files("robot_agent_brain.models.prompt_templates").joinpath("failure_context_v1.txt")
+        fusion = self.fusion_router is not None
+        name = "fusion_revision.txt" if fusion else "failure_context_v1.txt"
+        template = files("robot_agent_brain.models.prompt_templates").joinpath(name)
         prompt = template.read_text(encoding="utf-8")
-        content = json.dumps(request.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-        return self._call("failure_context", prompt, content, failure_context_wire_schema(),
-                          FailureContextDecision.model_validate,
+        from .failure_context import expand_revision
+        data = request.model_dump(mode="json")
+        if fusion:
+            # Prefix = prior history. Last and only current utterance is
+            # the one whose speech act is being classified.
+            data["current_user_text"] = data.pop("current_user_text")
+        content = json.dumps(data, ensure_ascii=False, sort_keys=not fusion)
+
+        def parse_response(raw):
+            if fusion:
+                return expand_revision(raw, request, schema=schema)
+            return FailureContextDecision.model_validate(raw)
+        schema = failure_context_wire_schema(fusion=fusion, current_text=request.current_user_text,
+                                            allow_append="append_task" in request.allowed_recovery_actions)
+        return self._call("failure_context", prompt, content, schema,
+                          parse_response,
                           max_completion_tokens=min(self.planner_max_completion_tokens, 1024),
                           response_format="json_schema" if self.structured_output else "json_object")
 
@@ -1263,44 +1252,87 @@ class QwenHTTPProvider:
     @timed("qwen.task_decomposition", component="brain.models")
     def decompose(self, request):
         """Collect a source-verified complete plan before returning any steps."""
+        if self.fusion_router is not None:
+            return self.decompose_group([request])[0]
+        self.last_decomposition_pages = []
+        return self._read_clause_pages(request)
+
+    def decompose_group(self, requests):
+        """Route all new clauses once, even after a deferred user addition.
+
+        Each original message owns its spans and pagination cursor. Keeping
+        the repair separate lets the caller validate its scope before
+        appending user-authorized goals to the previously locked suffix.
+        """
+        from ..contracts.decomposition import Subtask, TaskDecomposition
+        if self.fusion_router is None or not requests:
+            raise ValueError("invalid_routing_input")
+        self.last_decomposition_pages = []
+        groups = [self._read_clause_pages(req, message=n)
+                  for n, req in enumerate(requests, 1)]
+        clauses = [step.instruction for group in groups for step in group]
+        try:
+            kinds = self.decide_routes(clauses)
+        finally:
+            self.last_decomposition_pages[-1]["decisions"] = list(self.fusion_router.calls)
+        if len(kinds) != len(clauses):
+            raise ValueError("router_cardinality_mismatch")
+        cursor = iter(kinds)
+        return [TaskDecomposition(steps=[
+            Subtask(instruction=step.instruction, kind=next(cursor)) for step in group
+        ]) for group in groups]
+
+    def _read_clause_pages(self, request, *, message=None):
         from .prompts import TASK_DECOMPOSITION_PROMPT
         from ..contracts.decomposition import TaskDecomposition
         from .task_decomposition import (DecompositionClarification, parse_decomposition,
                                          source_complete, source_spans, task_decomposition_wire_schema)
 
         text = request.instruction
+        split_only = self.fusion_router is not None
+        prompt = ((Path(__file__).parent / "prompt_templates/fusion_split.txt").read_text(encoding="utf-8")
+                  if split_only else TASK_DECOMPOSITION_PROMPT)
         accepted, confirmed = [], []
         cursor, limit, repair = 0, None, None
         budget = self.planner_max_completion_tokens
-        self.last_decomposition_pages = []
         while True:
-            page = request.model_dump(mode="json", exclude_none=True)
+            page = {"instruction": text} if split_only else request.model_dump(mode="json", exclude_none=True)
             if cursor or limit:
                 page.update(confirmed_steps=confirmed, covered_to=cursor, remaining=text[cursor:],
                             page_limit=limit)
             if repair:
                 page["correction"] = repair
+            whole = split_only and not cursor and not limit
             def parse(value):
                 if isinstance(value, dict) and set(value) == {"question"}:
                     question = value["question"]
                     if isinstance(question, str) and question.strip():
                         return question.strip(), []
                     raise ValueError("decomposition_question_empty")
-                plan = parse_decomposition(value)
+                from .task_decomposition import SplitPage
+                if whole and isinstance(value, dict) and set(value) == {"single"} and value["single"] is True:
+                    # Forward the entire unmodified sentence by construction.
+                    # Not available for any continuation or limited page.
+                    value = {"steps": [{"instruction": text}]}
+                plan = SplitPage.model_validate(value) if split_only else parse_decomposition(value)
                 if limit and len(plan.steps) > limit:
                     raise ValueError("decomposition_page_limit_exceeded")
-                from .task_decomposition import nominal_fragment
+                from .task_decomposition import bind_qualifiers, nominal_fragment
                 spans = source_spans(text, plan.steps, cursor)
+                if split_only:
+                    return bind_qualifiers(text, plan, spans, cursor)
                 if any(nominal_fragment(step.instruction, self.asset_catalog_snapshot)
                        for i, step in enumerate(plan.steps) if i or cursor):
                     raise ValueError("coordinated noun has no action: keep it with its governing verb in one original clause")
                 return plan, spans
 
             attempt = {"covered_from": cursor, "page_limit": limit}
+            if message is not None:
+                attempt["source_message"] = message
             self.last_decomposition_pages.append(attempt)
             try:
-                plan, spans = self._call("task_decomposition", TASK_DECOMPOSITION_PROMPT,
-                    prompt_payload(page), task_decomposition_wire_schema(limit), parse,
+                plan, spans = self._call("task_decomposition", prompt,
+                    prompt_payload(page), task_decomposition_wire_schema(limit, split_only=split_only, allow_single=whole), parse,
                     max_completion_tokens=budget, retry_index=int(repair is not None),
                     retry_reason=repair)
             except QwenProviderError as exc:
@@ -1325,7 +1357,7 @@ class QwenHTTPProvider:
             if isinstance(plan, str):
                 # An isolated anaphoric clause can go through normal semantic
                 # grounding. U still clarifies if the actual binding is ambiguous.
-                if (not cursor and request.scene_context.get("reference_context")
+                if (not split_only and not cursor and request.scene_context.get("reference_context")
                         and not re.search(r"[,，;；。](?=.)|然后|并(?:把|将|且)|再把|接着|随后|同时|(?:却|但|且)(?:要|必须)|\b(?:then|but|and)\b", text.strip(), re.I)):
                     return None
                 raise DecompositionClarification(plan)
@@ -1336,6 +1368,8 @@ class QwenHTTPProvider:
             cursor = spans[-1][1]
             attempt.update(covered_to=cursor, steps=confirmed[-len(spans):])
             if source_complete(text, cursor):
+                if split_only:
+                    return accepted
                 return TaskDecomposition(steps=accepted)
             repair = None
 
@@ -1362,11 +1396,9 @@ class QwenHTTPProvider:
     def plan_atomic(self, context, validate=None):
         """Ask for the control atomic-skill command list.
 
-        The control specification is prose, so this round sends no server-side
-        grammar.  ``validate`` is the Python-side guard that replaces it; a
-        violation costs exactly one repair turn that quotes the violation back,
-        because silently completing an illegal graph would make the control
-        specification a suggestion.
+        The wire schema can constrain each skill's parameters. Only the
+        grounded task and current state establish a valid sequence. Quote
+        any structural or planning violation back at most once.
         """
         from ..contracts.commands_atomic import AtomicCommandDraft
 
@@ -1417,25 +1449,34 @@ class QwenHTTPProvider:
                           max_completion_tokens=self.planner_max_completion_tokens)
 
     def plan_layout_centers(self, request):
-        from .layout_planning import LayoutCenterDraft
+        from .layout_planning import LayoutCenterDraft, duplicate_center_repair
         from .prompts import LAYOUT_CENTERS_PROMPT
+        apply = LayoutCenterDraft.model_validate
+        prompt = LAYOUT_CENTERS_PROMPT
+        payload = request.model_dump(mode="json", exclude_none=True)
+        count = request.requested_count
+        if self.fusion_router is not None and (patch := duplicate_center_repair(request)):
+            from .prompts import _load_prompt
+            indices, free, apply = patch
+            payload["correction"]["available_centers"] = free
+            payload["correction"]["output_count"] = count = len(indices)
+            prompt = _load_prompt("fusion_layout_repair.txt")
         schema = LayoutCenterDraft.model_json_schema()
         schema["required"] = ["composition", "centers"]
         # Homogeneous arrays avoid tuple/prefixItems grammar backend differences.
         schema["properties"]["centers"] = {
-            "type": "array", "minItems": request.requested_count, "maxItems": request.requested_count,
+            "type": "array", "minItems": count, "maxItems": count,
             "items": {"type": "array", "minItems": 2, "maxItems": 2,
                       "items": {"type": "number", "minimum": 0, "maximum": 1}}}
-        if request.correction and (available := request.correction.get("available_centers")):
+        if request.correction and (available := payload["correction"].get("available_centers")):
             # Enumerate coordinate pairs, never an ordered shape. Each slot
             # remains a separate model choice and is subsequently validated.
             schema["properties"]["centers"]["items"] = {"enum": available}
-        payload = request.model_dump(mode="json", exclude_none=True)
         self.last_raw_values.pop("layout_planning", None)
         self.last_raw_text.pop("layout_planning", None)
         try:
-            return self._call("layout_planning", LAYOUT_CENTERS_PROMPT, prompt_payload(payload),
-                              schema, LayoutCenterDraft.model_validate,
+            return self._call("layout_planning", prompt, prompt_payload(payload),
+                              schema, apply,
                               max_completion_tokens=self.planner_max_completion_tokens)
         finally:
             self.last_raw_values.setdefault("layout_center_attempts", []).append(
@@ -1501,234 +1542,12 @@ class QwenHTTPProvider:
         )
 
 
-def _repair_drawer_push_synonym(value: dict[str, Any], instruction: str) -> dict[str, Any]:
-    """Normalize unambiguous Chinese drawer-closing wording.
-
-    Qwen occasionally treats ``推回/推入抽屉`` as an underspecified scene
-    question even though the control contract addresses the single drawer
-    scene object and chooses its internal layer. This narrow repair is only
-    for an explicit drawer push-back phrase; it never invents a handle, layer,
-    pose, or asset and therefore remains fail-closed for other objects.
-    """
-    if not isinstance(value, dict) or value.get("status") != "clarification_required":
-        return value
-    text = str(instruction or "").strip().casefold()
-    drawer_terms = ("抽屉", "抽屜", "drawer")
-    push_back_terms = ("推回", "推入", "推回去", "推上", "关上", "關上", "push back", "push in")
-    if not any(term in text for term in drawer_terms) or not any(term in text for term in push_back_terms):
-        return value
-    repaired = dict(value)
-    repaired.update({
-        "status": "accepted",
-        "turn_kind": "robot_task",
-        "clarification_question": None,
-        "scene_edit": None,
-        "scene_query": None,
-        "session_control": None,
-        "robot_setup_request": None,
-        "robot_asset_switch": None,
-        "robot_asset": None,
-        "gripper_asset": None,
-        "camera_asset": None,
-        "profile_id": None,
-        "entities": [{"entity_id": "drawer", "semantic_name": "drawer",
-                      "category": "furniture", "tags": ["抽屉"]}],
-        "operations": [{"operation": "close", "target": "drawer"}],
-        "relations": [],
-    })
-    return repaired
-
-
 def _task_intent_from_v3(value: dict[str, Any], instruction: str) -> TaskIntent:
     """Convert the canonical route-aware response for legacy callers."""
     turn = parse_qwen_turn(value, instruction)
     if turn.task_intent is None:
         raise ValueError("task_semantic_invalid: task understanding did not return robot_task")
     return turn.task_intent
-
-
-def _repair_explicit_replace(value: dict[str, Any], instruction: str) -> dict[str, Any]:
-    """Fill a narrowly recoverable replace role omitted by Qwen.
-
-    The user phrase is authoritative here: ``替换成/替换为/换成 X`` names the
-    replacement explicitly.  This is performed only at the live Qwen adapter
-    boundary; direct/replay ``parse_qwen_turn`` remains strict and reports a
-    missing ``replacement_entity``.  We never invent a model from an implicit
-    ``replace`` operation or overwrite a non-empty model value.
-    """
-    if not isinstance(value, dict) or value.get("status", "accepted") != "accepted":
-        return value
-    if value.get("turn_kind") != "scene_edit" or not isinstance(value.get("scene_edit"), dict):
-        return value
-    scene_edit = value["scene_edit"]
-    operations = scene_edit.get("operations")
-    if not isinstance(operations, list):
-        return value
-    replace_ops = [item for item in operations
-                   if isinstance(item, dict) and item.get("operation") == "replace"]
-    # Do not broadcast one phrase to multiple replacement operations.  A
-    # multi-object instruction may name different replacements, and guessing
-    # that they all use the same target would turn a recoverable schema error
-    # into a wrong scene edit.  Such payloads remain strict failures until the
-    # model emits each replacement role explicitly.
-    if len(replace_ops) != 1 or any(item.get("replacement_entity") for item in replace_ops):
-        return value
-    match = re.search(r"(?:替换成|替换为|换成|更换为|replace(?:d)?\s+(?:with|by))\s*([\w一-龥 -]+)", instruction, re.IGNORECASE)
-    if not match:
-        match = re.search(r"用\s*([\w一-龥]+)\s*替换", instruction)
-    if not match:
-        return value
-    raw_name = match.group(1).strip(" ，,。.!！?？\t\n")
-    raw_name = re.sub(r"^(一个|两个|三个|几个|这个|那个)\s*", "", raw_name)
-    if not raw_name:
-        return value
-    # Legacy replay compatibility only: without a live catalog, retain the
-    # small historical vocabulary used by recorded fixtures.  Live turns never
-    # enter this adapter path; their exact asset_key must come from OLS.
-    semantic_name = {
-        "苹果": "apple", "香蕉": "banana", "篮子": "basket", "托盘": "tray",
-        "apple": "apple", "banana": "banana", "basket": "basket", "tray": "tray",
-    }.get(raw_name.casefold(), raw_name)
-    entities = list(scene_edit.get("entities") or [])
-    replacement_id = None
-    for entity in entities:
-        if isinstance(entity, dict) and (entity.get("entity_id") == semantic_name or
-                                         str(entity.get("semantic_name", "")).casefold() == raw_name.casefold()):
-            replacement_id = entity.get("entity_id")
-            break
-    if replacement_id is None:
-        replacement_id = semantic_name.replace(" ", "_")
-        category = "fruit" if semantic_name in {"apple", "banana"} else (
-            "container" if semantic_name in {"basket", "tray"} else "object")
-        entities.append({"entity_id": replacement_id, "semantic_name": semantic_name,
-                         "category": category, "count": 1, "quantity_mode": "single"})
-    scene_edit = {**scene_edit, "entities": entities,
-                  "operations": [({**item, "replacement_entity": replacement_id}
-                                   if isinstance(item, dict) and item.get("operation") == "replace" and not item.get("replacement_entity")
-                                   else item) for item in operations]}
-    return {**value, "scene_edit": scene_edit}
-
-
-def _repair_live_replace_entity(value: dict[str, Any], instruction: str, catalog=None) -> dict[str, Any]:
-    """Fill a missing ``replacement_entity`` for live turns when the entity already exists.
-
-    Live turns must not invent new entities, but Qwen occasionally omits the
-    ``replacement_entity`` field even when the replacement entity is already
-    declared in ``scene_edit.entities``. This narrow repair only fills in the
-    field by matching the instruction's replacement name to an existing entity.
-    """
-    if not isinstance(value, dict) or value.get("status", "accepted") != "accepted":
-        return value
-    if value.get("turn_kind") != "scene_edit" or not isinstance(value.get("scene_edit"), dict):
-        return value
-    scene_edit = value["scene_edit"]
-    operations = scene_edit.get("operations")
-    if not isinstance(operations, list):
-        return value
-    replace_ops = [item for item in operations
-                   if isinstance(item, dict) and item.get("operation") == "replace"]
-    if len(replace_ops) != 1 or any(item.get("replacement_entity") for item in replace_ops):
-        return value
-    entities = list(scene_edit.get("entities") or [])
-    if not entities:
-        return value
-    match = re.search(r"(?:替换成|替换为|换成|更换为|replace(?:d)?\s+(?:with|by))\s*([\w一-龥 -]+)", instruction, re.IGNORECASE)
-    if not match:
-        match = re.search(r"用\s*([\w一-龥]+)\s*替换", instruction)
-    if not match:
-        return value
-    raw_name = match.group(1).strip(" ，,。.!！?？\t\n")
-    raw_name = re.sub(r"^(一个|两个|三个|几个|这个|那个)\s*", "", raw_name)
-    if not raw_name:
-        return value
-    catalog_matches = _catalog_match(raw_name, catalog) if catalog is not None else []
-    if len(catalog_matches) > 1:
-        return value
-    semantic_name = catalog_matches[0].name if catalog_matches else {
-        "苹果": "apple", "香蕉": "banana", "篮子": "basket", "托盘": "tray",
-        "棒球": "baseball", "钢笔": "pen", "马克笔": "marker", "马克杯": "mug", "杯子": "mug",
-        "魔方": "rubiks_cube", "rubiks cube": "rubiks_cube",
-    }.get(raw_name.casefold(), raw_name)
-    for entity in entities:
-        if isinstance(entity, dict):
-            entity_id = entity.get("entity_id", "")
-            entity_semantic = str(entity.get("semantic_name", "")).casefold()
-            if (entity_id == semantic_name or entity_id == raw_name or
-                entity_semantic == semantic_name.casefold() or entity_semantic == raw_name.casefold()):
-                replacement_id = entity.get("entity_id")
-                choices = list(scene_edit.get("asset_choices") or [])
-                if catalog_matches:
-                    existing = {choice.get("entity_id") for choice in choices if isinstance(choice, dict)}
-                    if replacement_id not in existing:
-                        choices.append({"entity_id": replacement_id,
-                                        "asset_key": catalog_matches[0].asset_key})
-                required_entities = {
-                    item.get("target") for item in operations
-                    if isinstance(item, dict) and item.get("operation") == "add"
-                } | {
-                    item.get("replacement_entity") or replacement_id for item in operations
-                    if isinstance(item, dict) and item.get("operation") == "replace"
-                }
-                choices = [choice for choice in choices if isinstance(choice, dict)
-                           and choice.get("entity_id") in required_entities]
-                scene_edit = {**scene_edit, "asset_choices": choices,
-                              "operations": [({**item, "replacement_entity": replacement_id}
-                                               if isinstance(item, dict) and item.get("operation") == "replace" and not item.get("replacement_entity")
-                                               else item) for item in operations]}
-                return {**value, "scene_edit": scene_edit}
-    return value
-
-
-def _repair_explicit_selector_clarification(value: dict[str, Any], instruction: str) -> dict[str, Any]:
-    """Recover one explicit selector edit that Qwen incorrectly clarifies.
-
-    This is intentionally narrower than a general semantic parser.  When the
-    user names the subject, reference, extremum and a concrete colour in the
-    same sentence, there is enough evidence to build the v3 scene-edit wire
-    payload without asking the model to invent a scene object or a position.
-    Other clarification responses remain untouched.
-    """
-    if not isinstance(value, dict) or value.get("status") != "clarification_required":
-        return value
-    text = instruction.strip()
-    match = re.search(
-        r"(?:离|距|距离)\s*([\w一-龥]+)\s*(最近|最远)\s*的\s*([\w一-龥]+)\s*"
-        r"(?:改成|改为|变成)\s*([#\w一-龥-]+)", text,
-    )
-    if not match:
-        return value
-    reference_raw, relation_raw, subject_raw, color_raw = (part.strip() for part in match.groups())
-    colors = {
-        "蓝": "blue", "蓝色": "blue", "红": "red", "红色": "red",
-        "绿": "green", "绿色": "green", "黄": "yellow", "黄色": "yellow",
-        "白": "white", "白色": "white", "黑": "black", "黑色": "black",
-    }
-    legacy_aliases = {"苹果": "apple", "香蕉": "banana", "篮子": "basket", "托盘": "tray",
-                      "apple": "apple", "banana": "banana", "basket": "basket", "tray": "tray"}
-    reference = legacy_aliases.get(reference_raw.casefold(), reference_raw)
-    subject = legacy_aliases.get(subject_raw.casefold(), subject_raw)
-    color = colors.get(color_raw.casefold(), color_raw)
-    if reference is None or subject is None or not color:
-        return value
-    entities = [
-        {"entity_id": subject, "semantic_name": subject, "category": "fruit" if subject in {"apple", "banana"} else "object"},
-        {"entity_id": reference, "semantic_name": reference, "category": "container" if reference in {"basket", "tray"} else "object"},
-    ]
-    scene_edit = {
-        "scene_basis": "current",
-        "entities": entities,
-        "relations": [{"scope": "selection", "subject": subject,
-                       "relation": "nearest" if relation_raw == "最近" else "farthest",
-                       "reference": reference}],
-        "operations": [{"operation": "update_properties", "target": subject,
-                        "properties": {"color": color}}],
-    }
-    return {
-        "protocol_version": "task_understanding.v3", "status": "accepted",
-        "turn_kind": "scene_edit", "scene_edit": scene_edit,
-        "scene_query": None, "session_control": None,
-        "robot_setup_request": None, "entities": [], "operations": [], "relations": [],
-    }
 
 
 def _extract_json(content: str) -> dict[str, Any]:

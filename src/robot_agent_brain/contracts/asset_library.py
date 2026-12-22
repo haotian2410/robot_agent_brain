@@ -67,7 +67,9 @@ class BrainAssetView(AssetGeometry):
     physical_properties: dict = Field(default_factory=dict)
     grasp_properties: dict = Field(default_factory=dict)
     display_name_chinese: str | None = None
+    display_name_english: str | None = None
     can_place: bool = True
+    is_table: bool = False
     placement_quaternion_xyzw: tuple[float, float, float, float] | None = None
     no_display: bool = False
 

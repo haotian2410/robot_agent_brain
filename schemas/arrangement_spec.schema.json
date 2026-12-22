@@ -589,6 +589,7 @@
         "backmost",
         "highest",
         "lowest",
+        "middle",
         "nearest",
         "farthest",
         "inside",

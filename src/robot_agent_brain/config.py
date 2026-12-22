@@ -5,7 +5,7 @@ import os
 from importlib.resources import files
 from pathlib import Path
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from .contracts.scene import SceneId, RobotDriverProperties
 from .contracts.robot_profile import RobotProfileRegistry
 from .contracts.release_policy import ReleasePolicy
@@ -61,6 +61,19 @@ class BrainConfig(BaseModel):
     timeout: float = Field(default=120, gt=0)
     structured_output: bool = True
     understanding_wire_format: Literal["full", "compact_v1"] = "compact_v1"
+    # Only a process with an explicit local router can enter the v2 pipeline.
+    fusion_router_url: str | None = None
+    fusion_router_model: str = "Qwen3-1.7B"
+    fusion_router_weights: Path | None = None
+    fusion_evidence_dir: Path | None = None
+    # v3 is an explicit rollout. No automatic retry through v2.
+    context_mode: Literal["v2", "v3", "v3.1"] = "v2"
+
+    @field_validator("context_mode", mode="before")
+    @classmethod
+    def context_alias(cls, mode):
+        return "v3.1" if mode == "v31" else mode
+
     api_key: SecretStr | None = Field(default=None, exclude=True)
     assets: str | None = None
     asset_library_root: str | None = None
@@ -137,6 +150,9 @@ class BrainConfig(BaseModel):
 
     @model_validator(mode="after")
     def valid_execution(self):
+        if self.context_mode in {"v3", "v3.1"} and (not self.fusion_router_url
+                or not self.structured_output or self.understanding_wire_format != "compact_v1"):
+            raise ValueError("context_v3_requires_structured_compact_router")
         if self.execution_enabled and not all(
                 (self.execution_python, self.execution_control_root, self.execution_library)):
             raise ValueError("execution_configuration_incomplete")

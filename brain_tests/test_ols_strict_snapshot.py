@@ -4,6 +4,27 @@ from dataclasses import FrozenInstanceError
 import httpx
 import pytest
 from robot_agent_brain.web.assets import check_ols
+def test_fusion_catalog_transport_is_optional_and_does_not_consume_body(monkeypatch):
+    import socket
+    from types import SimpleNamespace
+    from robot_agent_brain.web.assets import acknowledge_catalog_headers
+
+    calls = []
+    def set_option(*args):
+        calls.append(args)
+        raise OSError("transport cannot honor option")
+
+    connection = SimpleNamespace(setsockopt=set_option)
+    stream = SimpleNamespace(get_extra_info=lambda k: connection if k == "socket" else None)
+    monkeypatch.setattr(socket, "TCP_QUICKACK", 123, raising=False)
+    body = httpx.Response(200, stream=httpx.ByteStream(b'{"n":1}'), extensions={"network_stream": stream})
+    acknowledge_catalog_headers(body)
+    assert calls == [(socket.IPPROTO_TCP, 123, 1)] and not body.is_stream_consumed
+    monkeypatch.delattr(socket, "TCP_QUICKACK")
+    acknowledge_catalog_headers(body)
+    assert len(calls) == 1 and body.read() == b'{"n":1}'
+
+
 
 
 @pytest.mark.parametrize("changed_kind", ["model","robot","scene"])

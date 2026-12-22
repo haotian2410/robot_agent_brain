@@ -35,6 +35,9 @@ class BrainSession:
         self.persist_identity_reservation = None
         self.response_language = "zh-CN"
         self.conversation_memory = ConversationMemory()
+        # A V3 web task can commit a single child before its outer turn is saved.
+        # This is a recovery fence, never permission to retry that child.
+        self.pending_conversation_turn_id: str | None = None
         # Durable pre-dispatch ledger for composite tasks.  It is checkpointed
         # before each child turn so a process loss cannot erase which step may
         # have had side effects.
@@ -521,6 +524,11 @@ class BrainSession:
         candidate = self._candidate_manager(self.require_scene())
         candidate_scene = candidate.apply_patch(patch)
         self._validate_identity_range(candidate_scene)
+        carry = None
+        if getattr(self, "fusion_context", None) is not None and (
+                self.holding_object is not None or any(v is not None for v in self.holding_by_arm.values())):
+            from .execution_checkpoint import after_local_edit
+            carry = after_local_edit(self, candidate_scene)
         try:
             snapshot = self.platform.apply_patch(patch)
         except SceneCommitRejected:
@@ -535,6 +543,8 @@ class BrainSession:
             raise
         self.sync_state = "synchronized"
         self._commit_manager(candidate, user_edit=True)
+        if carry is not None:
+            self.execution_checkpoint = carry
         self._invalidate_plans()
         return self.scene
 
@@ -855,7 +865,7 @@ class BrainSession:
             def edit(original):
                 nonlocal result
                 result = self.pipeline.scene_editor.edit_result(
-                    turn.scene_edit.model_copy(update={"scene_basis": "current"}), original,
+                    self.pipeline.bound_edit(turn, original).model_copy(update={"scene_basis": "current"}), original,
                     defaults=edit_defaults,
                     next_scene_object_id=max(self.next_scene_object_id, max((o.object_id_in_scene for o in original.objects), default=-1)+1))
                 return SceneManager(original, next_scene_object_id=max(self.next_scene_object_id,

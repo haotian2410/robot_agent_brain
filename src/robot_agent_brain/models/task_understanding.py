@@ -5,7 +5,7 @@ from ..semantics.motion_evidence import motion_bindings
 from ..contracts.measured_length import MeasuredLength
 from typing import Any, Protocol, Literal
 from ..contracts.robot_setup import RobotSetupRequest, RobotAssetSwitchRequest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 from ..contracts.turn import BrainTurn, SceneEditIntent, SceneEditPlan, SceneQueryIntent, SessionControlIntent, TurnKind, TurnStatus
 
 from ..contracts.spatial import RelationScope, SpatialRelation, SpatialRelationType
@@ -72,6 +72,9 @@ def task_understanding_v3_wire_schema(*, layout_evidence=None):
 
 
 class TaskUnderstandingRequest(BaseModel):
+    # Used only by the local decoder after language extraction. Never a
+    # prompt field, scene ID, wire parameter or source of binding authority.
+    _bound_subject_kind: str | None = PrivateAttr(default=None)
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1)
     # These fields are immutable per turn.  They are optional only for legacy
@@ -81,6 +84,19 @@ class TaskUnderstandingRequest(BaseModel):
     workspace: WorkspaceSemanticPolicy = Field(default_factory=WorkspaceSemanticPolicy)
     scene_context: dict[str, Any] = Field(default_factory=dict)
     route_hint: Literal["robot_task", "scene_edit", "scene_layout", "scene_query"] | None = None
+    # Only user language, never hydrated scene objects or control feedback.
+    task_memory: list[str] | None = None
+    # Empty mapping selects the isolated v3 contract even on the first turn.
+    step_references: dict[Literal["source","target","members","reference","destination","exclude"],
+                          Literal["bound","bound_set","exclude"]] | None = None
+    # E/L/Q only. Derived from an exact grant, not a focus/history search.
+    step_members: dict[str, dict[str, int]] | None = None
+    # Local transport-only step labels, never persisted object IDs.
+    step_units: dict[str,str] | None = None
+    # Only the user's current role values on an unread, amended V3.1 step.
+    # Never add these to a normal/legacy payload, scene or public contract.
+    role_names: dict[Literal["source","target","members","reference","destination"],str] | None = Field(default=None, exclude=True)
+    preserve_omissions: bool = False
     layout_operation_hint: Literal["create", "rearrange"] | None = None
     layout_order_hint: Literal["x", "y"] | None = None
     layout_order_only: bool = False
@@ -456,17 +472,17 @@ class TaskParseWireOutput(BaseModel):
             raise ValueError("task_semantic_invalid: relation references unknown entities")
         return self
 
-    def to_task_intent(self, instruction: str) -> TaskIntent:
+    def to_task_intent(self, instruction: str, *, explicit_roles=False) -> TaskIntent:
         if self.status != TurnStatus.ACCEPTED or self.turn_kind != TurnKind.ROBOT_TASK:
             raise ValueError("task_semantic_invalid: no robot task payload")
         text = instruction.casefold()
         both = any(token in text for token in ("两只手各", "两臂分别", "用双臂分别", "both hands", "both arms must"))
         if both and self.arm_usage != "both_required" and {op.arm for op in self.operations} != {"left", "right"}:
             raise ValueError("task_semantic_invalid: arm_usage_required")
-        updates = motion_bindings(instruction, self.operations, "operation")
+        updates = motion_bindings(instruction, self.operations, "operation", explicit_roles=explicit_roles)
         operation_values = []
         entity_counts = {entity.entity_id: entity.count for entity in self.entities}
-        pairwise_clause = ("分别" in instruction or "一一对应" in instruction)
+        pairwise_clause = not explicit_roles and ("分别" in instruction or "一一对应" in instruction)
         for item in self.operations:
             values = item.model_dump(mode="python", exclude={"operation"})
             role_counts = [entity_counts.get(role, 1) for role in
@@ -491,18 +507,21 @@ class TaskParseWireOutput(BaseModel):
             # and the reference died as `grounding_missing: tray`.  `entity_id` is required
             # and name-shaped, so borrow it rather than lose the object; a role slug such as
             # "target" still matches nothing and follows the same path as before.
-            payload["semantic_name"] = payload.get("semantic_name") or payload["entity_id"]
+            if not explicit_roles:
+                payload["semantic_name"] = payload.get("semantic_name") or payload["entity_id"]
             entities.append(TaskEntity.model_validate(payload))
         relations = [SpatialRelation(scope=item.scope, subject=item.subject,
                                      relation=item.relation, reference=item.reference)
                      for item in self.relations]
-        return apply_tabletop_placement_region(TaskIntent(
+        result = TaskIntent(
             instruction=instruction, arm_usage=self.arm_usage,
             entities=entities,
-            operations=operation_values, spatial_relations=relations))
+            operations=operation_values, spatial_relations=relations)
+        return result if explicit_roles else apply_tabletop_placement_region(result)
 
-    def to_brain_turn(self, instruction: str) -> BrainTurn:
-        task = self.to_task_intent(instruction) if self.status == TurnStatus.ACCEPTED and self.turn_kind == TurnKind.ROBOT_TASK else None
+    def to_brain_turn(self, instruction: str, *, explicit_roles=False) -> BrainTurn:
+        task = (self.to_task_intent(instruction, explicit_roles=explicit_roles)
+                if self.status == TurnStatus.ACCEPTED and self.turn_kind == TurnKind.ROBOT_TASK else None)
         return BrainTurn(protocol_version=self.protocol_version, status=self.status,
                          turn_kind=self.turn_kind, instruction=instruction,
                          clarification_question=self.clarification_question,
@@ -548,12 +567,12 @@ def _is_semantic_validation(errors):
                or error.get("type") == "value_error" for error in errors)
 
 
-def _parse_robot_task_wire(value: dict[str, Any], instruction: str) -> BrainTurn:
+def _parse_robot_task_wire(value: dict[str, Any], instruction: str, *, explicit_roles=False) -> BrainTurn:
     try:
         wire = TaskParseWireOutput.model_validate(value)
         if wire.turn_kind != TurnKind.ROBOT_TASK:
             raise ValueError("task_semantic_invalid: robot wire route mismatch")
-        return wire.to_brain_turn(instruction)
+        return wire.to_brain_turn(instruction, explicit_roles=explicit_roles)
     except ValidationError as exc:
         errors = exc.errors(include_context=False)
         semantic = _is_semantic_validation(errors)
@@ -679,8 +698,25 @@ def _normalize_scene_edit_layout_output(value: dict[str, Any], instruction: str)
         if not isinstance(raw, dict) or raw.get("operation") != "add":
             operations.append(raw)
             continue
+        # A nested placement goal is already an explicit reference. Respect
+        # it before considering the bare-add defaults. In particular, never
+        # invent "on table / any" next to a center or object-relative goal.
+        # Leave malformed or contradictory goals to the typed validator.
         item = dict(raw)
-        if item.get("placement_offset") or (item.get("placement_goal") or {}).get("offset"):
+        goal = item.get("placement_goal")
+        if goal is not None:
+            if (isinstance(goal, dict) and operation_count == 1 and region is not None
+                    and goal.get("relation") == "on" and not goal.get("offset")
+                    and str(goal.get("reference")).casefold() in spatial_phrases.TABLE_REFERENCE_TOKENS):
+                # Reuse the user-specified table region if the model emitted
+                # just the support. Keep explicit conflicts detectable.
+                if goal.get("region") not in (None, region):
+                    raise ValueError("scene_edit_placement_goal_conflict")
+                item["placement_goal"] = {**goal, "region": region}
+                changed = True
+            operations.append(item)
+            continue
+        if item.get("placement_offset"):
             operations.append(raw)
             continue
         # Explicit single-clause tabletop wording takes precedence over a
@@ -899,13 +935,14 @@ def _wire_scene_edit(value: SceneEditWire | dict[str, Any], instruction: str | N
     return plan
 
 
-def _parse_scene_edit_wire(value: dict[str, Any], instruction: str) -> BrainTurn:
+def _parse_scene_edit_wire(value: dict[str, Any], instruction: str, *, explicit_roles=False) -> BrainTurn:
     missing_reference = _missing_scene_edit_reference_question(value, instruction)
     if missing_reference:
         return BrainTurn(status=TurnStatus.CLARIFICATION_REQUIRED,
                          turn_kind=TurnKind.SCENE_EDIT, instruction=instruction,
                          clarification_question=missing_reference)
-    value = _normalize_scene_edit_layout_output(value, instruction)
+    if not explicit_roles:
+        value = _normalize_scene_edit_layout_output(value, instruction)
     try:
         wire = TaskParseWireOutput.model_validate(value)
     except ValidationError as exc:
@@ -1003,6 +1040,21 @@ def _parse_scene_query_wire(value: dict[str, Any], instruction: str) -> BrainTur
                                      instruction=instruction, scene_query=query)
 
 
+def _undirected_mechanism(value):
+    """Detect unqualified operation parts by declared meaning in either dialect."""
+    from ..semantics.operation_contracts import mechanism_owner
+    entities = value.get("entities")
+    operations = value.get("operations")
+    if not isinstance(entities, list) or not isinstance(operations, list):
+        return False
+    owners = {e.get("entity_id", e.get("id")) for e in entities if isinstance(e, dict)
+              and isinstance(e.get("entity_id", e.get("id")), str)
+              and mechanism_owner(e.get("semantic_name", e.get("name")))}
+    return any(isinstance(op, dict) and op.get("operation", op.get("type")) in ("open", "close")
+               and not op.get("reference") and isinstance(op.get("target"), str)
+               and op["target"] not in owners for op in operations)
+
+
 def _open_close_reference_missing(value, error):
     """Only classify this narrow Qwen omission as clarification.
 
@@ -1012,24 +1064,34 @@ def _open_close_reference_missing(value, error):
     """
     if not isinstance(value, dict) or value.get("status") != TurnStatus.ACCEPTED.value:
         return False
-    operations = value.get("operations")
-    if not isinstance(operations, list):
-        return False
-    missing = [item for item in operations if isinstance(item, dict)
-               and item.get("type") in {TaskType.OPEN.value, TaskType.CLOSE.value}
-               and not item.get("reference")
-               and str(item.get("target") or "").strip().casefold()
-               not in {"drawer", "cabinet", "microwave"}]
-    return bool(missing) and "reference" in str(error)
+    return _undirected_mechanism(value) and "reference" in str(error)
 
 
-def parse_qwen_turn(value, instruction: str) -> BrainTurn:
-    turn = _parse_qwen_turn(value, instruction)
+def parse_qwen_turn(value, instruction: str, *, explicit_roles=False) -> BrainTurn:
+    if explicit_roles and value.get("status") == "accepted":
+        # A closed, route-specific wire has a single location for each role.
+        # Do not feed its choices through legacy cross-route repairs.
+        kind = value["turn_kind"]
+        if kind == "scene_edit":
+            turn = _parse_scene_edit_wire(value, instruction, explicit_roles=True)
+        elif kind == "scene_query":
+            turn = _parse_scene_query_wire(value, instruction)
+        elif kind == "robot_task":
+            if _undirected_mechanism(value):
+                return BrainTurn(status=TurnStatus.CLARIFICATION_REQUIRED, turn_kind=TurnKind.ROBOT_TASK,
+                                 instruction=instruction,
+                                 clarification_question="请说明要操作哪个柜子、抽屉或设备。")
+            turn = _parse_robot_task_wire(value, instruction, explicit_roles=True)
+        else:
+            raise ValueError("unknown_role_domain")
+    else:
+        turn = _parse_qwen_turn(value, instruction)
     from ..semantics.motion_evidence import validate_landings
-    validate_landings(turn, instruction)
-    if turn.scene_edit and any(op.measurement is not None for op in turn.scene_edit.operations):
+    validate_landings(turn, instruction, explicit_roles=explicit_roles)
+    if turn.scene_edit and (explicit_roles or any(op.measurement is not None for op in turn.scene_edit.operations)):
         from ..semantics.motion_evidence import normalize_scene_motion
-        turn = turn.model_copy(update={"scene_edit":normalize_scene_motion(instruction, turn.scene_edit)})
+        turn = turn.model_copy(update={"scene_edit": normalize_scene_motion(
+            instruction, turn.scene_edit, explicit_roles=explicit_roles)})
     return turn
 
 
@@ -1150,20 +1212,10 @@ def _parse_qwen_turn(value, instruction: str) -> BrainTurn:
         # without the user's explicitly named handle/reference is a
         # clarification, never an inferred door or handle.  Replay/direct
         # TaskParseOutput callers retain strict validation.
-        operations = value.get("operations")
-        if isinstance(operations, list) and any(
-                isinstance(item, dict)
-                and item.get("operation", item.get("type")) in {TaskType.OPEN.value, TaskType.CLOSE.value}
-                and not item.get("reference") for item in operations):
-            missing_reference = next((item for item in operations
-                                      if isinstance(item, dict)
-                                      and item.get("operation", item.get("type")) in {TaskType.OPEN.value, TaskType.CLOSE.value}
-                                      and not item.get("reference")), None)
-            target = str((missing_reference or {}).get("target") or "").strip().casefold()
-            if target not in {"drawer", "cabinet", "microwave"}:
-                return BrainTurn(status=TurnStatus.CLARIFICATION_REQUIRED,
-                                 turn_kind=TurnKind.ROBOT_TASK, instruction=instruction,
-                                 clarification_question="请说明对应的门把手或明确参照物，不能仅指定要打开的门。")
+        if _undirected_mechanism(value):
+            return BrainTurn(status=TurnStatus.CLARIFICATION_REQUIRED,
+                             turn_kind=TurnKind.ROBOT_TASK, instruction=instruction,
+                             clarification_question="请说明对应的门把手或明确参照物，不能仅指定要打开的门。")
         # Keep the historical robot envelope available for old replay files
         # and direct test providers.  The v3.1 prompt uses the canonical
         # ``entity_id``/``semantic_name``/``operation`` fields and is parsed

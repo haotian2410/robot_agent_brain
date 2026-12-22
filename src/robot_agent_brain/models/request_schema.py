@@ -1,16 +1,33 @@
 """Request-scoped reference authority for live task-understanding output."""
 from copy import deepcopy
+from dataclasses import dataclass
 import re
+
+_HEX_COLOR = re.compile(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?(?![a-z0-9_])", re.I)
+_ID_EXCLUSION = r"排除|除去|不包括|不含|\bexcept\b|\bexcluding\b"
+EXCLUSION_CUE = re.compile(
+    _ID_EXCLUSION + r"|除了|除外|不要|不算|去掉|不计|(?<![移删])除(?!非)|"
+    r"\b(?:besides|other than|without|exclude|but not|apart from)\b", re.I)
+
+
+def _id_text(instruction):
+    """Mask CSS colour literals BEFORE collecting numeric capabilities.
+
+    Redaction never joins a verb to an unrelated number. The prompt, step
+    instruction and the renderer still receive the original text.
+    """
+    return _HEX_COLOR.sub("<color>", instruction)
 
 
 def explicit_exclusion_ids(instruction):
     ids = set()
-    for span in re.finditer(r'(?:排除|除去|不包括|不含|\bexcept\b|\bexcluding\b)([^，。；;\n]*)', instruction, re.I):
+    for span in re.finditer(rf'(?:{_ID_EXCLUSION})([^，。；;\n]*)', _id_text(instruction), re.I):
         ids.update(int(value) for value in re.findall(r'(?:#|编号|\bid\s*[:=]?)[ \t]*(\d+)', span[1], re.I))
     return ids
 
 
 def explicit_scene_ids(instruction):
+    instruction = _id_text(instruction)
     ids = {int(value) for value in re.findall(r'(?:#|编号|对象|\b(?:object[_ ]?id|id)\s*[:=]?)[ \t]*(\d+)', instruction, re.I)}
     ids.update(int(value) for value in re.findall(r'(\d+)\s*号', instruction))
     # Bare numeric object references are distinct from counts and distances.
@@ -19,11 +36,16 @@ def explicit_scene_ids(instruction):
     return ids
 
 
-def has_focus_language(instruction):
+def _history_marker(instruction):
     from ..session.dialogue_state import DialogueState
-    return (DialogueState.PRONOUN_SINGULAR.search(instruction)
-                     or DialogueState.PRONOUN_PLURAL.search(instruction)
-                     or re.search(r"刚才|之前|上一次|previous|earlier|last (?:one|object)", instruction, re.I))
+    if re.search(r"刚才|之前|上一次|previous|earlier|last (?:one|object)", instruction, re.I):
+        return True
+    # Only offer a generic collective a history namespace. The existence
+    # of a common noun on its own gives no access to previous subjects.
+    if not re.search(r"一起|一同|共同|这批|那批|同一组|\b(?:both|together)\b", instruction, re.I):
+        return False
+    return any(re.search(rf"\b{n}\b", instruction, re.I) if n.isascii() else n in instruction
+               for n in DialogueState.GENERIC_NOUNS)
 
 
 def constrain_qualitative_scale(schema, instruction):
@@ -92,13 +114,55 @@ def constrain_landing_basis(schema, instruction, *, compact):
             branches[:] = kept
 
 
-def reference_schema(schema, instruction, *, compact, focus=None, markers=None):
+@dataclass(frozen=True)
+class ReferenceGrant:
+    """A clause authorizes handles and literal numbers, never a choice of instance.
+
+    Short wire handles differ from the persistent ones. Both projections
+    obey the same grant. No scene data or handles are stored here.
+    """
+    ids: frozenset[int]
+    excluded: frozenset[int]
+    history: bool
+    allow_ellipsis: bool
+    singular_only: bool
+
+    @classmethod
+    def from_text(cls, text, *, use_relative=False, complement=False):
+        from ..session.dialogue_state import DialogueState
+        single = bool(DialogueState.PRONOUN_SINGULAR.search(text))
+        plural = bool(DialogueState.PRONOUN_PLURAL.search(text))
+        # A temporal marker grants a view of earlier results. It says
+        # nothing about which activity, role or instance the user meant.
+        relative = use_relative and bool(re.search(
+            r"刚[^。！？、，,；;]{1,18}的(?:这|那|$)|上(?:轮|回)|"
+            r"\b(?:one|object|thing|item)s?\s+(?:(?:you|we|I)\s+)?(?:just|recently|previously)\b", text, re.I))
+        return cls(frozenset(explicit_scene_ids(text)), frozenset(explicit_exclusion_ids(text)),
+                   single or plural or _history_marker(text) or relative,
+                   not complement, single and not plural)
+
+    def available(self, focus):
+        if not focus or self.history:
+            return focus or {}
+        # A complement already has a pool to subtract from. It is not an
+        # elided subject, so it grants no implicit use of the last result.
+        if not self.allow_ellipsis:
+            return {}
+        return {key: row for key, row in focus.items() if row.get("step_result") and row.get("current")}
+
+
+def has_focus_language(instruction):
+    return ReferenceGrant.from_text(instruction).history
+
+
+def reference_schema(schema, instruction, *, compact, focus=None, markers=None, grant=None):
     """The model may describe candidates; Python owns context exclusion IDs.
 
     A dialogue flag is admitted only for names actually supplied by the
     trusted dialogue marker, never for an unrelated destination/reference.
     """
     schema = deepcopy(schema)
+    grant = grant or ReferenceGrant.from_text(instruction)
     singular, plural = (markers or {}).get("dialogue_ref", []), (markers or {}).get("dialogue_ref_set", [])
     keys = {'name': 'n', 'singular': 'dr', 'plural': 'dz', 'exclude': 'ex', 'quantity': 'qm', 'all': 'aa', 'ids': 'si'} if compact else {
         'name': 'semantic_name', 'singular': 'dialogue_ref', 'plural': 'dialogue_ref_set',
@@ -110,14 +174,15 @@ def reference_schema(schema, instruction, *, compact, focus=None, markers=None):
         props = definition['properties']
         definition['required'] = list(dict.fromkeys([*definition.get('required', []), keys['name']]))
         props[keys['name']]['minLength'] = 1
-        allowed_exclusions = explicit_exclusion_ids(instruction)
+        allowed_exclusions = grant.excluded
         props[keys['exclude']]['maxItems'] = len(allowed_exclusions)
         if allowed_exclusions:
             props[keys['exclude']]['items'] = {'type': 'integer', 'enum': sorted(allowed_exclusions)}
         handle_key = "fh" if compact else "focus_handle"
         if handle_key in props:
-            props[handle_key] = {"enum": [None, *(focus or {})]} if has_focus_language(instruction) else {"type":"null"}
-        allowed_ids = explicit_scene_ids(instruction)
+            allowed_focus = grant.available(focus)
+            props[handle_key] = {"enum": [None, *allowed_focus]} if allowed_focus else {"type":"null"}
+        allowed_ids = grant.ids
         props[keys['ids']]['maxItems'] = len(allowed_ids)
         if allowed_ids:
             props[keys['ids']]['items'] = {'type': 'integer', 'enum': sorted(allowed_ids)}
@@ -142,7 +207,7 @@ def reference_schema(schema, instruction, *, compact, focus=None, markers=None):
     return schema
 
 
-def validate_reference_authority(value, instruction, *, markers=None, focus=None):
+def validate_reference_authority(value, instruction, *, markers=None, focus=None, whole_edits=False, grant=None):
     """Validate full mode too, without tightening its historic null defaults."""
     from .qwen_http import QwenProviderError
     singular, plural = (markers or {}).get("dialogue_ref", []), (markers or {}).get("dialogue_ref_set", [])
@@ -153,18 +218,31 @@ def validate_reference_authority(value, instruction, *, markers=None, focus=None
     edit_ops = (value.get("scene_edit") or {}).get("operations") or []
     created = {op["target"] for op in edit_ops if op.get("operation") == "add"} | {
         op.get("replacement_entity") for op in edit_ops if op.get("operation") == "replace"}
-    reference_cue = has_focus_language(instruction)
-    from ..session.dialogue_state import DialogueState
+    grant = grant or ReferenceGrant.from_text(instruction)
+    allowed_focus = grant.available(focus)
     for entity in entities:
         handle = entity.pop("focus_handle", None)
         if handle is not None:
-            entry = (focus or {}).get(handle)
-            if (not reference_cue or not entry or entity.get("entity_id") in created or entity.get("scene_object_ids")
+            entry = allowed_focus.get(handle)
+            if not entry or entity.get("entity_id") in created:
+                raise QwenProviderError("model_context_reference_unauthorized", code="provider_output_schema_invalid")
+            if whole_edits and edit_ops and set(entity) == {"entity_id"}:
+                ids = entry["ids"]
+                names = entry["names"]
+                if (not ids or len(ids) != len(set(ids)) or len(ids) != len(names) or not all(names)
+                        or len(ids) > 1 and grant.singular_only):
+                    raise QwenProviderError("dialogue_reference_count_mismatch", code="provider_output_schema_invalid")
+                entity.update(scene_object_ids=list(ids), count=len(ids), category="object",
+                              semantic_name=names[0] if len(set(names)) == 1 else "")
+                if len(ids) > 1:
+                    entity["quantity_mode"] = "all"
+                continue
+            if (entity.get("scene_object_ids")
                     or entity.get("exclude_scene_object_ids") or entity.get("dialogue_ref")
                     or entity.get("dialogue_ref_set") or entity.get("semantic_name") not in entry["names"]):
                 raise QwenProviderError("model_context_reference_unauthorized", code="provider_output_schema_invalid")
-        if (not set(entity.get('exclude_scene_object_ids') or []) <= explicit_exclusion_ids(instruction)
-                or not set(entity.get('scene_object_ids') or []) <= explicit_scene_ids(instruction)
+        if (not set(entity.get('exclude_scene_object_ids') or []) <= grant.excluded
+                or not set(entity.get('scene_object_ids') or []) <= grant.ids
                 or entity.get('dialogue_ref') and entity.get('semantic_name') not in singular
                 or entity.get('dialogue_ref_set') and entity.get('semantic_name') not in plural):
             raise QwenProviderError('model_context_reference_unauthorized: ' + str(entity.get('entity_id')),
@@ -172,8 +250,7 @@ def validate_reference_authority(value, instruction, *, markers=None, focus=None
         if handle is not None:
             ids = [i for i, n in zip(entry["ids"], entry["names"], strict=True) if n == entity["semantic_name"]]
             if (not ids or len(ids) != entity.get("count", 1) and not entity.get("all_available")
-                    or len(ids) > 1 and DialogueState.PRONOUN_SINGULAR.search(instruction)
-                    and not DialogueState.PRONOUN_PLURAL.search(instruction)):
+                    or len(ids) > 1 and grant.singular_only):
                 raise QwenProviderError("dialogue_reference_count_mismatch", code="provider_output_schema_invalid")
             entity["scene_object_ids"] = ids
     return value
@@ -241,33 +318,44 @@ def cooperative_operation_schema(schema, *, compact):
     return schema
 
 
-def constrain_tabletop_anchors(schema, scene_context, instruction, *, compact):
-    """Bind anchors for rearranging existing members to named scene objects.
+def layout_landmarks(snapshot, instruction, *, typed=False, grant=None):
+    """Project the request snapshot into the vocabulary of SceneReferenceResolver.
 
-    Numeric object IDs remain legal only when explicitly supplied. A
-    separately selected original snapshot owns its own set of references.
+    A metadata path identifies an asset, not a reference to an instance.
+    Choosing a name grants no authority to pick one of several matches.
     """
+    from ..semantics.spatial_phrases import TABLE_REFERENCE_TOKENS
+    table_id = snapshot.get("primary_table_object_id")
+    allowed_ids = grant.ids if grant else explicit_scene_ids(instruction)
+    names = set()
+    reserved = set(TABLE_REFERENCE_TOKENS)
+    for obj in snapshot.get("objects", ()):
+        labels = {obj.get("semantic_name"), obj.get("object_name")}
+        if table_id is not None and obj.get("object_id") == table_id:
+            reserved.update(s.strip().casefold() for s in labels if s)
+        else:
+            if typed:
+                if not obj.get("semantic_name") or obj.get("category") in {"robot", "sensor", "end_effector"}:
+                    continue
+                labels = {s for s in labels if s and not s.strip().isdigit()
+                          and "/" not in s and "\\" not in s}
+            names.update(s for s in labels if s)
+            if obj.get("object_id") in allowed_ids:
+                names.add(str(obj["object_id"]))
+    return sorted(s for s in names if s.strip().casefold() not in reserved)
+
+
+def constrain_tabletop_anchors(schema, scene_context, instruction, *, compact):
+    """Constrain anchors on the historical wire, retaining its original snapshot rules."""
     from .understanding_wire import FIELDS
-    from ..semantics.spatial_phrases import TABLE_REFERENCE_TOKENS, requests_original_scene
+    from ..semantics.spatial_phrases import requests_original_scene
 
     snapshot = scene_context
     if requests_original_scene(instruction):
         snapshot = scene_context.get("original_snapshot") or scene_context
-    table_id = snapshot.get("primary_table_object_id")
-    if table_id is None or not snapshot.get("objects"):
+    if snapshot.get("primary_table_object_id") is None or not snapshot.get("objects"):
         return
-    allowed_ids = explicit_scene_ids(instruction)
-    names = set()
-    reserved = set(TABLE_REFERENCE_TOKENS)
-    for obj in snapshot["objects"]:
-        labels = {obj.get("semantic_name"), obj.get("object_name")}
-        if obj.get("object_id") == table_id:
-            reserved.update(s.strip().casefold() for s in labels if s)
-        else:
-            names.update(s for s in labels if s)
-            if obj.get("object_id") in allowed_ids:
-                names.add(str(obj["object_id"]))
-    names = sorted(s for s in names if s.strip().casefold() not in reserved)
+    names = layout_landmarks(snapshot, instruction)
     key = FIELDS["anchor_ref"] if compact else "anchor_ref"
     region = schema["$defs"]["ArrangementRegion"]
     for branch in region.get("anyOf", [region]):
@@ -278,7 +366,7 @@ def constrain_tabletop_anchors(schema, scene_context, instruction, *, compact):
         props[key] = {"enum": choices} if choices else {"type": "null"}
 
 
-def require_robot_targets(schema, *, compact, instruction=""):
+def require_robot_targets(schema, *, compact, instruction="", actors=None):
     """Use the operation's declared target roles in both live wire dialects."""
     from .understanding_wire import FIELDS
     from ..contracts.task_intent import TaskType
@@ -289,8 +377,8 @@ def require_robot_targets(schema, *, compact, instruction=""):
         schema["$defs"]["MeasuredLength"]["properties"][key("phrase")] = {"type":"string","enum":quantities}
     root = schema["$defs"]["RobotOperationWire"]
     branches = []
-    explicit_arms = set()
-    if not re.search(r"[,，;；]|然后|接着|随后|\b(?:then|and then)\b", instruction, re.I):
+    explicit_arms = set(actors or ())
+    if actors is None and not re.search(r"[,，;；]|然后|接着|随后|\b(?:then|and then)\b", instruction, re.I):
         for side, expression in (("left", r"用左臂|让左臂|^左臂|\b(?:use|using|with) (?:the )?left arm\b"),
                                  ("right", r"用右臂|让右臂|^右臂|\b(?:use|using|with) (?:the )?right arm\b")):
             if re.search(expression, instruction, re.I):
@@ -316,9 +404,11 @@ def require_robot_targets(schema, *, compact, instruction=""):
                 node["properties"][field] = next((s for s in value.get("anyOf", []) if s.get("type") != "null"), value)
                 if field not in node.setdefault("required", []):
                     node["required"].append(field)
-            if len(explicit_arms) == 1:
+            if len(explicit_arms) == 1 or (actors and explicit_arms):
                 arm_key = key("arm")
-                node["properties"][arm_key] = {"type":"string", "const":next(iter(explicit_arms))}
+                node["properties"][arm_key] = ({"type":"string", "const":next(iter(explicit_arms))}
+                                               if len(explicit_arms) == 1 else
+                                               {"type":"string", "enum":sorted(explicit_arms)})
                 node["required"] = list(dict.fromkeys([*node["required"], arm_key]))
             if subset == {"move"}:
                 from ..semantics.motion_evidence import single_landing
@@ -351,3 +441,41 @@ def require_robot_targets(schema, *, compact, instruction=""):
                     node["properties"][key("placement_target")] = placement
             branches.append(node)
     schema["$defs"]["RobotOperationWire"] = {"anyOf":branches}
+
+
+def legacy_layout_schema(schema, request, payload, evidence, *, compact):
+    """Historic full and non-router requests retain their original layout hints."""
+    if evidence:
+        payload["layout_member_evidence"] = evidence
+    if request.layout_operation_hint == "rearrange":
+        constrain_tabletop_anchors(schema, request.scene_context, request.instruction, compact=compact)
+    if request.layout_operation_hint:
+        definition = schema["$defs"]["ArrangementSpec"]
+        op_key, member_key = ("op", "mb") if compact else ("operation", "members")
+        definition["properties"][op_key] = {"type": "string", "const": request.layout_operation_hint}
+        if request.layout_operation_hint == "rearrange" and (not request.scene_context.get("arrangements")
+                or "[dialogue_" in request.instruction):
+            definition["properties"][member_key]["minItems"] = 1
+            definition["required"] = list(dict.fromkeys([*definition.get("required", []), member_key]))
+    # A bare plural focus binds the whole previously selected set.
+    # Explicit spatial qualifiers still belong to the current clause.
+    from ..semantics.layout_membership import whole_focus_layout
+    whole_group = whole_focus_layout(request)
+    if request.layout_order_only or whole_group:
+        relation_key = "ls" if compact else "selection_relations"
+        schema["$defs"]["ArrangementSpec"]["properties"][relation_key] = {"type": "array", "const": [], "maxItems": 0}
+    counts = request.scene_context.get("focused_member_counts") or {}
+    if whole_group and counts:
+        # Use the actual selected instances, including mixed asset types.
+        items = {"mode": "counts", "assets": [{"alias": name, "count": count} for name,count in counts.items()],
+                 "requested_count": sum(counts.values()), "count_mode": "exact"}
+        if compact:
+            from .understanding_wire import FIELDS
+            items = {FIELDS[k]: ([{FIELDS[a]: b for a,b in member.items()} for member in val]
+                                  if k == "assets" else val) for k,val in items.items()}
+        schema["$defs"]["ArrangementSpec"]["properties"]["it" if compact else "items"] = {"const": items}
+    if request.layout_order_hint and compact:
+        for branch in schema["$defs"]["ArrangementPattern"].get("anyOf", []):
+            if branch.get("properties", {}).get("ki", {}).get("const") in {"line", "alternating"}:
+                branch["properties"]["ax"] = {"type": "string", "const": request.layout_order_hint}
+                branch["required"] = list(dict.fromkeys([*branch.get("required", []), "ax"]))

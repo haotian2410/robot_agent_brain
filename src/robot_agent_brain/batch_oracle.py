@@ -726,6 +726,82 @@ def _check_robot_setup(expected: dict, result: dict, before_scene: Any, after_sc
             errors.append("platform_objects_preserved")
 
 
+def confirmed_simulation(result: dict) -> bool:
+    """Check all newly run motion segments, even if the last step was a query.
+
+    A composite envelope reflects the *last* step's payload. The ordered
+    per-step record, rather than that payload or a trajectory alone, has the
+    dispatch and writeback evidence for each earlier control segment.
+    """
+    if result.get("outcome") != "scene_updated" or result.get("executed") is not True or result.get("error"):
+        return False
+    records = (result.get("metrics") or {}).get("steps") or []
+    if records:
+        fresh = [s for s in records if not s.get("reused")]
+        if any(s.get("state") != "completed" for s in fresh):
+            return False
+        motions = [s for s in fresh if s.get("decomposition_kind", s.get("kind")) == "robot_task"]
+        if not motions or any(s.get("commits", 0) < 1 for s in motions):
+            return False
+    else:
+        motions = [result]
+    receipts = {item.get("transactionID") for item in result.get("commitReceipts") or []
+                if item.get("status") == "committed" and item.get("transactionID")}
+    if len(receipts) < len(motions):
+        return False
+    requests = set()
+    for step in motions:
+        execution = step.get("execution") or {}
+        request = execution.get("request_id")
+        if (step.get("executed") is not True or not request or request in requests
+                or execution.get("writeback_status") != "committed" or execution.get("effect") != "completed"
+                or not execution.get("command_ids") or execution.get("not_run_command_ids")
+                or any(op.get("status") != "completed" for op in execution.get("operation_results") or [])):
+            return False
+        requests.add(request)
+    return True
+
+
+def _committed_prefix(kinds, result, before_scene, after_scene):
+    """Verify an explicitly expected earlier edit before a stopped step.
+
+    A plan or clarification does not authorize any change itself. Require a
+    continuous chain of positive receipts, one per specified preceding edit,
+    and compare the stopped step with the actual scene read back by the runner.
+    """
+    steps = (result.get("metrics") or {}).get("steps") or []
+    receipts = result.get("commitReceipts") or []
+    if (not isinstance(kinds, list) or not kinds or not before_scene or not after_scene
+            or len(steps) <= len(kinds) or len(receipts) != len(kinds)
+            or any(not isinstance(item, dict) for item in (*steps, *receipts))
+            or result.get("executed") is not False):
+        return False
+    previous = digest(_dump(before_scene))
+    seen = set()
+    for i, kind in enumerate(kinds):
+        step, receipt = steps[i], receipts[i]
+        tx = receipt.get("transactionID")
+        start = step.get("scene_digest_before")
+        end = step.get("scene_digest_after")
+        if (kind not in ("scene_edit", "scene_layout") or step.get("kind") != kind
+                or step.get("state") != "completed" or step.get("outcome") != "scene_updated"
+                or step.get("reused") or step.get("commits") != 1
+                or not isinstance(tx, str) or not tx or tx in seen
+                or receipt.get("status") != "committed" or receipt.get("accepted") is False
+                or not end or end == previous or receipt.get("sceneDigest") != end
+                or (start != previous and not (i == 0 and start is None and not _objects(before_scene)))):
+            return False
+        previous = end
+        seen.add(tx)
+    stopped = steps[len(kinds)]
+    return (stopped.get("state") == "stopped"
+            and stopped.get("outcome") == result.get("outcome")
+            and stopped.get("scene_digest_before") == stopped.get("scene_digest_after") == previous
+            and previous == digest(_dump(after_scene))
+            and not any(s.get("commits") or s.get("executed") for s in steps[len(kinds):])
+            and all(s.get("state") == "not_run" for s in steps[len(kinds)+1:]))
+
+
 def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | None = None,
                   before_scene: Any = None, after_scene: Any = None, result: dict | None = None,
                   role_mapping: dict | None = None, state: dict | None = None,
@@ -751,7 +827,15 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
     errors: list[str] = []
 
     changed = _scene_changed(before_scene, after_scene)
-    if expected_outcome in UNCHANGED_EXPECTATIONS or expected.get("scene_unchanged"):
+    if "committed_prefix" in expected:
+        ok = (not expected.get("scene_unchanged")
+              and expected_outcome in {"clarification_required", "plan_ready", "safe_rejection"}
+              and (actual == expected_outcome or expected_outcome == "safe_rejection" and actual == "failed")
+              and _committed_prefix(expected["committed_prefix"], result, before_scene, after_scene))
+        _append(checks, "committed_prefix", ok, expected=expected["committed_prefix"])
+        if not ok:
+            errors.append("committed_prefix_mismatch")
+    elif expected_outcome in UNCHANGED_EXPECTATIONS or expected.get("scene_unchanged"):
         ok = not changed
         _append(checks, "scene_unchanged", ok, before_digest=digest(_dump(before_scene)) if before_scene is not None else None,
                 after_digest=digest(_dump(after_scene)) if after_scene is not None else None)
@@ -774,6 +858,22 @@ def evaluate_turn(*args, expected: dict | None = None, expected_outcome: str | N
         if result.get("executed", False) is not False:
             errors.append("executed_not_false")
 
+    if expected_outcome == "simulation_completed":
+        verified = confirmed_simulation(result) and changed
+        _append(checks, "simulation_commit", verified)
+        if not verified:
+            errors.append("simulation_commit_unconfirmed")
+    if expected.get("expected_routes"):
+        calls = [d for page in (result.get("metrics") or {}).get("decomposition_pages", [])
+                 for d in page.get("decisions", [])]
+        routes = [r for call in calls for r in call.get("routes", [])]
+        if not routes:
+            routes = [s.get("decomposition_kind") for s in (result.get("metrics") or {}).get("steps", [])
+                      if not s.get("reused")] or [result.get("turn_kind")]
+        matches = routes == expected["expected_routes"]
+        _append(checks, "ordered_routes", matches, actual=routes, expected=expected["expected_routes"])
+        if not matches:
+            errors.append("unexpected_route_sequence")
     if expected.get("route") and (result.get("turn_kind") is not None or expected.get("require_route_evidence")) and expected["route"] != result.get("turn_kind"):
         errors.append("unexpected_route")
     allowed = expected.get("allowed_error_codes") or expected.get("error_codes") or []

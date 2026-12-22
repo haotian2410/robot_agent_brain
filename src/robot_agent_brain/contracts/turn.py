@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .task_intent import TaskIntent, TaskEntity, Direction, MotionScale
-from .spatial import TABLETOP_REGIONS, PlacementHint, SpatialRelation, TabletopRegion
+from .spatial import EXTREME_SPATIAL_RELATIONS, TABLETOP_REGIONS, PlacementHint, SpatialRelation, TabletopRegion
 from .robot_setup import RobotSetupRequest, RobotAssetSwitchRequest
 from ..semantics.scene_references import CanonicalReference
 from .scene_edit_rules import (
@@ -12,6 +12,22 @@ from .scene_edit_rules import (
 )
 from .arrangement import ArrangementSpec
 from .measured_length import MeasuredLength, PlacementOffset
+
+class ExcludedMember(BaseModel):
+    """A ranked member of this role's pool, never a predicted scene ID."""
+    model_config = ConfigDict(extra="forbid")
+    rl: Literal[*sorted(k.value for k in EXTREME_SPATIAL_RELATIONS)]
+    pool: int | None = Field(default=None, ge=2, strict=True)
+
+
+class ExcludedColor(BaseModel):
+    """A negative filter within a participant's pool, not its resulting paint."""
+    model_config = ConfigDict(extra="forbid")
+    cl: str = Field(min_length=1)
+
+
+ExcludedTerm = str | ExcludedMember | ExcludedColor
+
 
 class TurnStatus(StrEnum):
     ACCEPTED = "accepted"
@@ -439,6 +455,11 @@ class SceneQueryIntent(BaseModel):
         # reference inside ``relations``.  The previous blanket rejection of
         # top-level reference made otherwise valid prompts like
         # “桌面上一共有多少个钢笔” fail semantic validation.
+        elif self.query_type == "position" and self.reference is not None and self.predicate is None:
+            if self.reference not in entity_ids and catalog.lookup(self.reference) is None:
+                raise ValueError("query_reference_missing")
+            if self.reference == self.target:
+                raise ValueError("query_subject_reference_same")
         elif self.predicate is not None or (
                 self.reference is not None and self.query_type not in {"count", "existence"}):
             raise ValueError("query_predicate_requires_relation_query")
@@ -463,6 +484,21 @@ class BrainTurn(BaseModel):
     robot_setup_request: RobotSetupRequest | None = None
     robot_asset_switch: RobotAssetSwitchRequest | None = None
     initial_robot_asset: str | None = None
+    # Omitted kinds, appearances or ranked members, scoped to the exact participant.
+    role_exclusions: dict[str, list[ExcludedTerm]] = Field(default_factory=dict, exclude_if=lambda items: not items)
+    # A language-only U cannot tell whether the quoted noun is a registered
+    # simulator class. Preserve the absence of a quantity through projection.
+    implicit_quantities: list[str] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # A spoken set size is a claim about a selection domain. It never
+    # authorizes picking that many objects. The desired size lives on the noun.
+    selection_pools: dict[str, int] = Field(default_factory=dict, exclude_if=lambda items: not items)
+    # Only the internal operation-to-origin join, never an extra command field.
+    operation_steps: dict[str,str] = Field(default_factory=dict, exclude_if=lambda items: not items)
+    # Only local role names. Scene IDs are never exposed to U-Robot.
+    focus_complements: list[str] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # The planner names an object and can additionally require it to be in
+    # hand. Runtime identity is resolved only after the language request.
+    held_roles: list[str] = Field(default_factory=list, exclude_if=lambda items: not items)
     # Catalog identity is captured with the understanding result.  Geometry
     # resolution must not silently reinterpret a turn against a later OLS
     # revision.
