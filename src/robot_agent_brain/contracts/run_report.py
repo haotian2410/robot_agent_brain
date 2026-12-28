@@ -14,6 +14,7 @@ class BrainRunReport(BaseModel):
     turn_status: TurnStatus | None = None
     run_status: Literal["success", "blocked", "failed"]
     delivery_status: str = "none"
+    preview: dict | None = Field(default=None, exclude_if=lambda v: v is None)
     execution_capability: Literal["unknown", "supported", "unsupported"] = "unknown"
     robot_asset: str | None = None
     gripper_asset: str | None = None

@@ -144,7 +144,8 @@ class SceneQueryEngine:
         overrides = dialogue.bindings(task, scene, aliases=self.aliases, assets=self.assets) if dialogue else {}
         selector = SemanticEntitySelector(aliases=self.aliases, category_aliases=self.category_aliases, assets=self.assets)
         items = selector.select(
-            intent.target, intent.entities, intent.relations, scene, bindings_override=overrides)
+            intent.target, intent.entities, intent.relations, scene, bindings_override=overrides,
+            query_members=intent.query_type in {"selection", "count", "existence"})
         index = SceneIndex(scene)
         # Count/existence queries may scope the candidate set to an
         # environment reference such as ``table``/``桌面``. The wire

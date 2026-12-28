@@ -55,6 +55,14 @@ def _scope_placement_reference(defs, members):
         return
     for rule in defs.get("PlacementGoal", {}).get("anyOf", []):
         anchor = rule["properties"]["rf"] = deepcopy(rule["properties"]["rf"])
+        # A bound placement landmark belongs to this step's external
+        # reference grant. A same-payload action ordinal cannot name it.
+        # Preserve reuse in subjects, selectors and unbound placements.
+        if "anyOf" in anchor:
+            anchor["anyOf"] = [
+                option for option in anchor["anyOf"]
+                if "use" not in option.get("properties", {})
+            ]
         for variant in anchor.get("anyOf", []):
             key = variant.get("$ref", "").rsplit("/", 1)[-1]
             if key not in ("ReferenceRole", "TaskEntityWire"):

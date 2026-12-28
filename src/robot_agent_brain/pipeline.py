@@ -427,7 +427,7 @@ class BrainPipeline:
 
     def understand_turn(self, instruction: str, *, scene: SceneConfig | None = None,
                         dialogue=None, arrangement_index=None, original_context=None, mode_context=None, step_kind=None,
-                        predecessor=None, resolved_roles=None, step_units=None, role_names=None) -> BrainTurn:
+                        predecessor=None, resolved_roles=None, step_units=None, role_names=None, unit_grants=None) -> BrainTurn:
         """Call understanding once; keep injected context out of the user text."""
         import re
         if re.search(r"(?:交换|互换).*(?:位置|坐标)|(?:位置|坐标).*互换", instruction):
@@ -486,6 +486,12 @@ class BrainPipeline:
                             if role in {"source", "target", "members"}]
                 if len(subjects) == 1 and len(subjects[0].ids) == len(subjects[0].kinds) == 1:
                     request._bound_subject_kind = subjects[0].kinds[0]
+            if getattr(self, "v4_variant", None):
+                from .v4.truth import SimulationTruthProvider
+                hands = (mode_context or {}).get("confirmed_holding", {})
+                request._v4 = SimulationTruthProvider(scene).evidence(self.v4_variant, hands)
+                if unit_grants:
+                    request._v4["step_roles"] = unit_grants
             turn = self.understanding.understand_turn(request)
         # The OLS directory is a per-turn input, not a process-start constant.
         # Adapters backed by a read-only local index can cheaply return the same
@@ -1002,6 +1008,9 @@ class BrainPipeline:
         if self.context_mode == "v3.1":
             from .context_v3.manifest.members import check_cardinality
             check_cardinality(turn,grounded)
+            if getattr(self, "v4_variant", None) == "B":
+                from .v4.truth import verify_views
+                verify_views(scene, intent, grounded)
         grounded = self.expander.expand(grounded, scene, origins=origins if self.context_mode=="v3.1" else None,
             serial_barriers=not (native_dual or dual and robot_profile.commands_version == "4.1"))
         grounded = self.motion.resolve(grounded)
@@ -1037,8 +1046,13 @@ class BrainPipeline:
         satisfied = []
         if getattr(self.understanding, "fusion_router", None) is not None:
             from .planning.atomic_planner import resolve_access_goals
-            grounded, satisfied = resolve_access_goals(grounded, scene, self.assets)
-        commands = self.skill_planner.plan_atomic(request_id, grounded, scene, held_object=held_object)
+            grounded, satisfied = resolve_access_goals(grounded, scene, self.assets, structured=bool(getattr(self, "v4_variant", None)))
+        if getattr(self, "v4_variant", None):
+            from .v4.compiler import compile_single
+            commands, self.skill_planner.last_trace = compile_single(
+                request_id, grounded, scene, self.assets, held_object)
+        else:
+            commands = self.skill_planner.plan_atomic(request_id, grounded, scene, held_object=held_object)
         trace = self.skill_planner.last_trace
         if satisfied:
             trace.validation["satisfied_access"] = satisfied

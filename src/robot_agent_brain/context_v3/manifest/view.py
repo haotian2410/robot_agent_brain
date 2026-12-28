@@ -416,7 +416,9 @@ def build(session, owner, text, turn, *, fresh=False, limit=5, planning_only=Fal
             payload["pending_question"] = {"select": "missing role", "goal": "pending"}
     if handles:
         payload["references"] = handles
-    blocked = state.blocked or _blocked(memory.unresolved_chain, limit)
+    # read_ledger has already checked the session, pending step identities
+    # and retired steps. Only this checked manifest replaces the V2 turn cap.
+    blocked = state.blocked or _blocked(memory.unresolved_chain, limit, continuous=True)
     if blocked:
         payload["not_resumable"] = blocked
     catalog = getattr(session.pipeline, "asset_catalog", None)

@@ -22,10 +22,12 @@ from ..semantics.action_language import (
     _NEGATIVE_SCOPE,
     _NO_EDIT,
     _NO_ROBOT,
-    evidence,
     isolated_skill_matches,
     motion_conflict,
     prohibited_actions,
+)
+from ..semantics.action_language import (
+    evidence as _action_evidence,
 )
 from ..semantics.motion_evidence import explicit_distance_basis
 from ..semantics.sequence_text import _LEADING_LINK
@@ -82,6 +84,15 @@ _ORDER = re.compile(
     r"|\b(?:step|task|one|last|second)\s+first\b",
     re.IGNORECASE,
 )
+def evidence(quote):
+    from ..semantic_context import ACTIVE
+    frame = ACTIVE.get()
+    # Only consume a verified selector while authorizing this exact quote.
+    if frame and frame.authorizing and frame.selection_evidence and frame.selection_evidence[0] == quote:
+        quote = frame.selection_evidence[1]
+    return _action_evidence(quote)
+
+
 _RESUME = re.compile(
     r"继续|照旧|按原计划|执行吧|\b(?:continue|resume|proceed|go ahead)\b", re.IGNORECASE
 )
@@ -774,9 +785,14 @@ def check_confirmation(quote, prior):
             raise ValueError("context_reuse_not_authorized")
 
 
-def check_reuse(*, quote: str, previous: str, permutation: bool) -> None:
+def check_reuse(*, quote: str, previous: str, permutation: bool, resume_pattern=None) -> None:
     """Only an explicit permutation or resumption may activate an all-old list."""
-    grant = _ORDER if permutation else _RESUME
+    from ..semantic_context import ACTIVE
+    frame = ACTIVE.get()
+    if frame and frame.authorizing and frame.retry_grant:
+        from ..semantic_planning.lifecycle import _RETRY
+        resume_pattern = _RETRY
+    grant = _ORDER if permutation else resume_pattern or _RESUME
     if not permutation:
         _unchanged(quote)
     if (

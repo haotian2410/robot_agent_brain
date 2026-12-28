@@ -20,7 +20,7 @@ ROLE_DOMAINS = {"scene_query", "scene_edit", "robot_task"}
 # Permit a reference to earlier members, without deciding which (if any)
 # role uses it. "Other" can refer to members of the current clause instead.
 _OTHER = re.compile(
-    r"另[一两二三四五六七八九十\d几]|另外|其他|其它|其余|剩下|剩余|别的|"
+    r"另[一两二三四五六七八九十\d几]|另外|其他|其它|其余|剩下|剩余|余下|别的|"
     r"\b(?:others?|remaining|another|the rest)\b", re.I)
 
 # A capability of this utterance, not an inference of which participant or

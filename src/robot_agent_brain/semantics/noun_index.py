@@ -37,7 +37,16 @@ def named_assets(text, catalog):
     return registered_terms(text, words)
 
 
+def _registered_spellings(words):
+    from ..semantic_context import ACTIVE
+    if ACTIVE.get() is None:
+        return words
+    from ..semantic_planning.spelling import _spellings
+    return _spellings(words)
+
+
 def registered_terms(text, words):
+    words = _registered_spellings(words)
     return {m[0]: sorted(choices) for m in term_spans(text, words)
             if (choices := words.get(matched_term(m[0], words)))}
 
@@ -143,7 +152,7 @@ def reference_vocabulary(catalog, scene=None, assets=None):
         if (terms.get(head, set()) <= members and len(members) > 1
                 and any(group == members == terms.get(tag) for tag, group in candidates.items())):
             terms[head] = members
-    return labels, terms
+    return labels, _registered_spellings(terms)
 
 
 def variant_fields(entity, term, options):

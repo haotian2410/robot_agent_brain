@@ -32,7 +32,7 @@ def without_colour(entity: TaskEntity) -> TaskEntity:
 
 
 def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, aliases=None, assets=None,
-                        strict_category=False):
+                        strict_category=False, query_members=False):
     names = {key.strip().casefold(): value.strip().casefold() for key, value in (aliases or {}).items()}
     def canonicalize_name(value):
         normalized = canonical_name(value, names)
@@ -152,6 +152,18 @@ def discover_candidates(entity, scene: SceneConfig, category_aliases=None, *, al
         # above the rest; keeping the best score avoids a false ambiguity.
         best = max(score for _, score in kept)
         return [obj for obj, score in kept if score == best]
+    # Only a read-only inventory request can use the generic object type.
+    # Keep relation anchors and all edit/robot bindings on the normal path.
+    if (query_members and category(entity.category) == "object"
+            and canonicalize_name(entity.semantic_name) in {"object", ""}
+            and not (entity.dialogue_ref or entity.dialogue_ref_set or entity.aliases
+                     or entity.scene_object_ids or entity.view_index is not None)
+            and not any(canonicalize_name(asset_name_for_object(obj, index, assets, names))
+                        == "object" for obj in all_available)):
+        return features([obj for obj in all_available
+                         if index.metadata_type(obj.object_id_in_scene) != "robot"
+                         and index.semantic(obj.object_id_in_scene).category not in {
+                             "surface", "robot", "end_effector", "sensor", "support"}])
     if entity.category_only:
         return features(available)
     def by_tags(pool):
@@ -234,7 +246,7 @@ class SemanticEntitySelector:
                                                          assets=assets, aliases=self.aliases)
 
     def select(self, entity_id, entities, relations, scene, *, bindings_override=None, resolved_relations=None,
-               allow_description_fallback=False, strict_category=False):
+               allow_description_fallback=False, strict_category=False, query_members=False):
         overrides = bindings_override or {}
         by_entity = {entity.entity_id: entity for entity in entities}
         by_object = {obj.object_id_in_scene: obj for obj in scene.objects}
@@ -273,7 +285,8 @@ class SemanticEntitySelector:
             visiting.add(identifier)
             entity = by_entity[identifier]
             eligible = discover_candidates(entity, scene, self.category_aliases, aliases=self.aliases,
-                                           assets=self.assets, strict_category=strict_category)
+                                           assets=self.assets, strict_category=strict_category,
+                                           query_members=query_members and identifier == entity_id)
             if not eligible and entity.color and allow_description_fallback and not (entity.category_only and strict_category):
                 eligible = relax_colour(entity)
             if entity.scene_object_ids:

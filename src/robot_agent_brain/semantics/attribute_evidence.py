@@ -85,6 +85,15 @@ def _quoted_roles(entities, instruction):
 
 
 def verify_attributes(payload, request, exclusions=None):
+    from ..semantic_context import ACTIVE
+    problem = _verify_attributes(payload, request, exclusions)
+    if problem and ACTIVE.get() is not None:
+        from ..semantic_planning.spelling import verify_color_claim
+        return verify_color_claim(problem, payload, request, exclusions)
+    return problem
+
+
+def _verify_attributes(payload, request, exclusions=None):
     """A citation may disprove an interpretation, never create a missing filter.
 
     With multiple occurrences only the author of the plan knows which

@@ -25,4 +25,4 @@ class BrainError(ValueError):
 
 
 class SceneCommitRejected(ValueError):
-    """Authoritative rejection AND an unchanged-world readback; safe to retain state."""
+    """Pre-write veto or verified remote rejection with unchanged world."""

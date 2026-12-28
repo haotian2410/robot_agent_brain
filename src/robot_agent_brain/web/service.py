@@ -1,18 +1,17 @@
-"""Loopback-only persistent Agent service. One worker, no Control dispatch."""
+"""Loopback-only persistent Agent service. Supervised task queue."""
 from ..session.brain_session import BrainSession
 import asyncio
-from ..perf_trace import timed, trace_scope, current_trace, attached_trace, interval, stamp, span
+from ..perf_trace import timed, trace_scope, current_trace, stamp, span
 import hashlib
 import json
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import httpx
 from aiohttp import web
-from pydantic import ValidationError
 from ..adapters.ols_index import editor_scene_file
 from ..application import BrainApplication
 from ..config import BrainConfig
@@ -23,6 +22,9 @@ from .assets import acknowledge_catalog_headers, check_ols
 from .gateway import GatewayScenePlatformAdapter, durable_json
 from .protocol import PROTOCOL_VERSION, StartTask, SessionRequest, digest, loopback_url, validate_web_scene
 from .task_store import TaskStore
+from .supervisor import BoundedProbes, Supervisor, progress_text
+from . import recovery, replies
+from ..reliability import advance, current as current_attempt
 
 
 def task_artifact_is_scoped(path, session_root, result):
@@ -46,7 +48,7 @@ class _RecoveryReply(RuntimeError):
         self.result = result
 
 
-def _read_only_identity(session, request, *, verify_initial=False):
+def _read_only_identity(session, request, *, verify_initial=False, verify_live=False):
     """Identify a read-only reply only against an unchanged, confirmed world."""
     world = session.scene
     platform = getattr(session, "platform", None)
@@ -55,8 +57,9 @@ def _read_only_identity(session, request, *, verify_initial=False):
             or getattr(platform, "lease_uncertain", False)
             or getattr(platform, "lease_state", None) == "unknown"):
         return {}
-    if world is None and verify_initial:
-        # A first-turn C+D clarification precedes ownership of a preset.
+    if verify_live or (world is None and verify_initial):
+        # A first-turn clarification can precede ownership of a preset.
+        # In camera mode the session may still hold a previous quick task's scene.
         # Require the live browser's independent confirmation. Do not
         # accept the preset, advance the allocator or acquire a lease.
         if (not getattr(request, "browserID", None)
@@ -65,7 +68,9 @@ def _read_only_identity(session, request, *, verify_initial=False):
                 or getattr(platform, "lease", None)):
             return {}
         try:
-            world = platform.read_live(lease_snapshot=False, remember_allocator=False)
+            # Optional reply metadata must not wait out a planning-sized timeout.
+            budget = {"timeout": 2.0} if verify_live else {}
+            world = platform.read_live(lease_snapshot=False, remember_allocator=False, **budget)
         except (httpx.HTTPError, ValueError):
             return {}
     if world is None or digest(world) != request.sceneDigest:
@@ -165,7 +170,8 @@ class AgentService:
     ASSET_CHECK_TTL_SECONDS = 30.0
 
     def __init__(self, config, *, gateway_url="http://127.0.0.1:8099", ols_url="http://127.0.0.1:8000",
-                 joint_inventory=None, camera_id=5, provider=None, platform_factory=None, control_skill_contract=None):
+                 joint_inventory=None, camera_id=5, provider=None, platform_factory=None, control_skill_contract=None, visual_hand_feedback=None, worker_store=False):
+        self.visual_hand_feedback=visual_hand_feedback
         if config.scene_id_bits != 32:
             raise ValueError("web_uint32_configuration_required")
         loopback_url(config.base_url)
@@ -176,7 +182,12 @@ class AgentService:
         if config.asset_library_root and self.joints is None:
             raise ValueError("robot_joint_inventory_required")
         self.references = ComponentReferenceRegistry(config.component_reference_rules)
-        self.tasks = TaskStore(self.output / "agent_tasks.sqlite3")
+        self.tasks = TaskStore(self.output / "agent_tasks.sqlite3", worker=worker_store)
+        spec = None
+        if not worker_store and provider is None and platform_factory is None and visual_hand_feedback is None:
+            spec = dict(config=config, gateway_url=gateway_url, ols_url=ols_url, joint_inventory=joint_inventory,
+                        camera_id=camera_id, control_skill_contract=control_skill_contract)
+        self.supervisor = Supervisor(self, spec)
         self.camera_bindings = {}
         self.binding = None
         self.platform_override = platform_factory
@@ -192,6 +203,18 @@ class AgentService:
                 for key in title_fields:
                     del document[key]
                 self.app.bootstrapper.template_scene = parse_scene_document(document).view
+        self.semantic_planner = None
+        if getattr(config, "semantic_bundle", None) and (worker_store or spec is None):
+            try:
+                from ..semantic_planning.engine import Engine
+                self.semantic_planner = Engine(self.app)
+            except Exception as exc:  # noqa: BLE001 - Optional third-party NLP initialization can fail without disabling the main planner.
+                # A missing optional grammar or head must not strand an entire
+                # worker pool. The unchanged full planner retains its own guards.
+                replies.diagnose(self.output, "startup", "semantic_init", exc)
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Semantic initialization unavailable (%s); using full planner", type(exc).__name__)
         self.queue = asyncio.Queue()
         self.perf_pending = {}
         self.task_timing = {}
@@ -202,6 +225,7 @@ class AgentService:
         # only useful answer to "what is it doing" is the command it is on.
         self.progress = {}
         self.last_health = {}
+        self.probes = BoundedProbes()
         self.assets_check = None
         self.assets_refreshing = False
         self.assets_lock = threading.Lock()
@@ -402,7 +426,7 @@ class AgentService:
         previous_camera = self.camera_bindings.get(request.sessionID, camera_sentinel)
         try:
             identifier = self.tasks.activate(request.browserID, request.sessionID,
-                                             allow_active_task=request.allowActiveTask,
+                                             runtime_mode=request.runtime_mode, allow_active_task=request.allowActiveTask,
                                              prefer_auto_resolve=(request.prefer_auto_resolve
                                                                   if "prefer_auto_resolve" in request.model_fields_set
                                                                   else None))
@@ -470,22 +494,70 @@ class AgentService:
                 self.app.revisions.pop(identifier, None)
             raise
         return {"sessionID":identifier,"browserID":request.browserID,
+                **self.runtime_info(identifier),
                 "camera_id":getattr(session, "camera_id", None),
                 "camera_selection_reason":camera_reason if request.camera_id is None else "explicit_configuration",
                 "session_phase":getattr(session, "session_phase", "setup"),"active":True, **self.mode_state(session)}
+
+    def runtime_info(self, session_id=None):
+        mode = self.tasks.binding(session_id)["runtime_mode"] if session_id else "sim_truth"
+        return dict(runtime_mode=mode, execution_enabled=bool(
+            mode == "sim_truth" and self.config.execution_enabled), operation_only=mode != "sim_truth")
 
     @timed("web.execute", component="brain.web")
     def execute(self, identifier):
         from ..response_language import responding_in
         record = self.tasks.get(identifier)
+        if current_attempt() and not self.tasks.intact(record):
+            self.tasks.interrupt(identifier, "task_payload_invalid", owner=record["owner"])
+            return []
         with responding_in(record["response_language"]):
-            if getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None:
-                from contextlib import nullcontext
+            mode = self.tasks.binding(record["session"])["runtime_mode"]
+            if record["payload"].get("quickCommandIds"):
+                if mode not in {"sim_truth", "sim_vision"}:
+                    raise ValueError("runtime_input_mismatch")
                 from ..adapters.final_models_library import task_asset_validation
-                scope = getattr(self.app.provider, "web_task", None)
-                with task_asset_validation(), (scope(identifier) if scope else nullcontext()):
+                with task_asset_validation():
                     return self._execute_task(identifier, record)
-            return self._execute_task(identifier, record)
+            if current_attempt():
+                record, answer = recovery.recover(self, record, mode)
+                if answer:
+                    # Replies that bypass the planner also bypass its normal scene
+                    # receipt. A camera cancellation must work even while offline.
+                    # Only attach identity verified independently of the submitted
+                    # snapshot. Never send the world to the camera model.
+                    if mode in {"sim_vision", "sim_truth"}:
+                        try:
+                            answer.update(_read_only_identity(
+                                self._bind(record["session"]),
+                                StartTask.model_validate(record["payload"]),
+                                verify_live=True,
+                            ))
+                        except Exception as exc:  # noqa: BLE001 - optional metadata cannot revoke cancellation
+                            replies.diagnose(self.output, identifier, "reply_identity", exc)
+                    state = "等待澄清" if answer["outcome"] == "clarification_required" else "任务完成"
+                    self.tasks.update(identifier, state, replies.render(answer, record["response_language"]))
+                    return []
+            from contextlib import nullcontext
+            adapter = getattr(self, "semantic_planner", None)
+            scope = nullcontext()
+            if adapter:
+                from ..semantic_planning.frame import request_scope
+                scope = request_scope(adapter, self, record, mode)
+            with scope:
+                return self._plan_request(identifier, record, mode)
+
+    def _plan_request(self, identifier, record, mode):
+        if mode != "sim_truth":
+            from ..v4.runtime import visual_task
+            return visual_task(self, record, mode)
+        if getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None:
+            from contextlib import nullcontext
+            from ..adapters.final_models_library import task_asset_validation
+            scope = getattr(self.app.provider, "web_task", None)
+            with task_asset_validation(), (scope(identifier) if scope else nullcontext()):
+                return self._execute_task(identifier, record)
+        return self._execute_task(identifier, record)
 
     def _execute_task(self, identifier, record):
         started = time.perf_counter()
@@ -505,13 +577,20 @@ class AgentService:
         uncertain = False
         scene_before_digest = None
         decomposition_pages = []
-        raw_user_command = request.command
+        raw_user_command = record.get("original_command", request.command)
         try:
             session = self._bind(request.sessionID)
             if getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None:
                 session.fusion_context = {"predictions": []}
             scene_before_digest = digest(session.scene) if session.scene is not None else None
-            recovered = self._maybe_recover(session, request)
+            if request.quickCommandIds:
+                from .quick_tasks import read_preset
+                preset = read_preset(self.config.asset_library_root, request)
+                raw_user_command = preset.label
+                request = request.model_copy(update={'command': preset.label})
+                recovered = None
+            else:
+                recovered = self._maybe_recover(session, request)
             if isinstance(recovered, dict):
                 # A pre-lease clarification never enters _run_step, which
                 # normally supplies this evidence for an uninitialized view.
@@ -548,7 +627,9 @@ class AgentService:
                     check_ols(client, self.ols_url, self.config.asset_library_root)
                     timing["ols_check_s"] = time.perf_counter() - check_started
             lease_started = time.perf_counter()
+            advance("lease", effect="lease")
             platform.acquire_lease(identifier, scene)
+            advance("planning")
             timing["acquire_lease_s"] = time.perf_counter() - lease_started
             cd = getattr(session, "fusion_context", {}).get("cd")
             if cd is not None:
@@ -571,17 +652,25 @@ class AgentService:
                 # before any single or composite child can publish an effect.
                 _checkpoint_v3_turn(self.app, session, request.sessionID, identifier)
             try:
-                steps = self.decomposition(request, session)
+                steps = None if request.quickCommandIds else self.decomposition(request, session)
             finally:
                 ctx = getattr(session, "fusion_context", {})
-                if request.change_kind == "scene_edit" and (not ctx.get("amended_turn") or ctx.get("deferred_split")):
+                if not request.quickCommandIds and request.change_kind == "scene_edit" and (not ctx.get("amended_turn") or ctx.get("deferred_split")):
                     decomposition_pages = getattr(session.pipeline.understanding, "last_decomposition_pages", [])
 
             fusion = getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
-            if steps is None:
+            if request.quickCommandIds:
+                from .quick_tasks import export_preset
+                exported = export_preset(self, session, request, preset)
+                report, result, trajs = self._run_step(session, platform, request, identifier,
+                    request.command, expected_turn_kind="robot_task", exported=exported)
+                result["quickCommandIds"] = request.quickCommandIds
+                result["execution_enabled"] = bool(self.config.execution_enabled)
+            elif steps is None:
                 report, result, trajs = self._run_step(session, platform, request, identifier, request.command)
             elif fusion and len(steps) == 1 and not (cd and cd.prefix):
                 prepared = cd.start(session, 1) if cd else session.fusion_context.get("amended_turn")
+                prepared = session.fusion_context.get("direct_turn", prepared)
                 report, result, trajs = self._run_step(session, platform, request, identifier,
                     request.command, expected_turn_kind=steps[0].kind.value,
                     prepared_turn=prepared)
@@ -603,7 +692,9 @@ class AgentService:
                               "taskID": identifier, "sessionID": request.sessionID}
                 code = (result.get("error") or {}).get("code")
             else:
-                message, code = str(exc), str(exc).split(":", 1)[0]
+                replies.diagnose(getattr(self, "output", None), identifier, "execute", exc)
+                message = str(exc)
+                code = getattr(exc, "code", None) or replies.machine_code(message.split(":", 1)[0])
             if isinstance(exc, httpx.HTTPError):
                 if isinstance(exc, httpx.HTTPStatusError):
                     failure_details["http_status"] = exc.response.status_code
@@ -621,18 +712,31 @@ class AgentService:
                     code, message = "gateway_lease_not_granted", "场景服务明确未授予租约，本轮未执行；请检查浏览器连接及会话场景同步状态。"
                 else:
                     code, message = "gateway_transport_error", "与场景服务通信失败；请检查连接。若会话显示待恢复，请先核验恢复证据。"
-                durable_json(self.output / request.sessionID / "web_failures" / f"{identifier}.json",
-                             {"error": str(exc), "taskID": identifier,
-                              "http_status": exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
-                              "response_body": exc.response.text[:8192] if isinstance(exc, httpx.HTTPStatusError) else None})
+                try:
+                    # Preserve the historical diagnostic field without ever
+                    # copying arbitrary gateway text or headers to the UI.
+                    diagnostic = {"taskID": identifier, "error": type(exc).__name__, **failure_details}
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        diagnostic["response_body"] = json.dumps(
+                            {"error": failure_details.get("gateway_error_code", "unverified_response")})
+                    durable_json(self.output / request.sessionID / "web_failures" / f"{identifier}.json",
+                                 diagnostic)
+                except Exception as log_error:
+                    replies.diagnose(getattr(self, "output", None), identifier, "failure_log", log_error)
             if not isinstance(exc, _RecoveryReply):
                 result = {"taskID":identifier,"sessionID":request.sessionID,"outcome":"failed", "executed":False,
-                    "reply":f"{message}（{code}；诊断 task-{identifier}）",
+                    "reply":message,
                     "error":{"code":code,"message":message,"details":failure_details}}
-                if getattr(session, "fusion_context", {}).get("cd_requested") and platform is None:
-                    result.update(_read_only_identity(session, request))
+                if platform is None and session is not None:
+                    if request.quickCommandIds and code.startswith("quick_"):
+                        # The local preset failed before a lease. Attach the browser
+                        # identity only if the submitted world is still current.
+                        result.update(_read_only_identity(session, request, verify_initial=True))
+                    elif getattr(session, "fusion_context", {}).get("cd_requested"):
+                        result.update(_read_only_identity(session, request))
         finally:
             if platform is not None:
+                uncertain = uncertain or bool(getattr(platform, "lease_uncertain", False))
                 result = {**(result or {}), "recovery_context": {
                     "lease_state": getattr(platform, "lease_state", "unknown"),
                     "write_attempted": getattr(platform, "write_attempted", None),
@@ -657,6 +761,8 @@ class AgentService:
             if platform is not None:
                 try:
                     platform.release_lease(uncertain=uncertain)
+                    if not uncertain and platform.lease_state in {"released", "not_granted", "not_requested"}:
+                        advance("saving", effect="released")
                 except Exception:
                     uncertain = True
                     result = {**(result or {}), "outcome":"failed", "executed":False,
@@ -678,16 +784,28 @@ class AgentService:
                 try:
                     self.app._save_session(request.sessionID)
                 except Exception as exc:
-                    uncertain = True
-                    result = {**(result or {}),"outcome":"failed","executed":False,
-                              "reply":"会话保存失败，现场状态需要人工确认。",
-                              "error":{"code":"checkpoint_write_failed","message":str(exc)}}
+                    replies.diagnose(getattr(self, "output", None), identifier, "checkpoint", exc)
+                    uncertain = bool(uncertain or getattr(platform, "write_attempted", False)
+                                     or getattr(session, "pending_execution_request", None)
+                                     or (result or {}).get("executed"))
+                    if (result or {}).get("commitReceipts") or (result or {}).get("executed"):
+                        result.setdefault("metrics", {})["memory_warning"] = {
+                            "code": "checkpoint_write_failed", "diagnostic_id": f"task-{identifier}"}
+                    else:
+                        result = {**(result or {}),"outcome":"failed","executed":False,
+                                  "reply":"会话保存失败，请先核对进度。",
+                                  "error":{"code":"checkpoint_write_failed","message":str(exc)}}
         # The state word is the panel's headline, so it has to name what landed.
         # Reading everything that was not "failed" as 任务完成 called a refused
         # capability and an unanswered clarification both successes on an empty stage.
         if result is None:
             result = {"outcome": "failed", "executed": False,
                       "error": {"code": "task_result_missing", "message": "Task produced no result"}}
+        if current_attempt():
+            if getattr(session, "fusion_context", {}).get("intent") == "cancel":
+                result["intent"] = "cancel"
+            result = recovery.prepare_result(self.tasks, record, result, uncertain)
+            self.tasks.stage_result(identifier, result, uncertain=uncertain)
         timing.pop("_started", None)
         timing["agent_through_release_s"] = time.perf_counter() - started
         result.setdefault("metrics", {})["task_timing"] = timing
@@ -698,6 +816,8 @@ class AgentService:
         if decomposition_pages:
             result.setdefault("metrics", {})["decomposition_pages"] = decomposition_pages
         repair = getattr(session, "fusion_context", {})
+        if repair.get("direct_router"):
+            result["metrics"]["direct_router"] = repair["direct_router"]
         if repair.get("cd"):
             result["metrics"]["context_decomposition"] = repair["cd"].trace()
         if repair.get("cd_requested") and getattr(provider, "last_decomposition_pages", None):
@@ -713,7 +833,8 @@ class AgentService:
         state = ("任务完成" if outcome in delivered
                  else "等待澄清" if outcome == "clarification_required" else "任务失败")
         from ..response_language import localize_public
-        localize_public(result, request.language)
+        if not current_attempt() or outcome not in {"failed", "clarification_required"} and not uncertain:
+            localize_public(result, request.language)
         conversation = self._record_conversation_turn(
             request, identifier, result, scene_before_digest, uncertain,
             raw_user_command=raw_user_command)
@@ -724,7 +845,18 @@ class AgentService:
             # separately so a client never retries an action to save a note.
             result.setdefault("metrics", {}).setdefault("memory_warning", {
                 "code": "conversation_memory_write_failed", "diagnostic_id": f"task-{identifier}"})
-        self.tasks.update(identifier, state, result, uncertain=uncertain, terminal=True)
+        from ..semantic_context import ACTIVE
+        semantic_options = {}
+        if (frame := ACTIVE.get()) is not None:
+            try:
+                receipt = frame.record_result(result, session, platform, uncertain)
+                if receipt is not None:
+                    semantic_options["semantic_receipt"] = receipt
+            except Exception as exc:  # noqa: BLE001 - An optional note must never reopen an already committed edit.
+                replies.diagnose(self.output, identifier, "semantic_metadata", exc)
+        if current_attempt():
+            result = replies.render(result, request.language, blocked=uncertain)
+        self.tasks.update(identifier, state, result, uncertain=uncertain, terminal=True, **semantic_options)
         # Playback rides after the lease: releasing is what stops a browser that is
         # already playing, so the clips have to go out once the lock is gone.
         return trajs
@@ -791,6 +923,7 @@ class AgentService:
                     and any(r.turn == t.turn_id for r in memory.goals.revisions)
                     for t in memory.recent_turns):
                 from copy import copy
+                session.fusion_context["forced_fresh"] = True
                 request = copy(request)
                 request.new_task = True
             return prepare(self, session, request)
@@ -1173,10 +1306,19 @@ class AgentService:
             failed = outcome in {"failed", "clarification_required"} or effect_unknown
             fusion = getattr(getattr(self.app, "provider", None), "fusion_router", None) is not None
             active = memory.unresolved_chain if fusion else memory.active_failure_chain
+            continuous = fusion and getattr(self.config, "context_mode", "v2") == "v3.1"
+            technical = bool(continuous and not effect_unknown and replies.technical(result))
+            if (continuous and active and active.state == FailureChainState.EXHAUSTED
+                    and ctx.get("cd") and not ctx["cd"].snapshot.blocked and not effect_unknown):
+                active.state = FailureChainState.WAITING_USER
             if ctx.get("cd"):
                 turn.context_facts = list(ctx["cd"].facts)
             if interrupted:
                 _retire_interrupted_work(memory, turn)
+            elif technical:
+                # A service incident cannot consume a user clarification or
+                # retire a previously confirmed choice. Keep the turn for audit.
+                memory.upsert_turn(turn)
             elif fusion and (ctx.get("queued") or ctx.get("proposal_question")
                            or ctx.get("intent") in {"cancel", "status"}):
                 memory.upsert_turn(turn)
@@ -1202,7 +1344,7 @@ class AgentService:
                     canonical_turn={k: result.get(k) for k in ("turn_kind", "scene_id", "scene_version", "execution_capability") if result.get(k) is not None},
                     unresolved_slots=[str(result.get("clarification_question"))] if result.get("clarification_question") else [],
                     execution_authority="none")
-                chain = memory.begin_failure(turn, question=result.get("clarification_question"),
+                chain = memory.begin_failure(turn, question=result.get("clarification_question"), continuous=continuous,
                                      draft=draft,
                                              policy={"prefer_auto_resolve": bool(getattr(session, "prefer_auto_resolve", False)),
                                              "max_failed_user_turns": self.config.conversation_recovery_max_failed_user_turns})
@@ -1223,8 +1365,9 @@ class AgentService:
             else:
                 memory.upsert_turn(turn)
             if fusion and not interrupted:
-                memory.goals.record(session, turn, result, uncertain=effect_unknown)
-                if ctx.get("cd"):
+                if not technical or getattr(ctx.get("cd"), "activated", False):
+                    memory.goals.record(session, turn, result, uncertain=effect_unknown)
+                if ctx.get("cd") and (not technical or ctx["cd"].activated):
                     from ..context_v3.journal import finalize
                     finalize(session, result, effect_unknown)
             if unified:
@@ -1240,8 +1383,12 @@ class AgentService:
                 "root_failure_turn_id": chain.root_failure_turn_id if chain else None,
                 "chain_state": chain.state.value if chain else None,
                 "failed_user_turns": chain.failed_user_turn_count if chain else 0,
-                "max_failed_user_turns": self.config.conversation_recovery_max_failed_user_turns,
-                "continuation_available": bool(chain and chain.state.value == "waiting_user"),
+                "max_failed_user_turns": None if continuous else self.config.conversation_recovery_max_failed_user_turns,
+                "continuation_available": bool(not effect_unknown and (
+                    (result.get("recovery") or {}).get("can_retry")
+                    or (continuous and memory.manifest and not memory.manifest.blocked
+                        and memory.manifest.state in {"waiting_user", "planned_only"})
+                    or chain and chain.state.value == "waiting_user")),
                 "prefer_auto_resolve": bool(getattr(session, "prefer_auto_resolve", False)),
             }
             from ..session.conversation_journal import ConversationJournal
@@ -1480,7 +1627,7 @@ class AgentService:
 
     @timed("web.child_step", component="brain.web")
     def _run_step(self, session, platform, request, identifier, instruction, *, expected_turn_kind=None,
-                  prepared_turn=None):
+                  prepared_turn=None, exported=None):
         """One turn plus every side effect that turn is allowed to have.
 
         A scene edit commits inside ``app.handle``; an exported plan is dispatched
@@ -1490,9 +1637,29 @@ class AgentService:
         """
         from .camera_policy import choose_camera
         receipts_start=len(platform.receipts)
+        if exported is None and getattr(session.pipeline, "v4_variant", None) and expected_turn_kind == "robot_task":
+            from ..semantics.action_language import robot_arrangement
+            cd = getattr(session, "fusion_context", {}).get("cd")
+            parts = getattr(getattr(cd, "current", None), "parts", ())
+            if session.fusion_context.get("visual_plan") or robot_arrangement(instruction) or any(robot_arrangement(p.instruction) for p in parts):
+                from ..v4.runtime import truth_layout
+                from ..context_v3.journal import finish
+                result = truth_layout(self, session, request, instruction)
+                if digest(platform.read_live(lease_snapshot=False)) != digest(session.scene):
+                    session.sync_state = "unknown"
+                    raise ValueError("gateway_scene_changed_during_task")
+                session.fusion_context.setdefault("predictions", []).append({
+                    "request_id": result["request_id"], "goal": instruction, "route": expected_turn_kind,
+                    "planned_commands": [], "task_skills": result["task_skills"],
+                    "outcome_before_dispatch": result["outcome"]})
+                result.update(sceneDigest=digest(session.scene), scene_version=session.scene.scene_version,
+                              scene_id=session.scene.scene_id, commitReceipts=list(platform.receipts))
+                if cd:
+                    finish(session, result, request_id=result["request_id"], receipts=[])
+                return None, result, []
         prepared_kwargs = {"prepared_turn": prepared_turn} if prepared_turn is not None else {}
         turn_started = time.perf_counter()
-        report = self.app.handle(instruction, session_id=request.sessionID, origin="internal_step",
+        report = exported if exported is not None else self.app.handle(instruction, session_id=request.sessionID, origin="internal_step",
                                  expected_turn_kind=expected_turn_kind, **prepared_kwargs)
         timing = self.task_timing.setdefault(identifier, {})
         timing["understand_plan_s"] = timing.get("understand_plan_s", 0) + time.perf_counter() - turn_started
@@ -1504,6 +1671,16 @@ class AgentService:
             platform.camera_id = session.camera_id
             self.camera_bindings[request.sessionID] = session.camera_id
         result = self.result(report, identifier)
+        if report.run_status == "success" and getattr(report, "preview", None):
+            if report.preview.get("visual_placement"):
+                folder=self.output / "placement" / report.request_id
+                result.update(visual_placement=True,observation_id=report.preview["observation_id"])
+                result.setdefault("_artifact_paths",{}).update({
+                    k:str(folder/v) for k,v in {"manifest":"manifest.json","placements":"placements.png",
+                        "numbered":"numbered.png","rgb":"rgb.png","objects":"objects.json",
+                        "order":"placement_order.json"}.items()})
+            result.update(dispatchable=False, executed=False, outcome="plan_ready",
+                          task_skills=report.preview["task_skills"], predicted=report.preview["predicted"])
         result["robot_mode"] = (report.metrics.get("planner_trace") or {}).get("robot_mode")
         result["camera_id"] = session.camera_id
         result["camera_selection_reason"] = camera_reason if session.scene is not None else "no_scene"
@@ -1524,7 +1701,8 @@ class AgentService:
                 "request_id": report.request_id, "goal": instruction,
                 "route": expected_turn_kind, "planned_commands": (result.get("plan") or {}).get("commands", []),
                 "outcome_before_dispatch": result["outcome"]})
-        if result["outcome"] == "plan_ready" and "commands" in report.artifacts:
+        if (result["outcome"] == "plan_ready" and result.get("dispatchable", True)
+                and "commands" in report.artifacts):
             if result.get("plan", {}).get("schema_version") == "4.1":
                 result["execution_unavailable_reason"] = "dual_arm_sequence_live_adapter_unavailable"
                 if self.config.execution_link_root:
@@ -1552,7 +1730,7 @@ class AgentService:
             result.update(robot_asset=session.robot_asset,
                           gripper_asset=session.gripper_asset,
                           camera_asset=session.camera_asset,
-                          execution_capability=session.execution_capability)
+                          execution_capability=session.execution_capability if result.get("dispatchable",True) else "unsupported")
         result["sceneDigest"] = digest(session.scene) if session.scene else None
         result["commitReceipts"] = list(platform.receipts)
         # The unresolved proposal belongs to GoalMemory. Sending it again
@@ -1690,6 +1868,8 @@ class AgentService:
                              else "not_run")
             if report is not None:
                 ledger.request_ids.append(report.request_id)
+            elif result.get("request_id"):
+                ledger.request_ids.append(result["request_id"])
             ledger.attempts.append({"attempt": attempts, "outcome": record["outcome"],
                                     "executed": record["executed"], "error": result.get("error")})
             ledger.receipts.extend(receipts)
@@ -1714,6 +1894,7 @@ class AgentService:
                     "scene_digest": digest(session.scene)}
             ledger.task_revision += 1
             self.app._save_session(request.sessionID)
+            advance("step", detail=f"{index}/{len(all_steps)}")
             self.progress[identifier] = f"拆分执行 {index}/{len(all_steps)} · {step.instruction}"
             receipts_before = len(platform.receipts)
             expected_kind = step.kind.value
@@ -1769,7 +1950,7 @@ class AgentService:
                       "robot_mode": result.get("robot_mode"),
                       "kind": getattr(getattr(report, "turn_kind", None), "value", getattr(report, "turn_kind", None)) or step.kind.value,
                       "decomposition_kind": step.kind.value, "instruction": step.instruction,
-                      "request_id": report.request_id if report is not None else None, "outcome": result["outcome"],
+                      "request_id": report.request_id if report is not None else result.get("request_id"), "outcome": result["outcome"],
                       "attempts": attempts,
                       "executed": bool(result.get("executed")), "verdict": self.verdict(result),
                       # A rejected receipt is the gateway saying "nothing landed", so it must not
@@ -2025,6 +2206,12 @@ class AgentService:
             # The upstream JSONL stream can be empty during initialization.
             # Progress is observation only: it must not interrupt the child or
             # replace its eventual initialization failure with IndexError.
+            if steps:
+                try:
+                    advance("dispatch", detail=f"{len(steps)}/{total}",
+                            timeout=self.config.execution_timeout_seconds + 30)
+                except Exception as exc:
+                    replies.diagnose(getattr(self, "output", None), identifier, "progress", exc)
             self.progress[identifier] = (f"执行中 {len(steps)}/{total} · {steps[-1].skill_name}"
                                          if steps else f"控制端初始化中 0/{total}")
 
@@ -2060,6 +2247,8 @@ class AgentService:
             if supplied != checkpoint:
                 raise ValueError('execution_checkpoint_dispatch_mismatch')
             execution_scene, _ = self.app.robot_assembly.ensure_scene_robot_config(session.scene)
+            advance("dispatch", effect="dispatch", control_request=commands.request_id,
+                    timeout=self.config.execution_timeout_seconds + 30)
             control_started = True
             outcome = self.execution().run(commands, execution_scene.raw_document(), progress=progress)
             if outcome is None:
@@ -2260,7 +2449,7 @@ class AgentService:
             base_scene_version=scene.scene_version, operations=operations))
 
     def result(self, report, identifier):
-        outcome = {"scene_updated":"scene_updated","answered":"answered","commands_exported":"plan_ready",
+        outcome = {"scene_updated":"scene_updated","answered":"answered","commands_exported":"plan_ready","preview_exported":"plan_ready",
                    "robot_configured":"robot_configured", "session_controlled":"answered"}.get(report.delivery_status, "failed")
         if report.turn_status == "clarification_required" or report.error and report.error.clarification_question:
             outcome = "clarification_required"
@@ -2279,8 +2468,6 @@ class AgentService:
             } if result["error"].get("category") == "geometry_layout" else set()
             result["error"]["details"] = {key: value for key, value in details.items() if key in geometry_fields}
             result["error"]["details"]["diagnostic_id"] = report.request_id
-            if result.get("reply"):
-                result["reply"] += f"（{result['error']['code']}；诊断 {report.request_id}）"
         # The public WebEditor envelope exposes a numeric call count.  Keep the
         # detailed trace under a separate key so the browser can render the
         # summary while diagnostics and artifacts retain every call record.
@@ -2388,24 +2575,37 @@ class AgentService:
         active = next((s for s in self.tasks.sessions() if s["active"]), None)
         if active:
             status["browser_id"] = active["browser"]
-        legs = [self._probe_model, self._probe_assets, self._probe_control]
+        legs = {"planner": self._probe_model, "catalog": self._probe_assets, "control": self._probe_control}
         router = getattr(getattr(self.app, "provider", None), "fusion_router", None)
         if router is not None:
-            legs.append(lambda: self._probe_decision(router))
+            legs["router"] = lambda: self._probe_decision(router)
         if active:
-            legs.append(lambda: self._probe_browser(active["browser"]))
-        with ThreadPoolExecutor(max_workers=len(legs)) as pool:
-            for future in [pool.submit(leg) for leg in legs]:
+            legs["browser"] = lambda: self._probe_browser(active["browser"])
+        jobs = []
+        for name, leg in legs.items():
+            try:
+                jobs.append(self.probes.start(name, leg, identity=active["browser"] if name == "browser" else None))
+            except TimeoutError:
+                status["service"] = "degraded"
+        done, pending = wait(jobs, timeout=2.)
+        if pending:
+            status["service"] = "degraded"
+        for future in done:
+            try:
                 status.update(future.result())
+            except Exception as exc:
+                replies.diagnose(self.output, 0, "health_leg", exc)
+                status["service"] = "degraded"
         # Keep the public capability shape stable: probe results are flattened
         # internally, then control readiness is placed under capabilities rather
         # than accidentally becoming a second top-level ``control`` field.
         if "control_status" in status:
             status["capabilities"]["control"] = status.pop("control_status")
-        for record in self._active_records():
-            if not record["terminal"]:
-                status["tasks"]["active_task_id"] = record["id"]
-                break
+        with self.tasks.lock:
+            active_task = self.tasks.db.execute(
+                "SELECT id FROM tasks WHERE terminal=0 ORDER BY id LIMIT 1").fetchone()
+        if active_task:
+            status["tasks"]["active_task_id"] = active_task[0]
         return status
 
     def _probe_control(self):
@@ -2484,6 +2684,9 @@ class AgentService:
         def refresh():
             try:
                 self.assets_check = (time.monotonic(), self._asset_verdict())
+            except Exception as exc:
+                replies.diagnose(self.output, 0, "asset_refresh", exc)
+                self.assets_check = (time.monotonic(), {"assets": "unavailable"})
             finally:
                 with self.assets_lock:
                     self.assets_refreshing = False
@@ -2504,7 +2707,9 @@ class AgentService:
             detail["catalog_refreshed"] = refreshed
             return {"assets": "ok" if detail.get("matched") else detail, "asset_detail": detail}
         except Exception as exc:
-            return {"assets": {"matched": False, "error": str(exc)}, "asset_detail": {"matched": False, "error": str(exc)}}
+            replies.diagnose(self.output, 0, "asset_probe", exc)
+            info = {"matched": False, "error": "asset_catalog_unavailable"}
+            return {"assets": info, "asset_detail": info}
 
     def _probe_browser(self, browser_id):
         # The Gateway answers these two reads through the browser, so this is the leg a busy editor
@@ -2518,11 +2723,6 @@ class AgentService:
             return {"browser": "bound"}
         except Exception:
             return {"browser": "not_bound"}
-
-    def _active_records(self):
-        with self.tasks.lock:
-            rows = self.tasks.db.execute("SELECT id FROM tasks WHERE terminal=0").fetchall()
-        return [self.tasks.get(row["id"]) for row in rows]
 
     @timed("web.playback_upload", component="brain.web")
     def play(self, identifier, trajs):
@@ -2556,45 +2756,66 @@ class AgentService:
         durable_json(self.output / record["session"] / "traj_playback" / f"{identifier}.json", detail)
 
     async def work(self):
-        while True:
-            identifier = await self.queue.get()
-            diagnostic = self.perf_pending.pop(identifier, None)
-            trace = diagnostic[0] if diagnostic else None
-            if diagnostic:
-                interval(trace, "web.queue.wait", diagnostic[1],
-                         source="web/service.py:AgentService.work", task_id=identifier, wait_kind="queue")
-            try:
-                with attached_trace(trace):
-                    trajs = await asyncio.to_thread(self.execute, identifier)
-                    await asyncio.to_thread(self.play, identifier, trajs)
-            except Exception as exc:
-                self.tasks.update(identifier, "任务失败", {"outcome":"failed","executed":False,
-                    "error":{"code":"worker_failed","message":str(exc)}}, uncertain=True)
-            finally:
-                if trace is not None:
-                    trace.flush()
-                self.task_timing.pop(identifier, None)
-                self.progress.pop(identifier, None)
-                self.queue.task_done()
+        await self.supervisor.run()
+
+    def admit(self, value):
+        if self.supervisor.stopping or not self.supervisor.storage_ok or self.supervisor.pending_writes:
+            if existing := self.tasks.matching_request(value):
+                return existing
+            raise RuntimeError("service_storage_unavailable")
+        record, fresh = self.tasks.submit(value, turn_locale=True, enqueue=True,
+                                          capacity=self.config.reliability.queue_limit)
+        if fresh:
+            trace = current_trace()
+            if trace is not None:
+                trace.deferred = True
+                self.perf_pending[record["id"]] = (trace, stamp())
+            self.task_timing[record["id"]] = {"enqueued": time.perf_counter()}
+            self.supervisor.offer(record["id"])
+        return record
 
 
 def create_http_app(service):
+    locale_key = web.RequestKey("brain.locale", str) if hasattr(web, "RequestKey") else "locale"
+
     @web.middleware
     async def errors(request, handler):
         try:
             if urlsplit('http://' + request.host).hostname not in {'127.0.0.1', 'localhost', '::1'}:
                 raise ValueError('loopback_host_required')
             if request.method == "POST":
+                preferred = request.headers.get("Accept-Language", "").split(",", 1)[0]
+                if preferred.strip().lower().startswith("en"):
+                    request[locale_key] = "en-US"
                 if request.content_type != "application/json":
                     raise ValueError("application_json_required")
                 if request.headers.get("Origin") not in {None, service.gateway_url}:
                     raise ValueError("origin_not_allowed")
+                # Bound the entire upload, including a peer sending bytes
+                # forever. aiohttp caches this buffer for request.json().
+                try:
+                    await asyncio.wait_for(request.read(), service.config.reliability.request_timeout)
+                except TimeoutError:
+                    failure = replies.submit_error("request_timeout", request.get(locale_key, "zh-CN"), 408)
+                    response = web.json_response({"error": failure}, status=408)
+                    response.force_close()
+                    return response
             return await handler(request)
-        except (ValueError, ValidationError, LookupError) as exc:
-            text = str(exc)
-            code = text.split(":", 1)[0]
+        except Exception as exc:
+            if isinstance(exc, web.HTTPException) and not isinstance(exc, web.HTTPRequestEntityTooLarge):
+                raise
+            code = replies.exception_code(exc)
+            if isinstance(exc, web.HTTPRequestEntityTooLarge):
+                code = "invalid_request"
+            if isinstance(exc, RuntimeError) and str(exc) == "service_storage_unavailable":
+                code = "service_storage_unavailable"
             if code in {"task_not_found", "session_not_found", "artifact_not_found"}:
                 status = 404
+            elif code == "queue_full":
+                status = 429
+            elif code in {"service_storage_unavailable", "brain_internal_failure"}:
+                status = 503
+                replies.diagnose(service.output, 0, "http", exc)
             elif code in _UNSUPPORTED_CAPABILITIES or code == "robot_joint_inventory_missing":
                 status = 422
             elif code in {"task_busy", "idempotency_conflict", "session_browser_not_active",
@@ -2602,7 +2823,7 @@ def create_http_app(service):
                 status = 409
             else:
                 status = 400
-            payload = {"error": {"code": code, "message": text}}
+            payload = {"error": replies.submit_error(code, request.get(locale_key, "zh-CN"), status)}
             if code in _UNSUPPORTED_CAPABILITIES:
                 # A scene may be perfectly valid for display while the
                 # current Brain profile cannot plan or execute robot tasks.
@@ -2632,13 +2853,36 @@ def create_http_app(service):
     @timed("web.accept", component="brain.web")
     async def start(request):
         payload = await request.json()
+        if isinstance(payload, dict):
+            from ..response_language import turn_language
+            text = payload.get("command")
+            request[locale_key] = turn_language(text if isinstance(text, str) else "",
+                                                 payload.get("language", request.get(locale_key, "zh-CN")))
+        if isinstance(payload, dict) and isinstance(payload.get("sessionID"), str):
+            mode = service.tasks.binding(payload["sessionID"])["runtime_mode"]
+            if payload.get("runtime_mode") not in (None, mode):
+                raise ValueError("runtime_mode_requires_new_session")
+            if mode == "real":
+                from .protocol import PhotoTask
+                task = PhotoTask.model_validate(payload)
+                async with service.mutex:
+                    binding = service.tasks.binding(task.sessionID)
+                    if binding["browser"] != task.browserID:
+                        raise ValueError("session_browser_not_active")
+                    # submit() returns a matching receipt before its active
+                    # check. A different key still requires the active session.
+                    record = service.admit(task)
+                    return web.json_response(dict(taskID=record["id"], state=record["state"],
+                                                  terminal=record["terminal"], code=0))
+            if mode == "sim_vision" and payload.get("change_kind") == "platform_rebind":
+                raise ValueError("runtime_input_mismatch")
         if not isinstance(payload, dict) or not {"sessionID", "clientRequestID", "browserID", "sceneDigest"} <= payload.keys():
             raise ValueError("session_context_required: create/restore an explicit session first")
         value = StartTask.model_validate(payload)
         if value.change_kind == "platform_rebind":
             service.config.release_policy.deny_dynamic_platform()
         parsed = validate_web_scene(value.scene)
-        if not value.command.strip() or digest(value.scene) != value.sceneDigest:
+        if digest(value.scene) != value.sceneDigest:
             raise ValueError("task_scene_digest_or_command_invalid")
         if value.scene_id is not None and value.scene_id != parsed.scene_id:
             raise ValueError("task_scene_identity_invalid")
@@ -2651,10 +2895,8 @@ def create_http_app(service):
             # The worker repeats these checks against the live scene; this side-effect-free pass
             # prevents an invalid/empty scene from leaving the editor in agent_owned.
             binding = service.tasks.binding(value.sessionID)
-            if not binding["active"] or binding["browser"] != value.browserID:
+            if binding["browser"] != value.browserID:
                 raise ValueError("session_browser_not_active")
-            if binding["uncertain"]:
-                raise ValueError("session_reconciliation_required")
             # A committed request legitimately contains the pre-commit Scene
             # (including a first-turn empty Scene). Return its existing receipt
             # before checking that snapshot against the now-current Scene.
@@ -2663,56 +2905,59 @@ def create_http_app(service):
             if existing is not None:
                 return web.json_response({"taskID": existing["id"], "state": existing["state"],
                                           "terminal": existing["terminal"], "code": 0})
+            if not binding["active"]:
+                raise ValueError("session_browser_not_active")
+            if binding["uncertain"]:
+                raise ValueError("session_reconciliation_required")
             session = service._bind(value.sessionID)
             service.validate_scene(value.scene, session)
-            record, fresh = service.tasks.submit(value, turn_locale=getattr(service.config, "context_mode", "v2") in {"v3", "v3.1"})
-            if fresh:
-                service.tasks.update(record["id"], "已进入队列", terminal=False)
-                trace = current_trace()
-                if trace is not None:
-                    trace.deferred = True
-                    service.perf_pending[record["id"]] = (trace, stamp())
-                service.task_timing[record["id"]] = {"enqueued": time.perf_counter()}
-                await service.queue.put(record["id"])
-            current = service.tasks.get(record["id"])
-            return web.json_response({"taskID":record["id"],"state":current["state"],
-                                      "terminal":current["terminal"],"code":0})
+            record = service.admit(value)
+            return web.json_response({"taskID":record["id"],"state":record["state"],
+                                      "terminal":record["terminal"],"code":0})
 
     async def state(request):
-        record = service.tasks.get(task_id(request))
+        record = service.tasks.status(task_id(request))
         from ..response_language import state_text
-        return web.json_response({"taskID":record["id"], **state_text(record["state"], record["response_language"]), "state":record["state"],"terminal":record["terminal"],
-                                  "state_detail":service.progress.get(record["id"])})
+        return web.json_response({"taskID":record["id"], **state_text(record["state"], record["response_language"]), "state":record["state"],"terminal":bool(record["terminal"]),
+                                  "state_detail":progress_text(record, service.config.reliability)})
 
     async def failure(request):
         record = service.tasks.get(task_id(request))
         result = record["result"] or {}
         return web.json_response({"taskID":record["id"],"terminal":record["terminal"],
-            "failureReason":((result.get("error") or {}).get("message") or result.get("reply"))
+            "failureReason":replies.render(result, record["response_language"])["reply"]
                 if record["terminal"] and result.get("outcome") == "failed" else None})
 
     async def result(request):
         record = service.tasks.get(task_id(request))
         value = record["result"]
         if value:
-            value = dict(value)
+            value = {**service.runtime_info(record["session"]), **value}
             if "response_language" not in value:
                 from ..response_language import localize_public
-                localize_public(value, record["response_language"])
+                try:
+                    localize_public(value, record["response_language"])
+                except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+                    # A damaged optional step/translation cannot invalidate
+                    # an already published task or trigger a second action.
+                    replies.diagnose(service.output, record["id"], "legacy_locale", exc)
+                    value.pop("reply", None)
             # Auditable upgrade for the old worker: its HTTPStatusError at acquireSceneLease
             # occurs before all writes. A lost grant is still possible; Gateway must fence and
             # inspect its own lease before recovery. Never infer a commit outcome this way.
-            error = value.get("error") or {}
+            error = value.get("error") if isinstance(value.get("error"), dict) else {}
             if ("recovery_context" not in value and record["terminal"] and value.get("outcome") == "failed"
-                    and error.get("code", "").startswith(("Server error '503", "Client error '409"))
-                    and f"for url '{service.gateway_url}/acquireSceneLease'" in error.get("message", "")):
+                    and isinstance(error.get("code"), str) and isinstance(error.get("message"), str)
+                    and error["code"].startswith(("Server error '503", "Client error '409"))
+                    and f"for url '{service.gateway_url}/acquireSceneLease'" in error["message"]):
                 value["recovery_context"] = {"lease_state": "unknown", "write_attempted": False,
                                              "transactionID": None, "source": "legacy_acquire_failure"}
+            value = replies.render(value, record["response_language"])
             names = value.get("_artifact_paths", value.get("artifacts", {}))
             if isinstance(names, dict):
                 value["artifacts"] = [{"name": name, "url": f"/tasks/{record['id']}/artifacts/{quote(name)}"}
-                                      for name in names if name in {"scene_config", "scene_patch", "commands", "sequence_handoff", "query_result", "debug"}]
-        return web.json_response({**{k:v for k,v in value.items() if not k.startswith("_")},
+                                      for name in names if name in {"scene_config", "scene_patch", "commands", "sequence_handoff", "query_result", "debug", "preview", "manifest", "objects", "numbered", "placements", "rgb"}]
+        return web.json_response({**replies.public_view(value),
                                  "taskID":record['id'],"sessionID":record['session']} if value else
                                  {"taskID":record["id"],"state":record["state"],"terminal":record["terminal"],
                                   "executed":False}, status=200 if value else 202)
@@ -2724,7 +2969,7 @@ def create_http_app(service):
             if browser_id:
                 sessions = [s for s in sessions if s["browser"] == browser_id]
             for item in sessions:
-                if item["id"] in service.app.sessions:
+                if not service.supervisor.spec and item["id"] in service.app.sessions:
                     session = service.app.sessions[item["id"]]
                     item.update(service.mode_state(session))
                     item["session_phase"] = getattr(session, "session_phase", "setup")
@@ -2737,11 +2982,18 @@ def create_http_app(service):
                 else:
                     # Read the durable candidate/decision without adopting a
                     # scene or changing the currently active browser binding.
-                    checkpoint = service.app.store.load(item["id"])
+                    try:
+                        checkpoint = service.app.store.load(item["id"])
+                    except (ValueError, OSError) as exc:
+                        replies.diagnose(service.output, 0, "session_snapshot", exc)
+                        item.update(session_phase="reconciliation_required", checkpoint_available=False)
+                        continue
                     if checkpoint is not None:
                         item.update(service.mode_state(checkpoint))
                         item["session_phase"] = checkpoint.session_phase
                         item["camera_id"] = checkpoint.camera_id
+                        for name in ("robot_asset", "gripper_asset", "camera_asset", "execution_capability"):
+                            item[name] = getattr(checkpoint, name, None)
                     else:
                         item.update(robot_mode_lock=None, deployment_candidate=None,
                             first_robot_mode_turn_id=None, robot_setup_revision=0, prompt_route=None,
@@ -2769,6 +3021,7 @@ def create_http_app(service):
         scene = getattr(session, "scene", None)
         return web.json_response({
             "sessionID": item["id"], "browser_id": browser_id,
+            **service.runtime_info(item["id"]),
             "session_phase": getattr(session, "session_phase", "setup"),
             "lease": bool(getattr(session.platform, "lease", None)),
             "quarantine": bool(item["uncertain"]),
@@ -2792,7 +3045,7 @@ def create_http_app(service):
         record = service.tasks.get(task_id(request))
         value = record["result"] or {}
         name = request.match_info["name"]
-        if name not in {"scene_config","scene_patch","commands","sequence_handoff","query_result","debug"}:
+        if name not in {"scene_config","scene_patch","commands","sequence_handoff","query_result","debug","preview","manifest","objects","numbered","placements","rgb"}:
             raise ValueError("artifact_not_found")
         target = value.get("_artifact_paths",{}).get(name)
         if not target:
@@ -2825,15 +3078,39 @@ def create_http_app(service):
             return web.json_response({"taskID": record["id"], "files": bundle})
         if not path.is_file():
             raise ValueError("artifact_not_found")
-        return web.FileResponse(path, headers={"Content-Disposition":f'attachment; filename="{name}.json"'})
+        return web.FileResponse(path, headers={"Content-Disposition":f'attachment; filename="{name}{path.suffix}"'})
 
     async def health(request):
-        return web.json_response(await asyncio.to_thread(service.health))
+        try:
+            check = service.probes.start("health", service.health)
+            status = dict(await asyncio.wait_for(asyncio.wrap_future(check), timeout=2.4))
+        except Exception:
+            status = {"service": "degraded", "protocol": PROTOCOL_VERSION, "executed": False}
+        status["supervision"] = service.supervisor.health()
+        if (not status["supervision"]["workers"] or
+                status["supervision"]["storage"] != "ok"):
+            status["service"] = "degraded"
+        return web.json_response(status)
 
     async def brain_capabilities(request):
+        runtime = service.runtime_info(request.query.get("sessionID"))
+        runtime["quick_command_execution_enabled"] = bool(
+            runtime["runtime_mode"] != "real" and service.config.execution_enabled
+            and service.config.asset_library_root)
+        if runtime["operation_only"]:
+            from ..v4.catalog import TaskSkillCatalog
+            return web.json_response({
+                "protocol": PROTOCOL_VERSION, **runtime,
+                "runtime_modes": ["sim_truth", "sim_vision", "real"],
+                "planning_protocols": [TaskSkillCatalog.version],
+                "execution_protocols": [], "dual_execution_ready": False,
+                "capabilities": ["rgb_observation", "task_skill_preview", "placement_2d_preview"],
+            })
         return web.json_response({
             "protocol": PROTOCOL_VERSION,
+            "runtime_modes": ["sim_truth", "sim_vision", "real"],
             **service.planning_capabilities(),
+            **runtime,
             "ols_catalog_revision": service.app.pipeline.asset_catalog.revision if service.app.pipeline.asset_catalog else None,
             "switchable_assets": service.app.robot_assembly.catalog(
                 service.app.registered_profile_ids),
@@ -2879,10 +3156,23 @@ def create_http_app(service):
         return web.json_response({"object_ids": list(range(start, start + count)),
                                   "next_object_id": session.next_scene_object_id})
 
+    resolving = set()
+
     async def resolve_uncertain(request):
         payload = await request.json()
-        async with service.mutex:
+        if not isinstance(payload, dict) or not isinstance(payload.get("sessionID"), str):
+            raise ValueError("session_context_required")
+        sid = payload["sessionID"]
+        # The durable uncertain flag prevents new actions in this session.
+        # Do not hold the global admission lock across Gateway network I/O.
+        if sid in resolving:
+            return web.json_response({"state": "kept_locked", "sessionID": sid,
+                                      "reason": "recovery_in_progress"})
+        resolving.add(sid)
+        try:
             return await reconcile_session(payload)
+        finally:
+            resolving.discard(sid)
 
     async def reconcile_session(payload):
         browser_id = payload.get("browserID")
@@ -2893,7 +3183,7 @@ def create_http_app(service):
         resolution = payload.get("resolution", "resume")
         if transaction_id is not None and (not isinstance(transaction_id, str) or not transaction_id.strip()):
             raise ValueError("transaction_id_invalid")
-        if resolution not in {"resume", "new_session"}:
+        if not isinstance(resolution, str) or resolution not in {"resume", "new_session"}:
             raise ValueError("resolution_invalid")
         binding = service.tasks.binding(session_id)
         if binding["browser"] != browser_id or not binding["uncertain"]:
@@ -2916,46 +3206,77 @@ def create_http_app(service):
         record = service.tasks.get(identifier)
         result = record["result"] or {}
         pending = session.pending_execution_request
+        known_tx = (result.get("recovery_context") or {}).get("transactionID")
+        stored_tx = record.get("transaction_id")
+        if ((known_tx and stored_tx and stored_tx != known_tx)
+                or transaction_id is not None and transaction_id != (stored_tx or known_tx)):
+            return web.json_response({"state": "kept_locked", "sessionID": session_id,
+                                      "reason": "recovery_transaction_mismatch"})
+        transaction_id = stored_tx or known_tx
+        if (pending is None and (result.get("execution") or {}).get("effect") == "unknown"):
+            raise ValueError("control_reconciliation_required")
         if session.recovery_context is not None:
             raise ValueError("control_reconciliation_required")
         if pending is not None or session.execution_reconciliation is not None:
             from ..adapters.subprocess_execution import SubprocessExecutionAdapter
             runner = service.execution()
             ledger = session.execution_reconciliation or {}
-            recovery = result.get("recovery_context") or {}
+            recovery_context = result.get("recovery_context") or {}
             if not (pending and session.scene is not None and not session.pending_step_ledger
                     and ledger.get("control_started") is True
                     and pending == ledger.get("request_id") == (result.get("execution") or {}).get("request_id")
                     and ledger.get("input_scene_digest") == digest(session.scene)
                     and (session.pending_commands or {}).get("request_id") == pending
-                    and result.get("outcome") == "failed" and recovery.get("write_attempted") is False
-                    and not (transaction_id or recovery.get("transactionID"))
+                    and result.get("outcome") == "failed" and recovery_context.get("write_attempted") is False
+                    and not (transaction_id or recovery_context.get("transactionID"))
                     and isinstance(runner, SubprocessExecutionAdapter)
                     and runner.has_failed_simulation_snapshot(pending, ledger["input_scene_digest"])):
                 raise ValueError("control_reconciliation_required")
-        if transaction_id is None:
-            transaction_id = (result.get("recovery_context") or {}).get("transactionID")
         expected_scene = session.scene or service.validate_scene(record["payload"]["scene"], session)
+        initial_digest = digest(expected_scene)
+        limit = service.config.reliability.reconciliation_timeout
         # The gateway itself fences the old task and reads the live target session. Neither
         # a caller-supplied receipt nor a boolean assertion can authorize this transition.
         def verify():
-            with httpx.Client(timeout=25, trust_env=False) as client:
+            manager = recovery.interrupted_edit(service, session, record, expected_scene)
+            expected_digest = digest(manager.scene) if manager else initial_digest
+            with httpx.Client(timeout=limit, trust_env=False) as client:
                 response = client.post(service.gateway_url + "/resolveUncertain", json={
                     "sessionID": session_id, "browserID": browser_id, "taskID": identifier,
-                    "transactionID": transaction_id, "expected_digest": digest(expected_scene), "resolution": resolution})
+                    "transactionID": transaction_id, "expected_digest": expected_digest, "resolution": resolution})
                 response.raise_for_status()
-                return response.json()
+                return response.json(), manager
         try:
-            evidence = await asyncio.to_thread(verify)
-        except (httpx.HTTPError, ValueError):
+            future = service.probes.start("reconcile", verify, identity=(
+                session_id, identifier, transaction_id, initial_digest, resolution))
+            evidence, manager = await asyncio.wait_for(asyncio.wrap_future(future), timeout=limit)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+            replies.diagnose(service.output, identifier, "verify", exc)
             return web.json_response({"state": "kept_locked", "sessionID": session_id,
                                       "reason": "gateway_recovery_evidence_unavailable"})
-        if (evidence.get("state") != "resolved" or evidence.get("sessionID") != session_id
+        if not isinstance(evidence, dict):
+            evidence = {}
+        verified_scene = manager.scene if manager else expected_scene
+        expected_digest = digest(verified_scene)
+        identity_matches = all(
+            (name not in evidence and not transaction_id) or
+            (type(evidence.get(name)) is int and evidence[name] == getattr(verified_scene, name))
+            for name in ("scene_id", "scene_version", "scene_sub_version"))
+        if (not service.tasks.binding(session_id)["uncertain"]
+                or service.app.sessions.get(session_id) is not session
+                or evidence.get("state") != "resolved" or evidence.get("sessionID") != session_id
                 or evidence.get("browserID") != browser_id or evidence.get("taskID") != identifier
-                or evidence.get("sceneDigest") != digest(expected_scene) or not evidence.get("resolutionID")
+                or type(evidence.get("taskID")) is not int
+                or evidence.get("transactionID") != transaction_id
+                or not identity_matches
+                or evidence.get("sceneDigest") != expected_digest or digest(expected_scene) != initial_digest
+                or not isinstance(evidence.get("resolutionID"), str) or not evidence["resolutionID"].strip()
                 or resolution == "new_session" and evidence.get("retired") is not True):
             return web.json_response({"state": "kept_locked", "sessionID": session_id,
-                                      "reason": evidence.get("reason", "uncertain_evidence_invalid")})
+                                      "reason": replies.machine_code(evidence.get("reason"), "uncertain_evidence_invalid")})
+        if manager:
+            recovery.adopt_verified_edit(session, manager, identifier)
+            expected_scene = manager.scene
         if pending is not None:
             session.pending_execution_request = None
             session.pending_commands = None
@@ -2974,7 +3295,7 @@ def create_http_app(service):
         with service.tasks.lock, service.tasks.db:
             service.tasks.db.execute("UPDATE sessions SET uncertain=0 WHERE id=?", (session_id,))
             if resolution == "new_session":
-                service.tasks.db.execute("UPDATE sessions SET active=0 WHERE id=?", (session_id,))
+                service.tasks.db.execute("UPDATE sessions SET active=0,retired=1 WHERE id=?", (session_id,))
         return web.json_response({"state":"resolved","sessionID":None if resolution == "new_session" else session_id,
             "transactionID":transaction_id,"resolution":resolution,
             "scene_id":expected_scene.scene_id,"scene_version":expected_scene.scene_version,
@@ -2985,24 +3306,20 @@ def create_http_app(service):
     app.router.add_post("/resolveUncertain", resolve_uncertain)
 
     async def startup(app):
-        # Finish the first catalog walk before aiohttp accepts requests.  The Gateway's /health
-        # relay has a three-second deadline, while check_ols may read dozens of OLS assets.  Later
-        # TTL refreshes stay in the background, so a health probe never waits on the catalog.
-        if service.config.asset_library_root:
-            verdict = await asyncio.to_thread(service._asset_verdict)
-            service.assets_check = (time.monotonic(), verdict)
-        service.worker = asyncio.create_task(service.work())
+        # A stalled OLS must never prevent polling or recovery of existing tasks.
+        service.schedule_asset_refresh()
+        for identifier in service.tasks.queued():
+            service.supervisor.offer(identifier)
+        service.supervisor.start()
 
     async def cleanup(app):
-        # Do not cancel a thread while it may still commit a scene.
-        await service.queue.join()
-        service.worker.cancel()
-        try:
-            await service.worker
-        except asyncio.CancelledError:
-            pass
+        await service.supervisor.close()
+        if service.semantic_planner is not None:
+            service.semantic_planner.close()
         for session in service.app.sessions.values():
             session.platform.client.close()
+        service.probe_client.close()
+        service.catalog_client.close()
         service.tasks.close()
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)

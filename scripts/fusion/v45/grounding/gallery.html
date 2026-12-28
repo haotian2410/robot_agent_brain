@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V4.5 · 抓放指令与照片核对</title>
+<style>
+*{box-sizing:border-box}
+:root{font:15px/1.55 "PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;color:#142f3e;background:#f4f6f6;--line:#d4dfe2;--accent:#086855}
+body,h1,h2,p{margin:0} header{display:flex;justify-content:space-between;gap:1rem;align-items:center;background:#10364a;color:white;padding:15px 22px}
+h1{font-size:20px}header span{color:#c2dedb;font-size:13px}
+label{font-size:13px;color:#465e68}
+nav,.bar,.switch{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+nav{background:white;border-bottom:1px solid var(--line);padding:14px 20px}
+input,select,button{font:inherit;color:inherit;border:1px solid #c8d6da;background:white;border-radius:7px;padding:7px 11px}
+input[type=search]{min-width:185px;flex:1}button,select{cursor:pointer}
+button:hover,button:focus-visible{background:#e7f5f4}
+nav output{font-size:13px;min-width:85px}
+main{display:grid;grid-template-columns:minmax(245px,21vw) 1fr;height:calc(100dvh - 126px)}
+aside{overflow:auto;padding:10px;border-right:1px solid var(--line);background:white}
+aside button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #e6edef;border-radius:0;padding:12px 9px;overflow-wrap:anywhere}
+aside span{display:block;font-size:12px;color:#536e78;margin-bottom:3px}
+aside button[aria-current=true]{background:#dff2ed;border-left:4px solid var(--accent)}
+section{overflow:auto;padding:22px clamp(14px,2vw,32px) 80px}
+h2{font-size:23px;line-height:1.4;margin:11px 0}
+.bar{justify-content:space-between}
+.muted,.quiet{color:#526b77;font-size:13px}
+.switch{border-block:1px solid var(--line);padding:10px 0;margin:17px 0;gap:18px}
+.switch label{cursor:pointer;color:#203c4a}
+#pair{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+article{border:1px solid var(--line);border-radius:10px;background:white;overflow:hidden;min-width:0}
+.artbody{padding:14px 16px}
+b{font-weight:650}
+.photo{position:relative;background:#10232f}
+.photo img{width:100%;display:block}
+.photo svg{position:absolute;width:100%;height:100%;top:0;left:0;pointer-events:none}
+.badge{font-size:13px;background:#eef3f5;border-radius:5px;padding:3px 7px}
+.yes{color:#09654e;background:#dcf3e9}.no{color:#a03622;background:#ffede7}
+.legend{display:flex;gap:14px;font-size:12px;flex-wrap:wrap}
+.legend span:before{content:"";display:inline-block;width:13px;height:9px;border:2px solid currentColor;margin-right:5px}
+.legend .ref:before{border-style:dashed}
+.ref{color:#138848}.s{color:#b65800}.d{color:#0063a3}
+.details{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:11px 0;font-size:14px}
+.details span:nth-child(odd){color:#536e78}
+pre,code{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{background:#edf3f6;padding:12px;max-height:400px;overflow:auto}
+details{margin-top:11px} summary{font-size:13px;color:#0b625f;cursor:pointer}
+small {display:block;margin-top:15px;color:#536e78}
+@media(max-width:980px){main{height:auto;display:block}aside{max-height:230px;display:flex}aside button{min-width:195px}header{flex-wrap:wrap}}
+@media(max-width:680px){#pair{display:block}article{margin-bottom:15px}}
+</style>
+<header><h1>抓放指令与观测核对</h1><span>仿真 Brain　/　V4.5 第三轮　·　离线预览</span></header>
+<nav>
+<select id="span" aria-label="样本"></select><select id="mode" aria-label="模式"></select><select id="filter" aria-label="筛选"></select>
+<input id="q" type="search" placeholder="搜索编号、物名、指令或图名" aria-label="搜索"><button id="reset">重置</button><output id="count"></output>
+</nav>
+<main><aside id="list" aria-label="可选指令"></aside>
+<section id="detail">
+<div class="bar"><span class="muted" id="meta"></span><div><button id="prev">上一条</button> <button id="next">下一条</button></div></div>
+<h2 id="text"></h2><p id="goal"></p>
+<div class="switch">
+<label><input type="checkbox" id="ref" checked>评分目标</label>
+<label><input type="checkbox" id="bound" checked>模型选择</label>
+<label><input type="checkbox" id="every">全部检测框</label>
+<label><input type="checkbox" id="live">切换到独立入口结果</label>
+<div class="legend"><span class="ref">评分框</span><span class="s">源物</span><span class="d">参照物</span><span style="color:#8153bd">预期区域</span><span style="color:#c52563">放置点</span></div></div>
+<div id="pair"></div>
+<small>虚线框只给评分使用。实线标签显示当前观测编号，问号表示无法和评分框唯一匹配。请勿跨照片比较编号。<br>
+“参数”使用冻结的视觉证据。“入口”会独立调用局部感知或选点。每条耗时从已有全局对象表开始，不含下游控制。特殊放置的参数列保留首次成绩，入口列展示后补的区域回归，切换到入口结果可核对紫色区域和红点。所有案例均未下发。</small>
+</section></main>
+<script id="evidence" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const $=s=>document.getElementById(s);
+const {cases,images}=JSON.parse($("evidence").textContent);
+const el=(tag,txt,cls)=>{const e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e};
+const options=(id,label,list)=>{for(const entry of ["",...new Set(list)]){const o=el("option",entry||label);o.value=entry;$(id).append(o)}};
+options("span","全部批次",cases.map(x=>x.set));options("mode","全部模式",cases.map(x=>x.mode));
+options("filter","全部结果",["误收","新增正确","由对转错","退回","局部复核","需要选点","预览变化","入口误收","入口复核","区域命中"]);
+let visible=[],pos=0;
+function search(){
+  const cond=$("q").value.trim().toLowerCase();
+  visible=cases.filter(c=>(!$("span").value||c.set===$("span").value)&&(!$("mode").value||c.mode===$("mode").value)&&(!$("filter").value||c.flags.includes($("filter").value))&&[c.id,c.text,c.photo,c.source].join(" ").toLowerCase().includes(cond));
+  $("count").textContent=visible.length+" / "+cases.length;
+  $("list").replaceChildren();
+  $("detail").hidden=!visible.length;
+  if(!visible.length){$("list").append(el("p","没有匹配的记录。"));return}
+  for (const [i,c] of visible.entries()){
+    const b=el("button");b.append(el("span",c.id+"  ·  "+c.mode+"  ·  "+c.new.preview),el("div",c.text));
+    b.onclick=()=>select(i);$("list").append(b);
+  }
+  select(0);
+}
+function select(i){
+  if(!visible.length)return;
+  pos=(i+visible.length)%visible.length;
+  for (const [j,e] of [...$("list").children].entries()) e.setAttribute("aria-current",j===pos?"true":"false");
+  const active=$("list").children[pos];
+  if(active.scrollIntoView)active.scrollIntoView({block:"nearest",inline:"nearest"});
+  $("detail").scrollTop=0;
+  draw();
+}
+function vector(tag,attrs){
+  const e=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);return e;
+}
+function box(svg,o,color,label,truth=false){
+  const [x,y,r,b]=o.bbox_2d;
+  const attrs={x,y,width:r-x,height:b-y,fill:"none",stroke:color,"stroke-width":truth?2.6:2,"vector-effect":"non-scaling-stroke"};
+  if(truth)attrs["stroke-dasharray"]="7 5";
+  svg.append(vector("rect",attrs));
+  if(label){const tag=vector("text",{x:Math.min(x+2,901),y:Math.max(y-10,39),"font-size":37,"font-weight":700,fill:color,stroke:"#091d27","stroke-width":5,"paint-order":"stroke"});
+    tag.textContent=label;svg.append(tag)}
+}
+function draw(){
+ const c=visible[pos];
+ if(!c)return;
+ $("meta").textContent=[c.id,c.set,c.mode,c.source,c.photo].join("  /  ");
+ $("text").textContent=c.text;
+ $("goal").textContent=c.absent?"缺失物体为“"+c.absent+"”，应停止快速规划。":"评分预期　"+c.goal+"　"+c.targets.map(o=>"#"+o.id+" "+o.label).join("　");
+ $("pair").replaceChildren();
+ for(const [label,s] of [["上一版",c.old],["本轮",c.new]]){
+   const panel=el("article"), top=el("div",null,"bar artbody");
+   const live=$("live").checked;
+   let success=live?s.decision:s.good;
+   let decision=live?s.preview:s.score;
+   const badge=el("span",decision,"badge "+((decision=="拦截"||success)?"yes":decision.includes("误收")?"no":""));
+   top.append(el("b",label),badge);panel.append(top);
+   const frame=el("div",null,"photo"),pic=el("img");pic.src=images[c.image];pic.alt=c.text;
+   const svg=vector("svg",{viewBox:"0 0 1000 1000",preserveAspectRatio:"none"});
+   const args=(live?s.entry_args:s.args)||{};
+   if($("every").checked)for(const o of s.objects)box(svg,o,"#c1ccd4",String(o.id));
+   if($("bound").checked)for(const o of s.objects){
+     if(o.id===args.s)box(svg,o,"#ffa53c","#"+o.id);
+     if(o.id===args.d)box(svg,o,"#39cdff","#"+o.id);
+   }
+   if($("ref").checked)for(const o of c.targets)box(svg,o,"#6df49d","",true);
+   if(live&&c.region&&$("ref").checked)box(svg,{bbox_2d:c.region},"#cc93ff","",true);
+   if(live&&s.point&&s.point.point_xy){const [cx,cy]=s.point.point_xy;svg.append(vector("circle",{cx,cy,r:14,fill:"#f5286b",stroke:"white","stroke-width":3}))}
+   frame.append(pic,svg);panel.append(frame);
+   const meta=el("div",null,"artbody");
+   const fields=el("div",null,"details");
+   for(const [k,v] of [["参数判断",s.score],["观测编号",s.model],["完整入口",s.preview+"　"+s.entry],["回退原因",s.detail||"—"],["入口耗时",s.ms==null?"未测":s.ms+" ms"],["局部复核",s.roi||"未触发"]]){
+     fields.append(el("span",k),el("span",v));
+   }
+   if(c.region&&s.hit!=null){
+      fields.append(el("span",label==="本轮"?"区域修正复测":"原版区域复测"),el("span",s.hit?"参数正确且点位命中":!s.decision?"未得到正确预览":"点位在目标区域外"));
+   }
+   if(s.decision!=null)fields.append(el("span","入口复核"),el("span",s.reviewed?"调用局部感知":"未调用"));
+   meta.append(fields);
+   for(const [k,v] of [["目标物和观测表",s.objects],["分类、解析与视觉证据",s.raw]]){
+     const d=el("details");d.append(el("summary",k),el("pre",JSON.stringify(v,null,2)));meta.append(d);
+   }
+   panel.append(meta);$("pair").append(panel);
+ }
+}
+for(const id of ["span","mode","filter"])$(id).onchange=search;
+$("q").oninput=search;
+for(const id of ["ref","bound","every","live"])$(id).onchange=draw;
+$("prev").onclick=()=>select(pos-1);$("next").onclick=()=>select(pos+1);
+$("reset").onclick=()=>{for(const id of ["span","mode","filter","q"])$(id).value="";search()};
+document.addEventListener("keydown",e=>{if(["INPUT","SELECT"].includes(e.target.tagName))return;if(e.key==="ArrowRight")select(pos+1);if(e.key==="ArrowLeft")select(pos-1)});
+search();
+</script></html>

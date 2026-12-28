@@ -74,6 +74,7 @@ def task_understanding_v3_wire_schema(*, layout_evidence=None):
 class TaskUnderstandingRequest(BaseModel):
     # Used only by the local decoder after language extraction. Never a
     # prompt field, scene ID, wire parameter or source of binding authority.
+    _v4: dict | None = PrivateAttr(default=None)
     _bound_subject_kind: str | None = PrivateAttr(default=None)
     model_config = ConfigDict(extra="forbid")
     instruction: str = Field(min_length=1)

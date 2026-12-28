@@ -3,7 +3,7 @@ import hashlib
 from urllib.parse import urlsplit
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..contracts.scene import SceneConfig, SceneDocument, parse_scene_document
 from ..scene.component_access import SceneIndex
 
@@ -29,9 +29,29 @@ def loopback_url(url):
     return url.rstrip("/")
 
 
+RuntimeMode = Literal["sim_truth", "sim_vision", "real"]
+
+
 class StartTask(BaseModel):
+    runtime_mode: RuntimeMode | None = None
     model_config = ConfigDict(extra="forbid")
-    command: str = Field(min_length=1, max_length=20000)
+    command: str = Field(max_length=20000)
+    quickCommandIds: list[str] | None = Field(default=None, min_length=1, max_length=20, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def check_command(self):
+        if "quickCommandIds" not in self.model_fields_set:
+            if not self.command.strip():
+                raise ValueError("command_required")
+            return self
+        import re
+        ids = self.quickCommandIds
+        if (not ids or len(set(ids)) != len(ids)
+                or not all(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", item) for item in ids)):
+            raise ValueError("invalid_quick_command_ids")
+        if self.command != "" or self.change_kind != "scene_edit" or self.runtime_mode == "real":
+            raise ValueError("quick_command_input_conflict")
+        return self
     # The store distinguishes explicit locale from an omitted legacy field via model_fields_set.
     language: Literal["zh-CN", "en-US"] = "en-US"
     scene: dict | SceneConfig
@@ -49,7 +69,28 @@ class StartTask(BaseModel):
     new_task: bool = False
 
 
+class PhotoTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sessionID: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    browserID: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    clientRequestID: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    runtime_mode: Literal["real"] | None = None
+    command: str = Field(min_length=1, max_length=20000)
+    language: Literal["zh-CN", "en-US"] = "en-US"
+    image_base64: str = Field(min_length=1)
+    camera_id: int = Field(ge=0)
+    arms: Literal[1, 2] = 1
+    new_task: bool = False
+
+    @model_validator(mode="after")
+    def nonempty_turn(self):
+        if not self.command.strip() or not self.image_base64.strip():
+            raise ValueError("command_and_image_required")
+        return self
+
+
 class SessionRequest(BaseModel):
+    runtime_mode: RuntimeMode | None = None
     model_config = ConfigDict(extra="forbid")
     browserID: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     sessionID: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,80}$")

@@ -3,6 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 from .spatial import (PLACEMENT_TARGET_KINDS, SpatialRelation, TabletopRegion)
 from .scene import SceneId
 from .measured_length import MeasuredLength, PlacementOffset
@@ -80,6 +81,7 @@ class PlacementTarget(StrictModel):
 
 
 class TaskEntity(StrictModel):
+    view_index: SkipJsonSchema[int | None] = Field(default=None, exclude_if=lambda v: v is None, ge=0)
     entity_id: str = Field(pattern=r"^[\w-]+$")
     semantic_name: str = Field(default="")
     category: str = Field(min_length=1)
@@ -97,7 +99,15 @@ class TaskEntity(StrictModel):
     exclude_scene_object_ids: list[SceneId] = Field(default_factory=list)
 
 
+class VisualTarget(StrictModel):
+    group_id: str = Field(min_length=1,max_length=80)
+    description: str = Field(min_length=1)
+    layer: int | None = Field(default=None,ge=1)
+
+
 class Operation(StrictModel):
+    visual_target: SkipJsonSchema[VisualTarget | None] = Field(default=None, exclude_if=lambda v: v is None)
+    mechanism_layer: SkipJsonSchema[int | None] = Field(default=None, exclude_if=lambda v: v is None, ge=1)
     operation_id: str = Field(pattern=r"^op-[\w-]+$")
     task_type: TaskType
     source: str | None = None

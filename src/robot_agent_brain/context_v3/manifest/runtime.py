@@ -154,6 +154,10 @@ class Run:
         if not 0 <= pos < len(self.segments):
             raise ValueError("context_step_identity_invalid")
         self.current = s = self.segments[pos]
+        from ...semantic_context import ACTIVE
+        frame = ACTIVE.get()
+        if frame is not None:
+            frame.begin_segment(s, len(self.segments))
         ctx = session.fusion_context
         for k in (
             "awaiting_selection",

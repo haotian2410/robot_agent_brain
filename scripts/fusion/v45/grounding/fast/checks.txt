@@ -1,0 +1,24 @@
+E001|12 15|6 3|left|1|苹果请放在饮料罐的左边
+E001|15 3|3 11|right|2|请用右手，将罐子放到碗的右方
+E001|12 3|6 11|inside|1|帮忙把红色的苹果放到碗中
+E001|15 12|3 6|behind|1|Put the can behind the red apple, please.
+E002|16 9|9 3|inside|1|请把右侧的调料瓶放到托盘中
+E002|3 16|6 9|behind|2|用右手把左边那瓶放到右边那瓶后面
+E002|3 9|6 3|front|1|Move the leftmost bottle in front of the tray.
+E003|6 8|10 4|left|1|请把餐叉摆到黄色杯子左侧
+E003|8 13|4 3|inside|2|右手，把杯子放入篮子吧
+E003|2 5|9 13|on|1|左侧的盘子叠到另一只盘子上
+E005|10 9|6 2|inside|1|把苹果收到打开的抽屉里面
+E006|4 8|4 9|inside|1|把叉子拿起来放入杯子
+E006|13 4|5 4|behind|2|Set the banana behind the fork with the right hand.
+E006|13 8|5 9|front|1|麻烦，香蕉放在水杯前方
+E028|10 12|6 3|left|1|用机械臂把红色的积木搁在绿色积木左侧
+E028|3 10|8 6|on|1|将黄色积木拿起叠到红色积木上
+E028|12 3|3 8|right|1|Set the green block to the right of the yellow block.
+E041|15 10|6 8|near|1|把杯子放水瓶附近就好
+E041|10 15|8 6|right|2|请用右手，把瓶子摆到杯子右侧
+E044|11 12|6 9|behind|1|给我把香蕉挪到西兰花后面吧
+E045|19 2|3 7|left|1|请把左侧的笔放在另一支笔的左边
+E045|2 19|7 3|front|1|Put the right pen in front of the other one.
+S037/V039|10 42|12 11|right|2|用右臂把勺子摆在碗的右边
+S009/P047|51 35|15 16|behind|1|左侧的杯子放到右侧那个杯子后面吧

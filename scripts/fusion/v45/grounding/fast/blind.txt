@@ -1,0 +1,49 @@
+# Sealed independent checks for the second verification run. No planner reads this file.
+E001|sequence|苹果放到罐头右边，拿起碗
+E003|sequence|拿起叉子。将水杯放进篮筐。
+E001|sequence|把碗放在苹果后方，准备拿饮料罐
+E002|sequence|取出左边的瓶子摆在右边的瓶子后方，转一下托盘
+E045|sequence|两支笔互换位置，拿起桌上左边那支
+E028|sequence|让绿积木在黄积木后，红积木在绿积木前
+E006|sequence|把叉子放进杯里顺手把香蕉拿走
+E044|sequence|将抽屉拉开把西兰花放进去
+E041|sequence|将杯子放在水瓶旁边，把水瓶盖拧开
+E001|sequence|把苹果放到碗左侧之后握住罐子
+E002|sequence|Set the tray down, lift the left bottle.
+E041|sequence|Put the bottle behind the cup. Pick it up.
+E003|sequence|Place the cup inside the basket, lift the fork.
+E005|sequence|Slide the drawer open; put the apple inside.
+E003|multiple|把所有能看到的盘子挪到篮子右边
+E002|multiple|左边和右边的瓶子一起放到托盘里
+E028|multiple|除了绿积木以外其余的叠到绿色积木上
+E003|multiple|把水杯、叉子放在筐后面
+E028|multiple|把红积木黄积木一起放到绿色积木上
+E006|multiple|将香蕉及叉子放到杯子的前面
+E002|multiple|Put the bottles from both sides on the tray.
+E045|multiple|Leave each pen beside the block.
+E006|negation|别把香蕉放到杯子后边，先保留原位
+E002|negation|我没有让你把左边的瓶子放入托盘
+E003|negation|把杯子放在叉子前面这个指令取消
+E041|negation|Do not place the cup next to the water bottle.
+E003|conditional|等我喊开始的时候把杯子放进篮子内
+E028|conditional|要是黄色积木没动就把绿色积木放它后面
+E001|conditional|碗里没东西的话把苹果放到里面
+E006|conditional|Once I confirm, place the fruit in the cup.
+E005|query|把苹果放进去是否得先开抽屉
+E003|query|如果把叉子放到篮子旁，水杯会挡路吗
+E041|query|Which hand could put the cup by the bottle?
+E003|mix|将水杯染红放在篮子左边
+E005|mix|给我加个香蕉顺手放进抽屉
+E028|mix|把绿块挪到红块前面，同时汇报积木总数
+E001|mix|Put the apple in the bowl, tell me its color.
+E002|edit|修改场景中托盘的位置到左边那瓶旁边
+E001|edit|不要动机械臂，直接把碗平移到苹果后面
+E041|edit|In the editor, put the cup on the right of the bottle.
+E003|layout|给每个盘子留点间距，排在篮子前方
+E045|layout|把所有的笔放到积木的四周排一个圆
+E041|revision|不对，刚才那只杯子应该放在瓶子后方
+E028|revision|还是把之前那块放在黄积木上方吧
+E002|revision|Put that one on the tray like last time.
+E044|mechanism|将桌面上的香蕉收进抽屉里去
+E044|mechanism|把西兰花收到没拉开的抽屉里
+E044|mechanism|Please put the banana inside the drawer.

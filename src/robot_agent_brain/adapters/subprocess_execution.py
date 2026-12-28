@@ -246,6 +246,11 @@ class SubprocessExecutionAdapter:
             ws, commands_path, _ = workspace.build(
                 self.workspace_root, scene_document=header, task=task, asset_root=self.asset_root,
                 request_id=commands.request_id)
+            if self.backend == "mujoco" and self.asset_root:
+                from .mujoco_textures import texture_view
+                view = texture_view(self.asset_root, header, ws.root)
+                if view is not None:
+                    ws.write_catalog(view)
             name_mapping = [{"object_id": original["object_id_in_scene"],
                              "original_name": original["object_name_in_scene"],
                              "source_name": original["object_name_in_scene"],

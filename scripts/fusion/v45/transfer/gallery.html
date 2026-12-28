@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;script-src 'unsafe-inline';style-src 'unsafe-inline'">
+<title>普通抓放 · 100 条指令的三模式核对</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182c3b;background:#f4f7f9;font:15px/1.6 system-ui,sans-serif}
+header{background:#102f44;color:white;padding:24px max(4vw,20px)}
+header>p{color:#c3d6e2;margin:6px 0 0}main,nav{width:min(1520px,92vw);margin:auto}
+h1,h2,h3{line-height:1.4;margin:0}h1{font-size:24px}h2{font-size:22px}h3{font-size:18px}h4{margin:10px 0 3px}
+nav{display:flex;flex-wrap:wrap;gap:8px;padding:16px 0 8px}
+select,input,button{border-radius:7px;background:white;border:1px solid #bdced8;font:inherit;min-height:42px;padding:5px 10px;color:#17364f;min-width:0}
+select,button,summary{cursor:pointer}button:hover,button:focus-visible{background:#dfeef4}button:disabled{cursor:default;color:#a6bac2}
+#cases{flex:1;min-width:240px}#search{width:170px}#count{align-self:center;color:#53626c}
+main{padding:14px 0 42px}section{background:white;padding:20px;margin:16px 0 20px;border-radius:10px;border:1px solid #d5e0e6}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
+.line{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 18px}.sub,small{color:#566b77;font-size:14px}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px;text-align:left}
+td,th{padding:7px;border-bottom:1px solid #e3eaef;vertical-align:top;overflow-wrap:anywhere}th{font-weight:500;background:#f2f6fa}
+td:first-child{white-space:nowrap;color:#154466}figure{margin:12px 0 2px}img{display:block;width:100%;object-fit:contain;background:#eff3f5;max-height:310px;cursor:zoom-in;border-radius:6px}
+b{font-weight:650}.ok{color:#006851}.wrong{color:#b02d2f}.hold{color:#895213}
+pre{white-space:pre-wrap;font-size:13px;overflow-wrap:anywhere;background:#f1f4f6;padding:12px;border-radius:8px}
+details{padding:6px 0}summary{color:#135575}dialog{border:0;padding:12px;border-radius:8px;max-width:96vw}
+dialog img{max-height:87vh;cursor:zoom-out}dialog::backdrop{background:rgba(0,16,29,.8)}a{color:#075989}
+#note{margin-top:6px}#note a{margin-right:14px;white-space:nowrap}article{min-width:0}
+@media(max-width:930px){.grid{grid-template-columns:1fr}section{padding:12px}h1,h2{font-size:19px}nav>*{flex-grow:1}#cases{width:100%}.scroll{overflow:auto}.scroll table{min-width:630px}}
+</style>
+<header><h1>普通抓放的三模式核对</h1><p>100 条指令 · 300 组逐轮对照　｜　每个编号只在对应图表中有效。以下均为离线预览，没有执行机器人动作。</p></header>
+<nav aria-label="筛选与浏览">
+<input id="search" aria-label="按编号或原句搜索" placeholder="输入编号或原句">
+<select id="filter" aria-label="筛选范围">
+<option value="all">全部指令</option><option value="miss">原版纯仿真未受理</option>
+<option value="error">曾有参数误收</option><option value="recover">视觉模式找回</option><option value="hold">第二轮仍有回退</option><option value="lost">曾正确后回退</option><option value="point">第二轮选点失败</option>
+</select><select id="cases" aria-label="指令列表"></select><button id="prev">上一条</button><button id="next">下一条</button><span id="count"></span>
+</nav>
+<main><h2 id="title"></h2><div id="note" class="sub"></div><div id="detail"></div></main>
+<dialog id="zoom"><img alt="放大查看照片"><button>关闭</button></dialog>
+<script type="application/json" id="data">{{EVIDENCE}}</script>
+<script>
+"use strict";
+const {cases,assets,inventory}=JSON.parse(document.getElementById('data').textContent);
+const $=id=>document.getElementById(id);
+const el=(tag,parent,txt,cl)=>{const node=document.createElement(tag);if(txt!=null)node.textContent=txt;if(cl)node.className=cl;parent.append(node);return node};
+function picture(parent,key,caption){
+ const box=el("figure",parent);const img=el("img",box);img.src=assets[key];img.alt=caption;img.tabIndex=0;
+ img.onclick=()=>{$("zoom").querySelector("img").src=img.src;$("zoom").showModal()};
+ img.onkeydown=e=>{if(e.key==="Enter")img.click()};el("figcaption",box,caption,"sub");
+}
+$("zoom").onclick=()=>$("zoom").close();
+function table(parent,cols){const table=el("table",parent);const row=el("tr",el("thead",table));for(const k of cols)el("th",row,k);return el("tbody",table)}
+function addrow(body,values){const row=el("tr",body);for(const value of values)el("td",row,value||"—");return row}
+function info(parent,label,data){const d=el("details",parent);el("summary",d,label);el("pre",d,JSON.stringify(data,null,2))}
+function objects(parent,list){
+ const body=table(parent,["编号","物名","类别","颜色与开合","别名"]);
+ for(const x of list)addrow(body,[x.id,x.label,x.kind,[x.color,x.open_state].filter(Boolean).join(" · "),[x.aliases||[]].flat().join("、")]);
+ info(parent,"查看原始对象和包围框",list);
+}
+function section(m){
+ const pane=el("section",$("detail"));const header=el("div",pane,null,"line");const truth=m.mode==="sim_truth";
+ el("h3",header,m.name);el("span",header,"预期标注　"+m.expected);
+ el("span",header,"图像指纹　"+m.photo.slice(0,12),"sub");
+ const tbl=table(el("div",pane,null,"scroll"),["版本","首次判断","观测编号与参数","对应标注编号","预览","判断依据"]);
+ for(const s of m.stages){const tr=addrow(tbl,[s.title,s.decision,s.args,s.mapped,s.preview,s.why]);tr.cells[1].className=s.status;if(s.point_ok===false)tr.cells[4].className="wrong"}
+ const area=el("div",pane,null,"grid");let first=el("article",area);
+ if(truth){
+  picture(first,m.photo,"同帧截图，纯仿真直接读取场景对象表");objects(el("article",area),m.objects);
+  el("p",el("article",area),"参数按搬运物、放置关系、参照物、手臂排列。arm1 是第一臂，arm2 是第二臂。预期未写手臂表示用户没有指定。点图片可放大。","sub");
+ }else{
+  picture(first,m.photo,"原始画面 · 标注只用于事后评分");objects(first,m.objects);
+  for(const [j,shot] of inventory[m.photo].entries()){
+   const a=el("article",area);picture(a,shot.picture,j===0?"原版和第一轮共用的视觉表":"第二轮重新识别的视觉表");objects(a,shot.objects);
+  }
+ }
+ const extra=el("div",pane,null,"grid");for(const t of m.stages){const a=el("article",extra);info(a,t.title+"的分类与绑定记录",t.raw);
+ if(t.result)picture(a,t.result,t.title+"选点结果");if(t.placement)info(a,"查看方向或候选点记录",t.placement)}
+}
+const checks={
+ all:()=>true,miss:ms=>ms[0].stages[0].status!=="ok",
+ error:ms=>ms.some(m=>m.stages.some(t=>t.status==="wrong")),
+ recover:ms=>ms.slice(1).some(m=>m.stages[0].status!=="ok"&&m.stages[2].status==="ok"),
+ hold:ms=>ms.some(m=>m.stages[2].status==="hold"),
+ lost:ms=>ms.some(m=>m.stages[0].status==="ok"&&m.stages[2].status!=="ok"),
+ point:ms=>ms.some(m=>m.stages[2].point_ok===false)
+};
+let filtered=[];
+function render(){
+ const at=$("cases").selectedIndex; const c=filtered[at];
+ $("prev").disabled=at<1;$("next").disabled=at<0||at>=filtered.length-1;
+ $("count").textContent=(at+1)+" / "+filtered.length;$("note").replaceChildren();$("detail").replaceChildren();
+ if(!c){$("title").textContent="没有符合条件的指令";return}
+ $("title").textContent=c.id+"　"+c.text;
+ for(const m of c.modes){const l=el("a",$("note"),m.name+" · "+m.stages[2].decision);l.href="#"+m.mode;section(m);$("detail").lastChild.id=m.mode}
+}
+function filter(prefer){
+ const term=$("search").value.trim().toLowerCase();
+ filtered=cases.filter(c=>checks[$("filter").value](c.modes)&&(c.id+" "+c.text).toLowerCase().includes(term));
+ $("cases").replaceChildren(...filtered.map(c=>new Option(c.id+"　"+c.text,c.id)));
+ if(filtered.some(c=>c.id===prefer))$("cases").value=prefer;
+ render();
+}
+$("search").oninput=$("filter").onchange=()=>filter($("cases").value);
+$("prev").onclick=()=>{$("cases").selectedIndex--;render()};$("next").onclick=()=>{$("cases").selectedIndex++;render()};
+$("cases").onchange=render;filter("E006");
+</script>
+</html>

@@ -4,6 +4,7 @@ import uuid
 import json
 import re
 import traceback
+from .v4.truth import scene_arm_count
 from .planning.scene_arm_tasks import dual_bindings
 from pathlib import Path
 from pydantic import ValidationError
@@ -92,7 +93,11 @@ class BrainApplication:
         category_aliases = getattr(getattr(self.assets, "metadata", None), "category_aliases", {})
         scene_reference_catalog = self.config.load_scene_reference_catalog()
         layout_interiors = SceneLayoutGeometryRegistry.from_path(self.config.scene_layout_interiors)
-        editor = SceneEditor(self.assets, SceneLayoutPolicy(clearance_ratio=self.config.scene_layout_clearance_ratio,
+        editor_type = SceneEditor
+        if self.config.semantic_bundle:
+            from .semantic_planning.geometry import SemanticEditor
+            editor_type = SemanticEditor
+        editor = editor_type(self.assets, SceneLayoutPolicy(clearance_ratio=self.config.scene_layout_clearance_ratio,
                                                             grid_size=self.config.scene_layout_grid_size), seed=self.config.seed,
                              aliases=aliases, category_aliases=category_aliases,
                              default_scene_edit_assets=self.config.default_scene_edit_assets,
@@ -119,6 +124,17 @@ class BrainApplication:
                                       layout_fonts=self.config.layout_fonts,
                                       control_skill_contract=contract_snapshot,
                                       cooperation_facts_path=config.cooperation_facts_path)
+        self.pipeline.v4_variant = (self.config.truth_variant
+            if self.config.context_mode == "v3.1" and self.config.robot_planner == "v4" else None)
+        if self.pipeline.v4_variant and getattr(provider, "fusion_router", None) is not None:
+            provider.fusion_router.robot_layouts = True
+            if self.config.light_weights or self.config.light_visual_weights:
+                from .v4.light import LightPlanner
+                provider.light = LightPlanner(self.config, provider.fusion_router)
+            if self.config.direct_router_weights and self.config.context_mode == "v3.1":
+                provider.fusion_router.enable_direct(
+                    self.config.direct_router_weights, margin=self.config.direct_router_margin,
+                    domain_margin=self.config.direct_router_domain_margin)
         bootstrap = self.config.bootstrap_settings()
         self.bootstrapper = SceneBootstrapper(self.assets, self.defaults, robot=self.config.robot, seed=self.config.seed,
             layout_policy=editor.layout,
@@ -544,6 +560,9 @@ class BrainApplication:
             return PublicationStore(self.store.directory(session_id)).read(request_id)
 
     def _save_session(self, session_id):
+        from .reliability import current, AttemptExpired
+        if current() is not None and current().expired:
+            raise AttemptExpired("attempt_expired")
         self.revisions[session_id] = self.store.save(session_id, self.sessions[session_id],
             revision=self.revisions.get(session_id, 0) + 1, config_fingerprint=self.config_fingerprint)
 
@@ -662,7 +681,15 @@ class BrainApplication:
         # live provider holds a process-wide raw response that must not outlive
         # the turn that produced it.
         if hasattr(self.provider, "begin_turn"):
-            self.provider.begin_turn(request_id)
+            if (prepared_turn is not None
+                    and prepared_turn is (getattr(session, "fusion_context", None) or {}).get("direct_turn")
+                    and getattr(self.provider, "fusion_task_id", None) is not None
+                    and self.provider.fusion_task_id == getattr(session, "active_task_owner", None)):
+                # The single U call ran under this very same web task before
+                # leasing. Keep its raw response for the child audit artifact.
+                self.provider.turn_id = request_id
+            else:
+                self.provider.begin_turn(request_id)
         understanding_calls = 0
         self.pipeline.skill_planner.last_trace = None
         pending_import = None
@@ -705,7 +732,7 @@ class BrainApplication:
                            if getattr(cd.current,"step_units",None) else {})} if cd else
                            {"predecessor": predecessor} if fusion and predecessor and not pending_import else {}),
                         original_context=session.original_understanding_context() if include_original else None,
-                        mode_context=None if fusion else session.mode_context())
+                        mode_context=session.mode_context() if not fusion or (getattr(self.pipeline, "v4_variant", None) and expected_turn_kind == "robot_task") else None)
                 else:
                     from .contracts.turn import BrainTurn
                     turn = BrainTurn.model_validate(prepared_turn.model_dump(mode="json"))
@@ -731,6 +758,9 @@ class BrainApplication:
                     (getattr(session, "fusion_context", None) or {}).get("revision_action") == "grasp_only"):
                 from .models.failure_context import hold_only_turn
                 turn = hold_only_turn(turn)
+            if turn.task_intent and self.config.semantic_bundle and turn.status == "accepted":
+                from .semantic_planning.points import regional_targets
+                regional_targets(turn.task_intent, instruction)
             report.turn_kind, report.turn_status = turn.turn_kind, turn.status
             if turn.status != "accepted":
                 if pending_import is not None:
@@ -740,6 +770,24 @@ class BrainApplication:
                 report.clarification_question = turn.clarification_question
                 report.reply = (turn.clarification_question or "需要澄清任务。") \
                     if turn.status == "clarification_required" else (turn.clarification_question or "不支持该任务。")
+            elif turn.task_intent and any(op.visual_target for op in turn.task_intent.operations):
+                from .v4.runtime import visual_segment
+                if not (self.config.light_weights or self.config.semantic_bundle) or session.scene is None:
+                    raise ValueError("visual_preview_only")
+                report.preview = visual_segment(self, session, turn, request_id)
+                report.delivery_status = "preview_exported"
+                report.run_status = "success"
+                report.execution_capability = "unsupported"
+                report.reply = "已保存整段任务及二维放置候选，未下发执行。"
+            elif (getattr(self.pipeline, "v4_variant", None) and turn.task_intent and session.scene is not None
+                  and scene_arm_count(session.scene) == 1
+                  and any(op.task_type == "pour_water" for op in turn.task_intent.operations)):
+                from .v4.compiler import preview_single_pour
+                report.preview = preview_single_pour(self.pipeline, session, turn, session.scene, request_id)
+                report.delivery_status = "preview_exported"
+                report.run_status = "success"
+                report.execution_capability = "unsupported"
+                report.reply = "已生成单臂倾倒计划，当前控制接口不支持执行，整段未下发。"
             else:
                 # A locked single-arm session can report the mode mismatch
                 # even when its deployment has no dual-arm capability contract.
@@ -1174,6 +1222,7 @@ class BrainApplication:
             "checkpoint_revision": self.revisions.get(session_id, 0) + 1}
         if "plan_binding" in record:
             publication_record["plan_binding"] = record["plan_binding"]
+        checkpointed = False
         try:
             publication.write(publication_record)
             # Save the confirmed scene before freezing/publishing derived files.
@@ -1184,6 +1233,7 @@ class BrainApplication:
             self._save_session(session_id)
             publication_record["snapshot_id"] = session.original_scene_manifest.snapshot_id if session.original_scene_manifest else None
             publication.write(publication_record)
+            checkpointed = True
             published = self.writer.publish(report, scene=session.scene, result=result,
                                             request_record=redact(record, secret), debug=redact(debug, secret))
             publication_record["publication_status"] = "published"
@@ -1196,9 +1246,27 @@ class BrainApplication:
                 publication.write(publication_record)
             except Exception:
                 report.assumptions.append("publication_status_not_durable: storage unavailable; inspect external platform before retry")
+            # The web task owns the result. Once the checked session is durable,
+            # a missing *copy* of a committed edit or a reply cannot undo it.
+            # A command or preview file IS the deliverable. Fail closed if it
+            # was not published, or if the checkpoint itself was not saved.
+            from .reliability import current
+            attempt = current()
+            if (attempt and checkpointed
+                    and not report.preview and getattr(result, "commands", None) is None
+                    and (report.delivery_status in {"answered", "session_controlled"}
+                         or (report.delivery_status == "scene_updated"
+                             and report.scene_commit_status == "committed")
+                         or report.error)):
+                report.artifacts = {}
+                report.metrics["publication_warning"] = "artifact_write_failed"
+                attempt.events.append({"component": "publication", "action": "warning",
+                                       "reason": type(exc).__name__})
+                return report
             report.run_status = "failed"
             report.delivery_status = "none"
             report.artifacts = {}
+            report.preview = None
             report.error = BrainIssue(code="artifact_write_failed", stage="publication", message=str(exc))
             report.reply = "产物保存失败；场景提交状态：" + report.scene_commit_status
             report.assumptions.append("query_commit: get_publication_status(session_id, request_id); do not replay robot commands")

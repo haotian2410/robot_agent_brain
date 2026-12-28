@@ -117,15 +117,17 @@ def _pending_view(memory):
     return []
 
 
-def _blocked(chain, limit):
+def _blocked(chain, limit, *, continuous=False):
     if not chain:
         return None
     if any(row.confirmed_effects for row in incomplete(chain)):
         return "execution_partial_requires_new_task"
-    if chain.state.value == "exhausted" or len(chain.failed_user_turn_ids) >= limit:
-        return "conversation_recovery_exhausted"
+    if chain.state.value == "exhausted":
+        return None if continuous else "conversation_recovery_exhausted"
     if chain.state.value not in {"waiting_user", "resolving"}:
         return "conversation_recovery_blocked"
+    if not continuous and len(chain.failed_user_turn_ids) >= limit:
+        return "conversation_recovery_exhausted"
     return None
 
 

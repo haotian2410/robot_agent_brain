@@ -34,17 +34,17 @@ def corpus():
     return rows
 
 
-def fit(samples, matrix, model, output):
-    if matrix.ndim != 2 or len(matrix) != len(samples) or set(samples.values()) != set(LABELS):
+def fit(samples, matrix, model, output, *, labels=LABELS, ridge=1.0, template_sha=TEMPLATE_SHA):
+    if matrix.ndim != 2 or len(matrix) != len(samples) or set(samples.values()) != set(labels):
         raise ValueError("unbalanced readout contract")
     mean = matrix.mean(axis=0)
     keys = normalize(matrix - mean)
     kernel = (.5 + .5 * (keys @ keys.T))**2
-    # Kernel ridge regression on centered one-hot targets, lambda=1.
-    y = np.eye(len(LABELS))[[LABELS.index(x) for x in samples.values()]] - 1/len(LABELS)
-    weights = np.linalg.solve(kernel + np.eye(len(kernel)), y)
-    manifest = dict(model=model, head=HEAD, labels=LABELS, template=TEMPLATE_SHA,
-                    examples=len(samples), features=matrix.shape[1],
+    # Kernel ridge regression on centered one-hot targets, lambda=1 for the original four-way head.
+    y = np.eye(len(labels))[[labels.index(x) for x in samples.values()]] - 1/len(labels)
+    weights = np.linalg.solve(kernel + ridge * np.eye(len(kernel)), y)
+    manifest = dict(model=model, head=HEAD, labels=labels, template=template_sha,
+                    ridge=ridge, examples=len(samples), features=matrix.shape[1],
                     corpus_sha256=hashlib.sha256(json.dumps(samples, sort_keys=True).encode()).hexdigest())
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as handle:

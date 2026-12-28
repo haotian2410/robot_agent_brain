@@ -1,0 +1,99 @@
+[Open]
+帮我打开柜门|Open the cabinet door for me.
+把抽屉拉开一点|Pull the drawer open a bit.
+打开微波炉|Open the microwave.
+打开下面那层抽屉|Open the bottom drawer.
+打开柜门。|Open the cabinet.
+把抽屉拉开。|Open the drawer.
+拉开抽屉。|Pull the drawer open.
+请打开左边的柜门|Open the cabinet door on the left
+[Close]
+关上第二个抽屉|Close the second drawer.
+把抽屉推回去|Push the drawer shut.
+关上微波炉门|Shut the microwave door.
+关一下门|Close the door.
+关上抽屉。|Close the drawer.
+关上柜门。|Shut the cabinet door.
+把第二层抽屉关好|Shut the second drawer
+把微波炉门关上|Close the microwave
+[PickUp]
+抓起那个红色的苹果|Pick up the red apple.
+拿起桌上最左边的笔|Pick up the leftmost pen on the table.
+拿起离托盘最近的工具|Pick up the tool closest to the tray.
+夹住瓶子|Grasp the bottle.
+左手拿起水瓶|Pick up the water bottle with the left arm.
+抓起两个苹果中的右边那个|Pick up the one on the right of the two apples.
+拿起苹果，别松手|Pick up the apple and hold on to it.
+给我把杯子拿起来|Lift the cup for me.
+夹起桌面前方的记号笔|Pick up the marker at the front of the table.
+帮我拿起桌上的苹果。|Pick up the apple on the table.
+拿起苹果。|Pick up an apple.
+把苹果拿起来。|Lift the apple.
+用右臂拿起蓝色的香蕉。|Grab the blue banana with your right arm.
+用左手拿起苹果。|Use the left arm to pick up the apple.
+拿起瓶子。|Pick up the bottle.
+左手拿起瓶子。|Take the bottle with the left hand.
+用右手拿起杯子。|Lift the cup with the right hand.
+把扳手拿起来。|Pick up the wrench.
+帮我拿起工作台上的电钻。|Grab the drill from the workbench.
+拿起桌面右侧的螺丝刀|Pick up the screwdriver on the right
+抓住黄色的球|Grab the yellow ball
+夹起左边的香蕉|Grip the banana on the left
+拿起胶水|Pick up the glue
+抓起一根铅笔|Grasp one pencil
+把香蕉拿起来|Lift the banana
+抓住扳手|Grab the wrench
+[PickAndPlace]
+把香蕉放进篮子|Put the banana into the basket.
+把苹果放在魔方上|Put the apple on the cube.
+把叉子放到盘子左边|Place the fork to the left of the plate.
+把勺子放在碗右侧|Put the spoon on the right of the bowl.
+把魔方放到托盘后面|Put the cube behind the tray.
+用机械臂把杯子移动到桌子中间|Move the mug to the middle of the table with the robot arm.
+右臂把香蕉放进篮子|Use the right arm to put the banana in the basket.
+把熊猫放到苹果右侧|Put the panda on the right of the apple.
+把螺丝刀放到西兰花上|Place the screwdriver on the broccoli.
+把苹果放进篮子里。|Place an apple in the basket.
+把魔方放进托盘|Put the cube in the tray
+请把螺丝刀放到托盘里|Please put the screwdriver on the tray
+把苹果放到香蕉右边|Place the apple to the right of the banana
+把红球放进箱子|Put the red ball into the box
+把杯子放在餐盘旁边|Set the cup beside the plate
+把橙子放到碗里|Put the orange in the bowl
+把记号笔放到篮子左边|Place the marker left of the basket
+把水壶放到桌面上|Set the kettle on the table
+把铅笔放进文具盒|Put the pencil in the pencil case
+帮我把西瓜装进果篮|Put the watermelon in the fruit basket
+把遥控器放到盘子里|Put the remote into the plate
+将钥匙放进袋子里|Put the key inside the bag
+把纸巾放到小车上|Put the tissue on the car
+把鸡蛋放到锅里|Place the egg in the pot
+把香水放进小筐|Place the perfume in the little basket
+把扳手放到箱子里|Put the wrench into the crate
+把橡胶球放进托盘|Put the rubber ball in the tray
+把红色积木放到蓝色积木上|Place the red block on top of the blue one
+帮忙把尺子放在小碗的右边|Put the ruler on the right of the bowl
+把勺子放到盘子的后面|Place the spoon behind the plate
+[Open]
+请拉开左上角的抽屉|Slide the upper left drawer open
+帮我开一下烤箱|Open the oven for me
+把壁橱的门打开|Pull the closet door open
+拉开第三层|Pull out drawer number three
+把底层的抽屉打开一半|Open the bottom drawer halfway
+开一下冰箱门|Please open the fridge door
+[Close]
+请合上这个柜子的门|Shut the cabinet door
+帮忙把最上面的抽屉推回去|Push the top drawer back in
+合上烤箱门|Shut the oven door
+关一下冰箱|Please close the fridge
+把右手边的抽屉推到底|Push the right drawer all the way in
+关掉最下面的抽屉|Close the bottom drawer
+[standard]
+别开门|Do not open the door
+先开柜子再放书|Open the cabinet then put the book in
+拿起两个柠檬|Pick up both lemons
+左手拿起一个右手拿另一个|Hold one in each hand
+挪到另一边|Move to the other side
+放到刚才那儿|Place it where it was
+把书和笔放进包里|Put the book and pen in the bag
+把文具放进盒子|Put the stationery in the box

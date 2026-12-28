@@ -105,6 +105,8 @@ def _select_drawer_layer(joints, instruction):
     if any(a[0] - b[0] < .001 for a, b in zip(ordered, ordered[1:])):
         return joints
 
+    if isinstance(instruction, int):
+        return [ordered[instruction-1][1]] if 1 <= instruction <= len(ordered) else []
     text = instruction.casefold()
     ranks = set()
     for rank, label in ((0, r"(?:最上(?:面|层)?|上层|顶层|上面)"),
@@ -148,7 +150,9 @@ def _handle_joint(target, index, assets, instruction):
     joints = [j for j in model.findall("joint") if j.get("name") in driver.joint_sequence
               and j.get("type") in {"revolute", "prismatic"} and j.find("child") is not None
               and j.find("child").get("link")]
-    if len(joints) > 1:
+    if isinstance(instruction, int):
+        joints = _select_drawer_layer(joints, instruction) if len(joints) > 1 else (joints if instruction == 1 else [])
+    elif len(joints) > 1:
         named = [j for j in joints if j.find("child").get("link").casefold() in instruction.casefold()]
         if len(named) == 1:
             joints = named
@@ -160,7 +164,7 @@ def _handle_joint(target, index, assets, instruction):
     return driver, joints[0]
 
 
-def resolve_access_goals(task, scene, assets):
+def resolve_access_goals(task, scene, assets, *, structured=False):
     """Satisfy an access prerequisite only after binding to the actual joint.
 
     Never insert an action, remove a standalone command or infer state from
@@ -177,7 +181,7 @@ def resolve_access_goals(task, scene, assets):
         following = task.operations[i+1] if i+1 < len(task.operations) else None
         if op.task_type in {TaskType.OPEN, TaskType.CLOSE} and following:
             target = ids[op.reference or op.target]
-            driver, joint = _handle_joint(target, index, assets, task.instruction)
+            driver, joint = _handle_joint(target, index, assets, (op.mechanism_layer or "") if structured else task.instruction)
             name = joint.get("name")
             key = (target, name)
             reading = (driver.now_joint_positions_rad or {}).get(name)
@@ -205,11 +209,17 @@ def _handle_command(rows, operation, target, index, assets, instruction, predict
                       ["approach", "pick", stroke, "retreat"])
             or any(getattr(row.parameters, "target", target) != target for row in rows)):
         raise BrainError("handle_plan_invalid", "skill_planning", "开合动作必须绑定同一机构的把手")
+    return handle_skill(rows[0].command_id, operation, target, index, assets, instruction, predicted,
+                        rows[1].parameters.hold_force, rows[2].parameters.model_dump(exclude_none=True))
+
+
+def handle_skill(cid, operation, target, index, assets, instruction, predicted, hold_force, travel):
+    opening = operation.task_type == TaskType.OPEN
     driver, joint = _handle_joint(target, index, assets, instruction)
     name, link = joint.get("name"), joint.find("child").get("link")
-    params = dict(target=target, link=link, hold_force=rows[1].parameters.hold_force)
+    params = dict(target=target, link=link, hold_force=hold_force)
     if joint.get("type") == "prismatic":
-        params.update(rows[2].parameters.model_dump(exclude_none=True))
+        params.update(travel)
     else:
         if operation.distance_m is not None:
             raise BrainError("handle_travel_invalid", "skill_planning", "铰链门需要角度行程，无法直接使用直线距离")
@@ -236,7 +246,7 @@ def _handle_command(rows, operation, target, index, assets, instruction, predict
             raise BrainError("handle_at_limit", "skill_planning", f"铰链 {name} 已在目标位置")
         params["angle_deg"] = degrees(end - current)
         predicted[target, name] = end
-    return ControlTaskCommand(command_id=rows[0].command_id, arm="arm1",
+    return ControlTaskCommand(command_id=cid, arm="arm1",
                               skill_name="Open" if opening else "Close", parameters=params)
 
 

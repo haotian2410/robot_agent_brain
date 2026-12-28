@@ -1,5 +1,6 @@
 """Prepare paired OLS artifacts using the same effective config as serve."""
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +18,19 @@ def main():
     if not config.asset_library_root or not config.asset_geometry_cache:
         raise ValueError('OLS asset root and geometry cache must be configured')
     root = Path(config.asset_library_root).resolve()
+    # Published snapshots share the default launch command. Keep pinned overrides strict.
+    config_dir = Path(__file__).resolve().parents[1] / "config"
+    if Path(args.manifest).resolve() == config_dir / "ols_1_0_8_latest_manifest.json":
+        from robot_agent_brain.adapters.ols_index import index_by_id
+        actual = {kind: set(index_by_id(json.loads(
+            (root / f"{kind}s/{kind}_index.json").read_text(encoding="utf8"))))
+            for kind in ("scene", "model", "robot")}
+        for name in ("ols_1_0_8_899ea2a_manifest.json", "ols_eb8e0ec_manifest.json"):
+            candidate = config_dir / name
+            doc = json.loads(candidate.read_text(encoding="utf8"))
+            if all(ids == set(doc[f"{kind}_ids"]) for kind, ids in actual.items()):
+                args.manifest = str(candidate)
+                break
     cache = Path(config.asset_geometry_cache).resolve()
     joints = Path(args.joint_inventory).resolve()
     if cache == joints:

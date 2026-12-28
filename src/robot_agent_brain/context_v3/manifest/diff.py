@@ -63,13 +63,17 @@ def _local_plural_modifier(item, view, match):
     return bool(evidence(prefix)) and not evidence(item.quote[mentions[-1].end():])
 
 
+def instruction_handles(text):
+    return re.findall(
+        r"(?<![a-zA-Z0-9_])(?:r[1-9]\d*|[np][1-9]\d*(?:\.[a-z_]+)?)(?![a-zA-Z0-9_])",
+        text,
+    )
+
+
 def _reference_scope(item, view, initial):
     # A handle is not free text. It must travel in the typed channel and be
     # validated at binding time. Allow literal labels supplied by the user.
-    for handle in re.findall(
-        r"(?<![a-zA-Z0-9_])(?:r[1-9]\d*|[np][1-9]\d*(?:\.[a-z_]+)?)(?![a-zA-Z0-9_])",
-        item.instruction,
-    ):
+    for handle in instruction_handles(item.instruction):
         if handle not in item.quote:
             raise ValueError("context_reference_in_instruction")
     if initial and view.pointers.keys() - view.candidates:

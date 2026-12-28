@@ -11,6 +11,7 @@ case "${2:-chat}" in
   readout) mode=(--embedding --pooling last --parallel 16 --batch-size 2048 --ubatch-size 2048) ;;
   *) echo 'Select chat or readout' >&2;exit 2 ;;
 esac
+port=${FUSION_PORT:-$port}
 file="${FUSION_MODEL_DIR:-$HOME/models/fusion-router}/Qwen3-${1}B-Q8_0.gguf"
 printf '%s  %s\n' "$sha" "$file" | sha256sum --check -
 # Optional affinity for repeatable measurement alongside software WebGL.

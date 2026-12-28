@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 from .contracts.scene import SceneId, RobotDriverProperties
 from .contracts.robot_profile import RobotProfileRegistry
 from .contracts.release_policy import ReleasePolicy
+from .reliability import ReliabilityConfig
 
 
 class LayoutDefaults(BaseModel):
@@ -50,6 +51,7 @@ class LayoutDefaults(BaseModel):
 
 class BrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    reliability: ReliabilityConfig = Field(default_factory=ReliabilityConfig)
     provider: Literal["qwen", "replay"] = "qwen"
     planner: Literal["recipe", "qwen", "auto"] = "qwen"
     planner_max_completion_tokens: int = Field(default=1024, ge=128, le=4096)
@@ -65,8 +67,24 @@ class BrainConfig(BaseModel):
     fusion_router_url: str | None = None
     fusion_router_model: str = "Qwen3-1.7B"
     fusion_router_weights: Path | None = None
+    # An explicit V4.11 resource bundle activates the worker-local planner.
+    # Omitting it preserves V4, V4.1 and V4.2 behavior.
+    semantic_bundle: Path | None = None
+    # V4.2 requires explicit readouts. A missing readout leaves its lane unchanged.
+    light_weights: Path | None = None
+    light_visual_weights: Path | None = None
+    light_prompt: Literal["P0", "P1", "P2"] = "P0"
+    light_route: Literal["jev", "joint"] = "jev"
+    light_url: str = "http://127.0.0.1:8111/v1"
+    light_model: str = "Qwen3-1.7B"
+    light_margin: float = Field(default=.20, gt=0, allow_inf_nan=False)
+    direct_router_weights: Path | None = None
+    direct_router_margin: float = Field(default=.28, gt=0, allow_inf_nan=False)
+    direct_router_domain_margin: float = Field(default=.30, gt=0, allow_inf_nan=False)
     fusion_evidence_dir: Path | None = None
     # v3 is an explicit rollout. No automatic retry through v2.
+    robot_planner: Literal["legacy", "v4"] = "v4"
+    truth_variant: Literal["A", "B"] = "B"
     context_mode: Literal["v2", "v3", "v3.1"] = "v2"
 
     @field_validator("context_mode", mode="before")
@@ -150,6 +168,12 @@ class BrainConfig(BaseModel):
 
     @model_validator(mode="after")
     def valid_execution(self):
+        if self.semantic_bundle and (
+            self.context_mode != "v3.1" or self.robot_planner != "v4"
+            or not self.asset_library_root or not self.fusion_router_weights
+            or self.light_weights or self.light_visual_weights or self.direct_router_weights
+        ):
+            raise ValueError("semantic_bundle_requires_exclusive_v411_profile")
         if self.context_mode in {"v3", "v3.1"} and (not self.fusion_router_url
                 or not self.structured_output or self.understanding_wire_format != "compact_v1"):
             raise ValueError("context_v3_requires_structured_compact_router")
@@ -214,7 +238,7 @@ class BrainConfig(BaseModel):
             if "api_key" in user:
                 raise ValueError("config_secret_forbidden: use ROBOT_BRAIN_API_KEY")
             values.update(user)
-            for key in ("assets", "defaults", "replay_file", "asset_library_root",
+            for key in ("semantic_bundle", "fusion_router_weights", "direct_router_weights", "light_weights", "light_visual_weights", "assets", "defaults", "replay_file", "asset_library_root",
                         "asset_geometry_cache", "asset_category_index", "semantic_aliases",
                         "scene_layout_interiors", "scene_reference_catalog", "default_scene",
                         "control_skill_contract_path", "cooperation_facts_path"):

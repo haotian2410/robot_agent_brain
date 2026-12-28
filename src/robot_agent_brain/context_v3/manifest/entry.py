@@ -6,6 +6,7 @@ from ...contracts.decomposition import SubtaskKind
 from ...models.qwen_http import QwenProviderError
 from ...models.task_decomposition import DecompositionClarification
 from ...scene.initial_robot import split_initial_robot
+from ...semantic_context import ACTIVE
 from ...semantics.noun_index import named_assets
 from ...web.goal_input import _english, _question, cancel_goal
 from ..entry import _blocked, _status
@@ -57,7 +58,7 @@ def _check_producers(program):
         prior[step.key] = step
 
 
-def _permissions(session, run, p):
+def _base_permissions(session, run, p):
     plan = run.program
     prior = plan.prior(p.key)
     change = plan.edits.get(p.key)
@@ -122,22 +123,48 @@ def _permissions(session, run, p):
     )
 
 
+def _permissions(session, run, p):
+    if ACTIVE.get() is not None:
+        from ...semantic_planning.revision import permissions
+        return permissions(session, run, p)
+    return _base_permissions(session, run, p)
+
+
 def _verify_revision(session, run, part):
+    if ACTIVE.get() is not None:
+        from ...semantic_planning.inheritance import verify
+        return verify(session, run, part)
+    return _base_verification(session, run, part)
+
+
+def _base_verification(session, run, part):
     auth = _permissions(session, run, part)
     run.permissions[part.key] = StepAuthority.authorize(run.owner, part, auth)
     if part.key in run.program.edits:
-        changed_turn = amend_step(session, part, run.snapshot.state)
+        frame = ACTIVE.get()
+        if frame and frame.choice:
+            from ...semantic_planning.choices import revise
+            changed_turn = revise(frame, session, part, run.snapshot.state)
+        else:
+            changed_turn = amend_step(session, part, run.snapshot.state)
         if changed_turn:
             run.audit(part, changed_turn)
 
 
-def compile_run(session, run, provider):
+def compile_run(session, run, provider, *, direct=False):
     from .tentative import include, overlay
 
     view, staged = overlay(session, run, _verify_revision)
-    plan = run.program = compile_plan(view, run.decision)
+    frame = ACTIVE.get()
+    plan = run.program = (frame.compile(view, run.decision) if frame else compile_plan(view, run.decision))
     include(plan, staged)
-    _classify(plan, provider)
+    if direct:
+        part, = plan.actions
+        if part.route or part.instruction != run.snapshot.current or part.depends_on or part.grants:
+            raise ValueError("direct_requires_original_clause")
+        part.route = SubtaskKind.ROBOT_TASK.value
+    else:
+        _classify(plan, provider)
     _check_producers(plan)
     if run.snapshot.state.blocked == "conversation_recovery_blocked" and any(
         p.route != "scene_query" for p in plan.actions
@@ -202,11 +229,6 @@ def _snapshot_status(memory, snapshot, en):
             "reply": english if en else zh,
         }
 
-    if snapshot.blocked == "conversation_recovery_exhausted":
-        return answer(
-            "补充轮次已用完，任务尚未完成。请重新说明完整任务。",
-            "The clarification limit was reached before completion. Restate the full task.",
-        )
     if snapshot.blocked or state.state == "blocked":
         return answer(
             "任务已停止，需核对上次结果才能继续。",
@@ -239,7 +261,7 @@ def _snapshot_status(memory, snapshot, en):
         if rev and rev.completed:
             return answer(
                 f"上次任务已确认完成 {len(rev.completed)} 步。",
-                f"The last task has {len(rev.completed)} confirmed steps.",
+                f"The last task has {len(rev.completed)} confirmed step{'s' if len(rev.completed) != 1 else ''}.",
             )
         if rev and rev.withdrawn:
             return answer("剩余步骤已撤回。", "The remaining steps were withdrawn.")
@@ -264,6 +286,9 @@ def prepare(service, session, request):
         limit=config.conversation_recovery_max_failed_user_turns,
         planning_only=getattr(config, "execution_enabled", True) is False,
     )
+    frame = ACTIVE.get()
+    if frame is not None:
+        snapshot = frame.project(snapshot, session, request)
     provider = service.app.provider
     en = _english(request)
     # A failed decode has no decision and confers no permission. Still archive
@@ -271,8 +296,31 @@ def prepare(service, session, request):
     run = ctx["cd"] = Run(
         snapshot, submitted_digest=getattr(request, "sceneDigest", None)
     )
+    # Exact conversation controls must still work during a model outage.
+    # Never treat a qualifier inside a compound task as a control.
+    from ...reliability import current
+    from ...web.recovery import control
+
+    if current() and not fresh:
+        action = control(request.command)
+        if action == "status":
+            return _snapshot_status(memory, snapshot, en)
+        if action == "cancel" and not snapshot.blocked:
+            run.cancelled = True
+            return cancel_goal(session, request)
     try:
-        run.decision = decision = read(provider, snapshot)
+        if frame is not None:
+            trial = frame.attempt(service, session, request, snapshot)
+            if trial is not None:
+                ctx["cd"] = trial
+                return trial.segments[0].step.instruction
+        elif getattr(config, "direct_router_weights", None) or getattr(config, "light_weights", None):
+            from .direct import attempt
+            trial = attempt(service, session, request, snapshot)
+            if trial is not None:
+                ctx["cd"] = trial
+                return trial.segments[0].step.instruction
+        run.decision = decision = frame.read(provider, snapshot) if frame else read(provider, snapshot)
         if decision.intent == "status":
             return _snapshot_status(memory, snapshot, en)
         if decision.intent == "cancel":
@@ -319,6 +367,25 @@ def prepare(service, session, request):
         if isinstance(exc, DecompositionClarification):
             return _question("decomposition_ambiguous", str(exc))
         reason = code.split(":")[0]
+        # Never grant an effect to a rejected amendment. Give the next
+        # turn a specific way to resolve the last verified missing operand.
+        if frame and frame.details.get("pending_reason") == "scene_edit_on_reference_not_support":
+            if reason == "context_source_incomplete":
+                return _question(
+                    reason,
+                    "I could not retain all the new conditions. The previous support surface was unverified. Please specify the object and another support surface, or cancel."
+                    if en else "这次没能完整保留你的补充条件。上次的支撑面仍无法确认，请重新说明物体和可放置的支撑面，或取消任务。",
+                )
+            if (
+                not run.unresolved.conflicting and run.decision.intent == "update"
+                and len(run.decision.steps) == 1 and "reference" in run.decision.steps[0].edit
+                and reason in {"context_action_ambiguous", "context_change_evidence_missing"}
+            ):
+                return _question(
+                    "scene_edit_on_reference_not_support",
+                    "I still can't verify the support surface. Please choose a different surface, such as the table, or cancel this task."
+                    if en else "还不能确认这个位置能支撑物体。请改用桌面等可确认的支撑面，或取消这项任务。",
+                )
         if (
             reason == "context_change_evidence_missing"
             and run.decision.intent == "update"
@@ -341,7 +408,6 @@ def prepare(service, session, request):
             "context_reference_stale",
             "context_member_tie",
             "context_committed_distance_unclear",
-            "conversation_recovery_exhausted",
             "execution_partial_requires_new_task",
             "failure_context_candidate_snapshot_changed",
         }:

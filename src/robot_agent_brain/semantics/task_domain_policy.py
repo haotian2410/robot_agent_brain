@@ -6,6 +6,11 @@ from .robot_interactions import RobotInteractionLexicon
 from .domain_policy_registry import DomainPolicyRegistry
 
 
+def explicit_dual_arm(text: str) -> bool:
+    text = text.casefold()
+    return "双臂" in text or "both arms" in text
+
+
 class TaskDomainPolicy:
     """Validate the model's domain; explicit robot > explicit scene > action semantics."""
 
@@ -45,7 +50,7 @@ class TaskDomainPolicy:
                 # Only a single unambiguous arm can be recovered safely.
                 sides = {side for side, words in (("left", ("左臂", "left arm")), ("right", ("右臂", "right arm")))
                          if any(word in text for word in words)}
-                if (plan.scene_basis == "original" or "双臂" in text or "both arms" in text
+                if (plan.scene_basis == "original" or explicit_dual_arm(text)
                         or len(sides) > 1 or any(word in text for word in ("同时", "期间", "simultaneously"))):
                     return self._clarify(instruction)
                 if any(op.operation != "translate" or op.reference for op in plan.operations):

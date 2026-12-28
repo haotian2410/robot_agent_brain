@@ -408,7 +408,11 @@ _ELLIPSIS = re.compile(
 
 
 def is_cancel(text):
-    return bool(_CANCEL.fullmatch(text.strip()))
+    # Restating a complete session control does not narrow its scope.
+    # A partial withdrawal, a question or an additional action must still
+    # go through C+D. Each non-empty clause must qualify on its own.
+    parts = [s.strip() for s in re.split(r"[,，。.!！;；\n]+", text) if s.strip()]
+    return bool(parts) and all(_CANCEL.fullmatch(s) for s in parts)
 
 
 def ellipsis(text):

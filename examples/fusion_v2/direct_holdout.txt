@@ -1,0 +1,53 @@
+# Final unseen bilingual role / object combinations. Never use for fitting.
+[direct_robot]
+拿起立在角落的羽毛球拍|Pick up the badminton racket in the corner
+帮我抓一下灰色的鼠标|Grasp the grey mouse please
+把最大的彩虹糖夹起来|Lift the biggest candy
+请抓牢条形码扫描仪|Please grip the barcode scanner firmly
+用左手把紫色的小熊拿起来|Lift the purple teddy bear with the left arm
+把徽章放在信封上面|Put the badge on the envelope
+把网球放进蓝色水桶里|Place the tennis ball inside the blue bucket
+把酸奶放在牛奶左侧|Put the yogurt to the left of the milk
+帮我把眼镜搁在台灯旁|Set the glasses beside the lamp
+将黑色零件放进零件盒|Put the black part into the parts bin
+把最右侧的窗户打开|Open the rightmost window
+请关上烘干机的门|Close the dryer door
+麻烦打开书桌中间那层抽屉|Pull open the middle drawer of the desk
+把衣橱左门关好|Shut the left wardrobe door
+[standard]
+把前一个移到收音机左边|Move the previous one to the left of the radio
+它还在吗|Is it still there
+还用最左边的那个|Keep using the leftmost one
+先等等别抓|Wait and do not grab yet
+上一次的改为第三层|Change the last one to the third level
+右手也来一遍|Repeat that with the right arm
+刚说错了选粉色的|Sorry choose the pink one
+把它俩放回去|Put those two back
+也把这个拿上|Take this one as well
+把你刚说的那件拿出来|Fetch the one you just mentioned
+把大号那支放进去|Put the large one in
+麻烦开一下刚才关掉的门|Please reopen the door we just closed
+把所有毛巾都放回洗衣筐|Put all towels back in the laundry basket
+拿起三块拼图|Grab three puzzle pieces
+夹住黑色和白色的棋子|Grasp the black and white chess pieces
+把鞋子一只放左边另一只放右边|Place one shoe on the left and one on the right
+打开保险柜并拿出护照|Open the safe and remove the passport
+把毛衣放入关闭的衣柜|Put the sweater into the closed wardrobe
+把活页夹放进车尾箱|Put the folder inside the car trunk
+将拿起的茶具转交给另一只手|Hand the tea set to the other arm
+给盘子里的配料淋点油|Pour some oil over the ingredients on the plate
+用机械臂把瓶子排成曲线|Use the arm to arrange bottles in a curve
+让两只手一起抬箱子|Lift the crate with both arms
+把遥控器改成银色|Change the remote to silver
+把药盒移动到花盆后方|Move the medicine box behind the plant pot
+删掉最矮的衣架|Remove the shortest coat rack
+新增一副手套|Add a pair of gloves
+把垃圾桶转过四十五度|Rotate the trash bin by forty five degrees
+把沙漏放大一倍|Double the size of the hourglass
+把小旗子排成五角星|Arrange the flags into a star
+打开的门有几扇|How many doors are open
+键盘右侧有什么|What is to the right of the keyboard
+可以看到几种文具|How many types of stationery are visible
+我上次让你开的是什么|What did I last ask you to open
+把花盆染成白色再拿起来|Make the pot white then lift it
+拿起台灯后说说它是什么颜色|Pick up the lamp and tell me its color

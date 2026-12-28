@@ -15,6 +15,7 @@ import httpx
 from ..contracts.camera import CameraFrame, CameraInstanceBox
 from ..contracts.scene import SceneSnapshot
 from ..filelock import sync_directory
+from ..reliability import advance
 from ..errors import SceneCommitRejected
 from ..scene.component_access import SceneIndex
 from ..scene.scene_manager import SceneManager
@@ -160,11 +161,12 @@ class GatewayScenePlatformAdapter:
         return validate_web_scene(scene, self.joints, self.references)
 
     @timed("gateway.read_world", component="brain.web")
-    def read_live(self, *, lease_snapshot=True, remember_allocator=True):
+    def read_live(self, *, lease_snapshot=True, remember_allocator=True, timeout=None):
         params = {"browser_id": self.browser_id}
         if lease_snapshot:
             params["lease_snapshot"] = "1"
-        response = self._call("GET", "/getWorld", params=params)
+        budget = {"timeout": timeout} if timeout is not None else {}
+        response = self._call("GET", "/getWorld", params=params, **budget)
         if response.headers.get("X-World-Source") != "live":
             raise ValueError("gateway_live_world_required")
         if response.headers.get("X-Browser-ID") != self.browser_id:
@@ -228,7 +230,10 @@ class GatewayScenePlatformAdapter:
             return None
 
     def _check_receipt(self, receipt, transaction, candidate):
-        if (receipt.get("transactionID") != transaction or receipt.get("browserID") != self.browser_id
+        if (not isinstance(receipt, dict) or
+                receipt.get("transactionID") != transaction or receipt.get("browserID") != self.browser_id
+                or receipt.get("sessionID", self.session_id) != self.session_id
+                or any(type(receipt.get(k, 0)) is not int for k in ("scene_id", "scene_version", "scene_sub_version"))
                 or receipt.get("status") != "committed" or receipt.get("scene_id") != candidate.scene_id
                 or receipt.get("scene_version") != candidate.scene_version
                 or receipt.get("scene_sub_version", 0) != candidate.scene_sub_version
@@ -237,9 +242,11 @@ class GatewayScenePlatformAdapter:
             raise ValueError("gateway_commit_receipt_invalid")
 
     def _confirmed_rejection(self, receipt, transaction, previous):
-        return (receipt.get("status") == "rejected"
+        return (isinstance(receipt, dict) and receipt.get("status") == "rejected"
                 and receipt.get("transactionID") == transaction
                 and receipt.get("browserID") == self.browser_id
+                and receipt.get("sessionID", self.session_id) == self.session_id
+                and all(type(receipt.get(k)) is int for k in ("scene_id", "scene_version", "scene_sub_version"))
                 and all(receipt.get(key) == value for key, value in {
                     "scene_id": previous.scene_id, "scene_version": previous.scene_version,
                     "scene_sub_version": previous.scene_sub_version, "sceneDigest": digest(previous)}.items())
@@ -287,10 +294,24 @@ class GatewayScenePlatformAdapter:
             "change_kind": change_kind,
             "scene": candidate.raw_document() if hasattr(candidate, "raw_document")
             else candidate.model_dump(mode="json")}
+        # A model_copy of a lossless scene may change its typed version
+        # without changing the raw bytes. Never send a different revision.
+        if any(request["scene"].get(field, 0) != getattr(candidate, field)
+               for field in ("scene_id", "scene_version", "scene_sub_version")):
+            raise ValueError("gateway_target_version_invalid")
+        # Authorize the exact payload, after checking the current lease and
+        # before creating either a journal intent or an external side effect.
+        from ..semantic_context import ACTIVE
+        frame = ACTIVE.get()
+        if frame is not None:
+            frame.precommit(previous.raw_document(), request["scene"], change_kind)
         record = {"request": request, "status": "prepared"}
         self._journal(transaction, record)
+        advance("commit", effect="write", transaction=transaction)
         self.write_attempted = True
+        self.lease_uncertain = True
         self.last_transaction = transaction
+        receipt = None
         try:
             headers = {"X-Brain-Lease": self.lease} if self.lease else {}
             if self.session_id:
@@ -298,6 +319,8 @@ class GatewayScenePlatformAdapter:
             response = self.client.post(self.base_url + "/commitWorld", json=request, headers=headers)
             response.raise_for_status()
             receipt = response.json()
+            if not isinstance(receipt, dict) or not receipt.get("status"):
+                receipt = None
         except httpx.HTTPStatusError as exc:
             # HTTP status alone is not evidence. Require a fully attributed rejection
             # receipt plus unchanged live state before retaining synchronized state.
@@ -311,12 +334,17 @@ class GatewayScenePlatformAdapter:
             except Exception:
                 confirmed = False
             if confirmed:
+                self.lease_uncertain = False
                 self._journal(transaction, {**record, "status": "rejected", "receipt": body})
                 self.receipts.append(body)
                 raise SceneCommitRejected("gateway_commit_rejected") from None
-            self._journal(transaction, {**record, "status": "unknown", "receipt": body})
-            raise ValueError("gateway_commit_unknown") from None
-        except httpx.TransportError:
+            if status < 500 or isinstance(body, dict) and body.get("transactionID"):
+                self._journal(transaction, {**record, "status": "unknown", "receipt": body})
+                raise ValueError("gateway_commit_unknown") from None
+        except (httpx.TransportError, ValueError):
+            # An invalid or truncated 2xx response is also a lost ACK.
+            receipt = None
+        if receipt is None:
             # Never resend a mutating request. Query the transaction plus world.
             try:
                 receipt = self._call("GET", "/queryWorldCommit", params={"transactionID": transaction,
@@ -329,6 +357,7 @@ class GatewayScenePlatformAdapter:
                 raise ValueError("gateway_commit_unknown") from None
         try:
             if self._confirmed_rejection(receipt, transaction, previous):
+                self.lease_uncertain = False
                 self._journal(transaction, {**record, "status": "rejected", "receipt": receipt})
                 self.receipts.append(receipt)
                 raise SceneCommitRejected("gateway_commit_rejected")
@@ -343,7 +372,17 @@ class GatewayScenePlatformAdapter:
         except Exception:
             self._journal(transaction, {**record, "status": "unknown", "receipt": receipt})
             raise
-        self._journal(transaction, {**record, "status": "committed", "receipt": receipt})
+        # Publish the verified receipt to the independent task store before
+        # touching optional diagnostics. The pre-write journal remains required.
+        advance("saving", effect="committed", receipt=receipt)
+        self.lease_uncertain = False
+        try:
+            self._journal(transaction, {**record, "status": "committed", "receipt": receipt})
+        except Exception as exc:
+            from ..reliability import current
+            if not current():
+                raise
+            current().events.append(dict(component="journal", action="warning", reason=type(exc).__name__))
         self.receipts.append(receipt)
         self.commits += 1
         self.scene = candidate.model_copy(deep=True)
@@ -364,7 +403,7 @@ class GatewayScenePlatformAdapter:
                 or value.get("playback_state") != "stopped"):
             raise ValueError("camera_frame_scene_mismatch")
 
-    def capture(self, request):
+    def capture(self, request, *, include_projections=True):
         if self.camera_id is None:
             raise ValueError("camera_not_configured: 请提供唯一顶视相机或明确的相机配置。")
         if request.camera_id not in {"scene_camera", str(self.camera_id)}:
@@ -411,7 +450,7 @@ class GatewayScenePlatformAdapter:
                 raise ValueError("camera_depth_size_invalid")
         boxes = []
         index = SceneIndex(scene)
-        for obj in scene.objects:
+        for obj in (scene.objects if include_projections else ()):
             if index.metadata_type(obj.object_id_in_scene) != "model" and obj.object_id_in_scene not in request.arm_instance_ids:
                 continue
             box = self._call("GET", "/get2DAABB", params={"id": obj.object_id_in_scene,

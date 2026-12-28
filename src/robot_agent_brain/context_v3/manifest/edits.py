@@ -133,6 +133,9 @@ def _clear_choice(p, role, entity):
     if group := p.origin.groups.get(role):
         group.selected_ids = []
     entity.scene_object_ids = []
+    # A revised selector invalidates its frame-local evidence as well as scene IDs.
+    if hasattr(entity, "view_index"):
+        entity.view_index = None
     entity.dialogue_ref = entity.dialogue_ref_set = False
 
 

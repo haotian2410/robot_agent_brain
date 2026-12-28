@@ -52,10 +52,14 @@ def normalize(x):
     return x / norm
 
 
+DIRECT_LABELS = ("direct_robot", "standard")
+
+
 class RouteReadout:
     """Closed numerical contract. No pickled classifiers or runtime fitting."""
 
-    def __init__(self, path: Path, model: str):
+    def __init__(self, path: Path, model: str, *, labels=LABELS, template_sha=TEMPLATE_SHA):
+        self.labels = labels
         import numpy as np
         self.model = model
         with Path(path).open("rb") as raw:
@@ -63,26 +67,37 @@ class RouteReadout:
             raw.seek(0)
             with np.load(raw, allow_pickle=False) as bundle:
                 meta = json.loads(bundle["manifest"].item())
-                if (meta["head"] != HEAD or meta["template"] != TEMPLATE_SHA or meta["model"] != model
-                        or meta["labels"] != list(LABELS)):
+                if (meta["head"] != HEAD or meta["template"] != template_sha or meta["model"] != model
+                        or meta["labels"] != list(labels)):
                     raise ValueError("router_readout_incompatible")
                 self.center, self.keys, self.weights = (bundle[k] for k in ("center", "keys", "weights"))
         n, width = self.keys.shape
-        if (not n or not width or self.center.shape != (width,) or self.weights.shape != (n, len(LABELS))
+        if (not n or not width or self.center.shape != (width,) or self.weights.shape != (n, len(labels))
                 or any(not np.isfinite(a).all() for a in (self.center, self.keys, self.weights))):
             raise ValueError("router_readout_invalid")
 
-    def decide(self, response, count, log):
+    def scores(self, x):
         import numpy as np
-        from .fusion_router import RouteError
-
-        x = features(response, self.model, count).astype(self.center.dtype)
+        x = x.astype(self.center.dtype)
         if x.shape[1] != self.center.size:
             raise ValueError("router_readout_dimension_mismatch")
         projected = normalize(x - self.center)
         scores = (.5 + .5 * (projected @ self.keys.T))**2 @ self.weights
         if not np.isfinite(scores).all():
             raise ValueError("invalid_route_scores")
+        return scores
+
+    def decide(self, response, count, log, *, direct=None):
+        import numpy as np
+        from .fusion_router import RouteError
+
+        x = features(response, self.model, count)
+        scores = self.scores(x)
+        if direct is not None:
+            if direct.labels != DIRECT_LABELS or count != 1:
+                raise ValueError("invalid_direct_readout")
+            fast, standard = direct.scores(x)[0]
+            log.update(direct_margin=float(fast - standard), direct_sha256=direct.sha)
         log["scores"] = [dict(zip(LABELS, row, strict=True)) for row in scores.tolist()]
         # A score margin is not a confidence probability. Reject numerical
         # ties everywhere, keep the wider abstention band for robot proposals.

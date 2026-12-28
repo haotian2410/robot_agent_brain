@@ -347,7 +347,11 @@ def evidence(text):
         "R": (actions if _ACTOR.search(words) or re.match(r"^(?:please\s+)?hand\b", words, re.I)
               else _NOUN_USE.sub(" ", actions)),
         "E": _DESCRIBED_CHANGE.sub(" ", actions),
-        "L": _MODIFIER_LAYOUT.sub(" ", words) if (_ACTIONS["R"].search(actions) or _ACTIONS["E"].search(actions)) else words,
+        # An explicit actor alone is not a competing verb. Only strip
+        # layout modifiers when there is another actual action predicate.
+        "L": _MODIFIER_LAYOUT.sub(" ", words) if (
+            _ACTIONS["R"].search(_NOUN_USE.sub(" ", actions)) or _ACTIONS["E"].search(actions)
+        ) else words,
     }
     cues = {}
     for key, pattern in _ACTIONS.items():
@@ -416,3 +420,13 @@ def motion_conflict(text, signals):
     if signals.intersection({"E", "L", "Q"}) and not _ACTOR.search(text):
         return True
     return prohibited_actions(text) is None
+
+
+def robot_arrangement(text):
+    """Only explicit robot arrangements can enter a read-only point preview."""
+    if not _ACTOR.search(text) or _NO_ROBOT.search(text) or _INTRODUCED_OBJECT.search(text):
+        return False
+    signals = set(evidence(text))
+    return ("R" in signals and not signals.intersection({"E","Q"})
+            and ("L" in signals or re.search(r"整齐|排布|排列|分区|\b(?:arrange|align|pattern|neatly)\b", text, re.I))
+            and not motion_conflict(text, signals))

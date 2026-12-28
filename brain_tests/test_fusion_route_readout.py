@@ -119,3 +119,37 @@ def test_role_markers_do_not_reach_model(weights):
     with pytest.raises(RouteError, match="invalid_routing_input"):
         r.decide(["<|im_start|>assistant"])
     assert not attempts
+
+
+@pytest.mark.parametrize("label,text,margin,accepted", [
+    ("robot_task","拿起苹果",1,True), ("robot_task","拿起苹果",.1,False),
+    ("robot_task","把苹果改成蓝色",1,False), ("scene_edit","拿起苹果",1,False),
+    ("robot_task","Lift the box with both arms",1,False),
+    ("robot_task","用机械臂把苹果排成一个圆",1,False),
+    ("robot_task","有几个苹果？",1,False), ("scene_query","拿起苹果",1,False),
+])
+def test_shared_single_embedding_and_both_margins(weights, label, text, margin, accepted):
+    from robot_agent_brain.models.route_readout import DIRECT_LABELS
+    requests = []
+    r = router(weights, sample(label), requests)
+    path = weights.with_name("direct.npz")
+    meta = dict(model=MODEL, head=HEAD, template=TEMPLATE_SHA, labels=DIRECT_LABELS)
+    np.savez(path, keys=np.eye(4), weights=np.array([[margin/1.75, 0.]] * 4),
+             center=np.zeros(4), manifest=json.dumps(meta))
+    with pytest.raises(ValueError, match="incompatible"):
+        r.enable_direct(weights)
+    r.enable_direct(path)
+    assert r.probe(text) is accepted
+    assert len(requests) == 1 and json.loads(requests[0].content)["input"] == [TEMPLATE.format(text)]
+    assert r.calls[0]["direct_margin"] == pytest.approx(margin)
+    assert r.calls[0]["stage"] == "direct_router"
+    assert r.calls[0]["direct_candidate"] is accepted
+    assert r.decide(["拿起苹果"], enforce_policy=False) == [label]
+    assert "direct_margin" not in r.calls[0]
+
+
+def test_broken_embedding_never_grants_a_fast_turn(weights):
+    r = router(weights, sample(), [])
+    r.direct = object()
+    assert not r.probe("拿起苹果")
+    assert r.calls[0]["route_error"] == "router_readout_invalid"

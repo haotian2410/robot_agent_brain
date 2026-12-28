@@ -307,6 +307,25 @@ def begin(segment, session):
     }
     if staged:
         parts = [staged.get(p.key, p) for p in parts]
+    # Batch every unread unit in the same segment. Bind grants per unit only
+    # after restoring operation ownership, never via a segment-wide union.
+    unread = [p for p in parts if not p.canonical]
+    parsed = {}
+    if len(unread) > 1 and getattr(session.pipeline, "v4_variant", None):
+        from ..binding import public_roles
+        steps = {f"u{i}": p.instruction for i,p in enumerate(unread, 1)}
+        grants = {key: {"references":public_roles(segment.unit_refs[p.key]), "names":_named_roles(p)}
+                  for key,p in zip(steps, unread)}
+        combined = session.pipeline.understand_turn(
+            "；".join(steps.values()), scene=session.scene, step_kind="robot_task",
+            resolved_roles={}, step_units=steps, unit_grants=grants, mode_context=session.mode_context())
+        if combined.status != "accepted":
+            return combined
+        lineage = combined.operation_steps
+        if list(dict.fromkeys(lineage[op.operation_id] for op in combined.task_intent.operations)) != list(steps):
+            raise ValueError("context_operation_order_invalid")
+        for key, part in zip(steps, unread):
+            parsed[part.key] = _restrict(combined, part, {oid for oid, unit in lineage.items() if unit == key})
     pairs = []
     for p in parts:
         refs = segment.unit_refs[p.key]
@@ -314,8 +333,9 @@ def begin(segment, session):
             turn = _bound(session, p, refs)
         else:
             names = _named_roles(p)
-            turn = session.pipeline.understand_turn(
+            turn = parsed.get(p.key) or session.pipeline.understand_turn(
                 p.instruction,
+                **({"mode_context":session.mode_context()} if getattr(session.pipeline, "v4_variant", None) else {}),
                 scene=session.scene,
                 step_kind=p.route,
                 resolved_roles=refs,

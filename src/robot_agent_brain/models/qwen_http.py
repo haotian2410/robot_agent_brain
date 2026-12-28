@@ -14,6 +14,8 @@ from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
 import httpx
+from ..reliability import current as current_attempt
+from ..semantic_context import VISUAL
 from pydantic import ValidationError
 
 from ..contracts.camera import CameraFrame
@@ -36,6 +38,26 @@ from .legacy_understanding import (
     _repair_live_posture_clarification as _repair_live_posture_clarification,
     _repair_live_scene_edit_quantity as _repair_live_scene_edit_quantity,
 )
+
+
+def _capacity_code(response):
+    """Classify the provider's error envelope, never a user's prompt."""
+    if response.status_code not in (400, 413, 429, 500, 503, 507):
+        return None
+    try:
+        envelope = response.json()
+    except (ValueError, TypeError):
+        return None
+    detail = envelope.get("error") if isinstance(envelope, dict) else None
+    if not isinstance(detail, dict):
+        return None
+    if (detail.get("code") == "context_length_exceeded" or
+            detail.get("type") == "exceed_context_size_error" or
+            str(detail.get("message", "")).lower().startswith(
+                ("context size has been exceeded", "the request exceeds the available context size",
+                 "failed to find free space in the kv cache", "kv cache is full"))):
+        return "model_input_limit" if response.status_code in (400, 413) else "model_capacity"
+    return None
 
 
 class QwenProviderError(RuntimeError):
@@ -243,10 +265,66 @@ class QwenHTTPProvider:
             # A logging failure cannot invalidate a completed model call.
             record["evidence_error"] = type(exc).__name__
 
+    def probe_direct(self, text):
+        router = self.fusion_router
+        try:
+            return router.probe(text)
+        finally:
+            self.calls.extend(router.calls)
+            for item in router.calls:
+                self._record_evidence(item, router.payload, router.raw)
+
     def decide_routes(self, clauses):
+        """A failed JEV can delegate classification, never action authorization."""
+        from .fusion_router import DecisionRouter, UNAVAILABLE
+        router = self.fusion_router
+        attempt = current_attempt()
+        if not attempt:
+            return self._request_routes(router, clauses)
+        calls = []
+        if attempt.route_down:
+            attempt.retry("jev", "probe_unavailable")
+        try:
+            while True:
+                try:
+                    return self._request_routes(router, clauses)
+                except QwenProviderError as exc:
+                    if exc.code not in UNAVAILABLE:
+                        raise
+                    if attempt.retry("jev", exc.code):
+                        continue
+                    if not attempt.settings.router_fallback:
+                        raise
+                    break
+                finally:
+                    calls.extend(router.calls)
+            # The local chat endpoint receives just the ordered clauses and
+            # the existing four-way routing grammar. Never use a fast Task
+            # prediction, arbitrary remote URL or unverified partial answer.
+            try:
+                backup = DecisionRouter(self.base_url, self.model, client=self.client,
+                                        timeout=self.timeout)
+            except ValueError as exc:
+                raise QwenProviderError("router_unavailable", code="router_unavailable") from exc
+            backup.backup = True
+            if self.api_key:
+                backup.headers = {"Authorization": f"Bearer {self.api_key}"}
+            backup.robot_layouts = getattr(router, "robot_layouts", False)
+            if self.transport:
+                backup.client = httpx.Client(transport=self.transport, trust_env=False)
+            attempt.events.append({"component": "jev", "action": "fallback", "model": self.model})
+            try:
+                return self._request_routes(backup, clauses)
+            finally:
+                calls.extend(backup.calls)
+                if self.transport and backup.client:
+                    backup.client.close()
+        finally:
+            router.calls = calls
+
+    def _request_routes(self, router, clauses):
         from .fusion_router import RouteError
         from .task_decomposition import DecompositionClarification
-        router = self.fusion_router
         try:
             return router.decide(clauses)
         except RouteError as exc:
@@ -295,6 +373,9 @@ class QwenHTTPProvider:
                 raise ValueError("fusion_route_required")
             if request.route_hint == "robot_task":
                 prompt, payload, schema = robot_request(request, compact, literals=literals)
+                if request._v4 is not None:
+                    from ..v4.truth import project
+                    prompt, payload, schema = project(prompt, payload, schema, request._v4, visual=VISUAL.get() is not None or bool(getattr(getattr(self,"light",None),"heads",{}).get(False)))
                 return QwenStageRequest(stage="task_understanding", prompt=prompt,
                     content=prompt_payload(payload), schema=schema, response_format="json_schema",
                     understanding_domain="robot_task", literals=literals)
@@ -570,8 +651,62 @@ class QwenHTTPProvider:
         )
         return self._call_request(request, parse, retry_index=retry_index, retry_reason=retry_reason)
 
-    @timed("qwen.call", component="brain.models")
     def _call_request(self, request: QwenStageRequest, parse=None, *, retry_index=0, retry_reason=None):
+        """Bound transient inference errors here, below every side effect.
+
+        Semantic repairs, paginated C+D and explicit correction requests have
+        their own validation. Do not wrap them in another retry loop.
+        """
+        from ..semantic_context import ACTIVE
+        if ACTIVE.get() is not None and request.stage == "task_understanding":
+            from ..semantic_planning.evidence import edit_request
+            request, parse = edit_request(request, parse)
+        attempt = current_attempt()
+        if not attempt:
+            return self._call_once(request, parse, retry_index=retry_index, retry_reason=retry_reason)
+        stage = request.stage
+        limit = min(self.timeout, attempt.model_limit(stage))
+        while True:
+            phase = "vision" if any(x in stage for x in ("vision", "observation", "placement")) else "model"
+            attempt.advance("retry" if retry_index else phase, timeout=limit + 1)
+            try:
+                return self._call_once(request, parse, retry_index=retry_index,
+                                       retry_reason=retry_reason, timeout=limit)
+            except QwenProviderError as exc:
+                cause = exc.__cause__
+                if exc.code == "model_capacity":
+                    reason = exc.code
+                elif isinstance(cause, httpx.TimeoutException):
+                    reason = "model_timeout"
+                elif isinstance(cause, httpx.TransportError):
+                    reason = "model_unavailable"
+                elif isinstance(cause, httpx.HTTPStatusError) and (
+                        cause.response.status_code in {408, 429} or cause.response.status_code >= 500):
+                    reason = "model_unavailable"
+                elif exc.code == "model_output_not_json" and (
+                    stage not in {"context_decomposition", "task_decomposition", "skill_planning"}
+                    # V4.11's single C+D reader has no internal JSON retry loop.
+                    # Legacy paginated readers keep their original repair budget.
+                    or (stage == "context_decomposition" and ACTIVE.get() is not None)
+                ):
+                    reason = exc.code
+                elif exc.code == "model_envelope_invalid":
+                    reason = exc.code
+                else:
+                    raise
+                if retry_index or not attempt.retry("qwen:" + stage, reason):
+                    raise QwenProviderError(reason, code=reason) from exc
+                if reason == "model_capacity":
+                    # The local backend can reject a whole concurrent batch.
+                    # Stagger the only retry in the worker, never in the HTTP loop.
+                    time.sleep(min(limit / 4, .35 + .19 * (attempt.identifier % 5)))
+                retry_index, retry_reason = 1, reason
+            finally:
+                attempt.advance("planning")
+
+    @timed("qwen.call", component="brain.models")
+    def _call_once(self, request: QwenStageRequest, parse=None, *, retry_index=0, retry_reason=None,
+                   timeout=None):
         """Execute one already-built request and retain historical diagnostics."""
         from ..response_language import language
         if request.stage in {"task_understanding", "composite_understanding", "task_decomposition",
@@ -641,17 +776,21 @@ class QwenHTTPProvider:
                     http_timing.annotate(request_body_bytes=len(json.dumps(payload, ensure_ascii=False).encode("utf-8")),
                                          prompt_bytes=len(prompt.encode("utf-8")))
                 if self.client is not None:
-                    response = self.client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=self.timeout)
+                    response = self.client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=timeout or self.timeout)
                 else:
                     with httpx.Client(transport=self.transport) as client:
-                        response = client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=self.timeout)
+                        response = client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=timeout or self.timeout)
             record["http_status"] = response.status_code
             record["response_request_id"] = response.headers.get("x-request-id")
             self.last_raw_text[stage] = self._redact(response.text)
             response.raise_for_status()
-            body = response.json()
-            if not isinstance(body, dict):
-                raise QwenProviderError("response body must be an object")
+            try:
+                body = response.json()
+                if not isinstance(body, dict):
+                    raise TypeError("invalid_response")
+            except (ValueError, TypeError) as exc:
+                raise QwenProviderError("invalid_model_envelope",
+                                        code="model_envelope_invalid" if current_attempt() else "provider_error") from exc
             usage = body.get("usage")
             # Only timings returned on this HTTP response are attributable.
             record["completion_id"] = body.get("id")
@@ -661,11 +800,15 @@ class QwenHTTPProvider:
             if isinstance(usage, dict):
                 record["usage"] = {k:v for k,v in usage.items() if k in {"prompt_tokens", "completion_tokens", "total_tokens"} and isinstance(v, int)}
                 record.update(record["usage"])
-            choice = body["choices"][0]
+            try:
+                choice = body["choices"][0]
+                raw = choice["message"]["content"]
+                if not isinstance(raw, str):
+                    raise TypeError("missing_content")
+            except (KeyError, IndexError, TypeError) as exc:
+                raise QwenProviderError("invalid_model_envelope",
+                                        code="model_envelope_invalid" if current_attempt() else "provider_error") from exc
             record["finish_reason"] = choice.get("finish_reason")
-            raw = choice["message"]["content"]
-            if not isinstance(raw, str):
-                raise QwenProviderError(f"{stage}: response content is not text")
             self.last_raw_text[stage] = self._redact(raw)
             if record["finish_reason"] == "length":
                 if record.get("understanding_domain") == "scene_query":
@@ -707,6 +850,8 @@ class QwenHTTPProvider:
             # distinguishable in the task report/UI.
             if isinstance(exc, QwenProviderError) and exc.code != "provider_error":
                 code = exc.code
+            elif current_attempt() and isinstance(exc, httpx.HTTPStatusError):
+                code = _capacity_code(exc.response) or "provider_error"
             elif stage == "vision_grounding" and isinstance(exc, ValidationError):
                 code = "vision_output_schema_invalid"
             else:
@@ -809,10 +954,12 @@ class QwenHTTPProvider:
         robot = fusion and request.route_hint == "robot_task"
         subject_kind = request._bound_subject_kind if robot else None
         if robot:
+            facts = request._v4
             request = TaskUnderstandingRequest(instruction=request.instruction,
                 route_hint="robot_task", task_memory=request.task_memory,
                 step_references=request.step_references, step_units=request.step_units,
                 role_names=request.role_names, preserve_omissions=request.preserve_omissions)
+            request._v4 = facts
         if not robot and request.asset_catalog is None and self.asset_catalog_snapshot is not None:
             # Direct callers use the same immutable snapshot for prompt,
             # revision and validation, just like BrainPipeline callers.
@@ -833,7 +980,14 @@ class QwenHTTPProvider:
                     from .fusion_domains import decode_output
                     from .fusion_roles import UnlistedNoun
                     try:
-                        value = decode_output(request.route_hint, stage_request.schema, value, compact,
+                        wire_schema = stage_request.schema
+                        if robot and facts is not None:
+                            from ..v4.truth import restore
+                            from .fusion_domains import robot_request
+                            visual_targets = {}
+                            value, layers, views = restore(value, wire_schema, facts, visual_targets=visual_targets)
+                            wire_schema = robot_request(request, compact, literals=stage_request.literals)[2]
+                        value = decode_output(request.route_hint, wire_schema, value, compact,
                                               preserve_omissions=request.preserve_omissions,
                                               group_counts=request.scene_context.get("focused_member_counts"),
                                               layout_context=request.scene_context, layout_bindings=layout_bindings)
@@ -905,6 +1059,16 @@ class QwenHTTPProvider:
                     if problem:
                         raise QwenProviderError(problem, code=problem)
             if robot:
+                if facts is not None and turn.task_intent:
+                    for i, op in enumerate(turn.task_intent.operations, 1):
+                        op.mechanism_layer = layers.get(f"op-{i}")
+                        if i in visual_targets:
+                            from ..contracts.task_intent import VisualTarget
+                            op.visual_target = VisualTarget.model_validate(visual_targets.pop(i))
+                    if visual_targets:
+                        raise ValueError("visual_operation_lost")
+                    for entity in turn.task_intent.entities:
+                        entity.view_index = views.get(entity.entity_id)
                 return turn
             if not (fusion and compact):
                 from ..semantics.layout_membership import preserve_ordering

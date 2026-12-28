@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:">
+<title>Brain V4.4 · 逐案对照</title>
+<style>
+:root{font:14px/1.5 system-ui,"Noto Sans CJK SC",sans-serif;color:#193753;background:#f0f4f7;font-variant-numeric:tabular-nums;--teal:#007561;--blue:#27517d;--rule:#cedbe5;--red:#9d3127}
+*{box-sizing:border-box}
+body{max-width:1640px;margin:auto;padding:22px 3vw 60px}
+h1{font-size:25px;margin:0 0 5px;letter-spacing:.3px}
+p{margin:5px 0 12px;color:#50657a}
+h2{font-size:18px;line-height:1.45;margin:0 0 6px}
+small{font-weight:normal;color:#516980}
+section,aside{border:1px solid var(--rule);border-radius:10px;background:white;padding:18px;min-width:0}
+a{color:#075e99}
+header{display:flex;justify-content:space-between;gap:10px;align-items:center}
+header span{font-weight:600;color:var(--teal);background:#e3efed;padding:8px 15px;border-radius:24px;white-space:nowrap}
+header strong{font-size:12px;letter-spacing:2px;color:var(--blue)}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:9px}
+td,th{text-align:left;padding:8px 10px;border-bottom:1px solid #e7edf2;vertical-align:top}
+th{background:#edf3f8;color:#304d6b;font-size:12px;white-space:nowrap}
+th:nth-child(n+2),#top td:nth-child(n+2){text-align:right}
+#top tbody tr:nth-child(2){background:#edf8f5}
+td:first-child{min-width:160px;font-weight:600}
+#top td{white-space:nowrap}
+.bar{position:relative;min-width:90px;background:linear-gradient(90deg,#e0efec var(--v),transparent var(--v));padding:0 6px}
+.bar.time{background:linear-gradient(90deg,#e4ecf9 var(--v),transparent var(--v))}
+#top,#paired{overflow:auto}
+main{display:grid;gap:15px;grid-template-columns:minmax(235px,26%) minmax(0,1fr);margin-top:15px;align-items:start}
+#filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+select,input{padding:9px;border-radius:6px;background:white;border:1px solid #b6c8d7;flex:1;min-width:0;font:inherit;color:#13385b}
+input{width:100%;margin-bottom:5px}
+select:focus,input:focus,button:focus-visible{outline:2px solid var(--teal)}
+#list{max-height:72vh;overflow-y:auto;scrollbar-width:thin}
+button{font:inherit;background:white;border:0;cursor:pointer;color:#23415e;width:100%;text-align:left;padding:10px 8px;border-bottom:1px solid #e9eef4}
+button:hover{background:#eff5ff}
+button.current{background:#dcedf9;border-left:3px solid #16619a;padding-left:7px}
+b.good{color:var(--teal)}
+b.bad{color:var(--red)}
+b.note{color:#8b5811}
+.badge{display:inline-block;font-size:12px;padding:2px 7px;border-radius:7px;background:#f4f7f9}
+#paired th{text-align:left}
+#paired td{min-width:104px}
+#paired td:first-child{min-width:165px}
+#paired td:nth-child(3){min-width:200px;overflow-wrap:anywhere}
+#paired td:last-child{min-width:135px}
+#paired table{font-size:13px;line-height:1.6}
+pre{background:#f2f5f7;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#26405c}
+summary{cursor:pointer;font-size:12px;color:var(--blue);margin:7px 0}
+.advanced{color:#375c78;font-size:12px}
+.sub{margin:6px 0 12px;padding:11px 13px;background:#f3f8f7;border-left:3px solid #7cafaa;overflow-wrap:anywhere}
+.switch{float:right;margin-left:10px}
+details{max-width:480px}
+details[open]{min-width:260px}
+#empty{color:#557182;padding:20px}
+@media(max-width:850px){body{padding:10px}main{grid-template-columns:1fr}#list{max-height:200px}h1{font-size:20px}section,aside{padding:12px}header{flex-wrap:wrap}}
+</style>
+<header><div><strong>ROBOT AGENT BRAIN · V4.4</strong><h1>把同一条指令放到九条链路中对照</h1></div><span>离线规划　·　无控制下发</span></header>
+<p>上表使用首测，点击左侧指令可检查各条链路的模型调用、预期任务、实际参数、错误和回退过程。部分样本保留了三次独立试验。</p>
+<section><div id="top"></div><p class="advanced">模块共 520 条，其中 296 条适合单个任务。完整场景按 180 组计，查询包含答复核对。带指令不符指产生了计划且与标注有差异。时间含回退。</p></section>
+<main><aside><div id="filters"><select id="sec" aria-label="任务类型"><option value="">全部场景</option></select><select id="risk" aria-label="按结果筛选"><option value="">所有结果</option><option value="risk">指令不符</option><option value="changed">结论不同</option><option value="failed">任一失败</option><option value="fall">有回退</option><option value="rep">三次复测</option></select></div><input id="needle" placeholder="按编号或指令查找" aria-label="输入筛选条件"><p id="count"></p><div id="list"></div></aside>
+<section id="stage"></section></main>
+<script>
+const db=/* EVIDENCE */;
+const $=s=>document.querySelector(s);
+const h=s=>String(s??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+const pct=f=>f!=null?(100*f).toFixed(1)+"%":"—", sec=f=>f!=null?f.toFixed(2)+" s":"—";
+const keys=Object.keys(db.paths);
+const tasks={history:"历史任务",simple:"新增简单",complex:"复杂混合",interference:"编辑与查询",memory:"多轮记忆"};
+const facts=Object.fromEntries(db.cases.map(c=>[c.no,c]));
+const get=(p,n)=>db.records[p]?.[n]||[];
+const base=p=>db.cases.map(c=>get(p,c.no)[0]).filter(Boolean);
+const seen=db.cases.filter(c=>keys.some(p=>get(p,c.no).length>0));
+const tallies=Object.fromEntries(keys.map(p=>{
+ let t=base(p),a=t.filter(r=>r.section==="simple");
+ return [p,{n:t.length,passed:t.filter(r=>r.passed).length,risk:t.filter(r=>r.risk).length,fast:t.filter(r=>r.turns[0].accepted).length,avg:t.length?t.reduce((a,o)=>a+o.seconds,0)/t.length:null,simple:a.length?a.reduce((a,o)=>a+o.seconds,0)/a.length:null}]
+}));
+const maxTime=Math.max(...Object.values(tallies).map(t=>t.avg),1);
+const color=(n,bad=n>0)=>'<b class="'+(bad?"bad":"good")+'">'+h(n)+'</b>';
+let markup='<table><thead><tr><th>规划链路</th><th>模块正确 / 受理</th><th>受理正确率</th><th>有效命中率</th><th>场景正确 / 组数</th><th>带指令不符</th><th>简单平均</th><th>全部平均</th><th>较 B 节时</th></tr></thead><tbody>';
+for(const p of keys){
+ const v=db.modules[p], s=tallies[p];
+ markup+='<tr><td>'+p+"　"+h(db.paths[p])+'</td><td>'+(v?v.correct+" / "+v.accepted:"—")+'</td><td>'+pct(v?.semantic_success)+'</td><td><div class="bar" style="--v:'+pct(v?.hit??0)+'">'+pct(v?.hit)+'</div></td><td>'+s.passed+" / "+s.n+'</td><td>'+color(s.risk)+'</td><td>'+sec(s.simple)+'</td><td><div class="bar time" style="--v:'+pct(s.avg/maxTime)+'">'+sec(s.avg)+'</div></td><td>'+(tallies.B?.avg?pct(1-s.avg/tallies.B.avg):"—")+'</td></tr>';
+}
+$("#top").innerHTML=markup+"</tbody></table>";
+for(const [k,v]of Object.entries(tasks))$("#sec").add(new Option(v,k));
+function mode(n,r){
+ const seen=keys.map(p=>get(p,n)[0]).filter(Boolean);
+ if(!r)return true;
+ return r==="risk"?seen.some(x=>x.risk):r==="changed"?new Set(seen.map(x=>x.passed)).size>1:r==="failed"?seen.some(x=>!x.passed):r==="fall"?seen.some(x=>x.fallback):keys.some(p=>get(p,n).length>1);
+}
+const fmt=o=>o.length?o.map(a=>h(a.skill)+" ("+Object.entries(a).filter(([k,x])=>k!=="skill"&&x!=null).map(([k,v])=>h(k)+"="+h(JSON.stringify(v))).join(", ")+")").join("<br>"):"无机器人指令";
+let selected=Number(location.hash.slice(1))||100;
+function draw(no,trial=1){
+ selected=no;
+ const c=facts[no];
+ let row=keys.map(p=>get(p,no)[trial-1]).find(Boolean);
+ if(!row)return;
+ document.querySelectorAll("#list button").forEach(e=>e.classList.toggle("current",Number(e.dataset.no)===no));
+ const len=Math.max(...keys.map(p=>get(p,no).length));
+ let block=len>1?'<select class="switch" id="repeats" aria-label="复测轮次">'+[...Array(len).keys()].map(i=>'<option value="'+(i+1)+'" '+(trial===i+1?'selected':'')+'>第 '+(i+1)+' 次</option>').join("")+"</select>":"";
+ block+='<small>第 '+no+' 组　·　'+tasks[c.section]+'</small><h2>'+h(c.text)+'</h2>'+(c.follow?'<h2>→ '+h(c.follow)+'</h2>':'');
+ block+='<div class="sub"><b>预期</b>　'+row.turns.map((a,i)=>(i?"第二轮　":"")+fmt(a.expected)).join("<br>")+(c.check?"<br>查询要求　"+h(c.check):"")+'</div>';
+ block+='<div id="paired"><table><thead><tr><th>链路与时间</th><th>组判定</th><th>输出及偏差</th><th>调用与证据</th></tr></thead><tbody>';
+ for(const p of keys){
+  const r=get(p,no)[trial-1];
+  if(!r)continue;
+  block+='<tr><td>'+p+"　"+h(db.paths[p])+'<br>'+sec(r.seconds)+'</td><td>'+color(r.passed?'通过':r.risk?'指令不符':'未通过',!r.passed)+(r.fallback?'<br><span class="badge">回退</span>':"")+(r.fast?'<br><span class="badge">快速受理</span>':"")+'</td>';
+  block+='<td>'+r.turns.map((u,i)=>(r.turns.length>1?"<b>第 "+(i+1)+" 轮</b>　":"")+h(u.outcome)+"<br>"+fmt(u.actual)+(u.reason.length?'<br>'+color(u.reason.join(", "),true):"")+(u.code?"<br>"+h(u.code):"")+(u.reply?'<details '+(c.check?'open':'')+'><summary>答复</summary>'+h(u.reply)+"</details>":"")+(u.notes?'<div class="advanced">'+h(u.notes)+'</div>':"")).join("<hr>")+'</td>';
+  block+='<td>'+r.turns.map(t=>'<details><summary>'+sec(t.seconds)+' · '+t.stages.length+' 次</summary>'+t.trace.map((a,i)=>'<a target="_blank" rel="noreferrer" href="'+h(a)+'">'+h(t.stages[i])+'</a>').join("<br>")+'<pre>'+h(JSON.stringify(t.router,null,2))+'</pre>'+t.input_tokens+' 输入 / '+t.output_tokens+' 输出</details>').join("")+'<a href="'+h(r.file)+'">完整记录</a></td></tr>';
+ }
+ $("#stage").innerHTML=block+"</tbody></table></div>";
+ if($("#repeats"))$("#repeats").onchange=e=>draw(no,+e.target.value);
+}
+function filter(){
+ const q=$("#needle").value.trim().toLowerCase(),key=$("#sec").value,kind=$("#risk").value;
+ const list=seen.filter(c=>(!key||c.section===key)&&mode(c.no,kind)&&(!q||String(c.no)===q||(c.text+" "+(c.follow||"")).toLowerCase().includes(q)));
+ $("#count").textContent=list.length+" / "+seen.length+" 组";
+ $("#list").innerHTML=list.map(c=>'<button data-no="'+c.no+'"><small>'+String(c.no).padStart(3,"0")+'　'+tasks[c.section]+'</small><br>'+h(c.text)+(c.follow?" → "+h(c.follow):"")+'</button>').join("");
+ if(!list.length)$("#stage").innerHTML='<p id="empty">没有符合条件的指令。</p>';else draw(list.some(c=>c.no===selected)?selected:list[0].no);
+}
+$("#list").onclick=e=>{const b=e.target.closest('button');if(b){draw(+b.dataset.no);location.hash=b.dataset.no;}};
+$("#needle").oninput=filter;$("#sec").onchange=filter;$("#risk").onchange=filter;
+filter();
+</script></html>
+

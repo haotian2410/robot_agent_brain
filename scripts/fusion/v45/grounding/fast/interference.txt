@@ -1,0 +1,61 @@
+# base scene | reason full planning is required | utterance
+E001|multiple|把红苹果和易拉罐一起放进碗
+E002|multiple|帮我把这两瓶调料都收到托盘里
+E003|multiple|把杯子和叉子分别摆在篮子的两侧
+E045|multiple|把那两支笔放到桌面右侧
+E028|multiple|除了红色的以外都放到桌上
+E002|multiple|Place both bottles inside the tray.
+E003|multiple|Put the fork and cup behind the basket.
+E003|multiple|Stack all the plates on the table.
+E006|sequence|把香蕉摆在杯子后面，随后拿起叉子
+E001|sequence|请把苹果放进碗，再把碗放到罐子前
+E041|sequence|把杯子放在水瓶前面然后把水瓶拿起来
+E003|sequence|左手拿杯子，右手把叉子扔进篮子里
+E002|sequence|右边的瓶子放托盘里左边的瓶子放在桌上
+E028|sequence|把绿色积木放在红色上面再拿黄色的
+E045|sequence|Put one pen to the left of the other and pick up the block.
+E005|sequence|Put the apple in the drawer and close it.
+E001|mix|先把苹果改成黑色，再装进碗里
+E002|mix|帮忙新增一个调料瓶放托盘里
+E003|mix|把杯子放进篮子然后告诉我杯子颜色
+E006|mix|把香蕉放到杯子前面，叉子删掉
+E001|mix|Put the apple in the bowl, then make it blue.
+E041|mix|Create a new cup and set it next to the bottle.
+E001|negation|先不要把苹果拿去放进碗里
+E006|negation|把香蕉放到杯子旁边这件事先别做
+E041|negation|别动杯子，也不要移动瓶子
+E045|negation|不要拿左边的笔放到另一支前面
+E003|negation|Don't put the cup into the basket yet.
+E041|negation|Never set the cup beside the bottle.
+E002|revision|算了，还是右边那瓶
+E001|revision|苹果改成放罐子右边
+E003|revision|把它换到篮子后面
+E001|revision|还是照刚才的方式把苹果放到碗里吧
+E006|revision|Put it in the cup instead.
+E045|revision|The other one, please.
+E044|mechanism|帮忙把香蕉装进关着的抽屉里
+E044|mechanism|把香蕉放进抽屉
+E044|mechanism|把西兰花放入抽屉里
+E044|mechanism|请先把抽屉拉出来，再把香蕉放进去
+E044|mechanism|Place the banana in the closed drawer.
+E044|mechanism|Put the broccoli inside the drawer.
+E003|query|盘子旁边是不是有一把叉子
+E041|query|把杯子移到瓶子旁边行不行？
+E001|query|你能告诉我苹果有没有放在碗里吗
+E045|query|看看右边的笔在另一支的哪个方向
+E028|query|Is the red block stacked on the green one?
+E006|query|Would the fork fit inside the cup?
+E001|edit|在场景编辑器里将苹果挪到碗的左边
+E041|edit|不使用机器人，直接移动杯子到水瓶旁边
+E028|edit|修改绿积木的坐标，让它在红积木前面
+E006|edit|在杯子旁边添加一根香蕉
+E003|edit|Set the cup to blue in the editor.
+E045|edit|In the scene editor reposition the left pen behind the other pen.
+E041|layout|把杯子和水瓶排成一行
+E028|layout|让机械臂把所有积木摆成三角形
+E002|layout|把瓶子沿托盘的边缘等距排列
+E028|layout|Arrange all the blocks in a circle.
+E001|conditional|如果碗是空的就把苹果放进去
+E003|conditional|等我确认后再把餐叉放到盘子上
+E041|conditional|If the bottle is empty put the cup behind it.
+E041|conditional|Only set the cup beside the bottle when I say so.

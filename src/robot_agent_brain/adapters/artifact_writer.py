@@ -59,6 +59,11 @@ class ArtifactWriter:
                 self._write(scene_path, payload)
                 codec.load(scene_path)
                 artifacts["scene_config"] = str(destination / "scene_config.json")
+            if getattr(report,"preview",None) and report.run_status == "success":
+                if result is not None or report.preview.get("dispatchable") is not False:
+                    raise ValueError("preview_dispatch_conflict")
+                self._write(staged / "commands.preview.json", report.preview)
+                artifacts["preview"] = str(destination / "commands.preview.json")
             if result is not None and report.run_status == "success":
                 if result.commands is not None:
                     if scene is None or (result.commands.scene_id, result.commands.scene_version) != (scene.scene_id, scene.scene_version):

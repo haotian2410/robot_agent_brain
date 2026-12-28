@@ -3,6 +3,7 @@ from collections import Counter
 
 
 _PUBLIC_FIELDS = (
+    "direct_margin", "domain_margin", "direct_candidate", "direct_proposal", "direct_sha256",
     "stage", "status", "request_id", "finish_reason", "http_status",
     "prompt_sha256", "schema_sha256", "skill_md_sha256", "wire_format",
     "catalog_revision", "understanding_domain", "route_error", "guard_status",

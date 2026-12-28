@@ -1,0 +1,53 @@
+# Independent evaluation. Each line is one bilingual family. Do not fit on these.
+[direct_robot]
+夹起绿色的奇异果|Grasp the green kiwi
+麻烦拿一下台面上最靠前的剪刀|Please lift the frontmost scissors
+请把六角螺母抓起来|Grab the hex nut for me
+请夹住印着条纹的保温瓶|Grip the striped flask
+右臂抓取最外侧的玩偶|With the right arm grab the outermost doll
+帮我把木勺放在咖啡壶前方|Set the wooden spoon in front of the coffee pot
+将梨子放进纸篓|Drop the pear in the wastebasket
+麻烦把胶带放在订书机后面|Place the tape behind the stapler
+把剪刀放到黑色文件盘上|Put the scissors on the black document tray
+左臂把小车放进塑料盆里|Use the left arm to put the car in the basin
+请拉开床头柜最底层的抽屉|Pull open the lowest drawer of the nightstand
+把烤箱的门打开一下|Open the oven door please
+合上右侧橱门|Shut the right cupboard door
+推上床头柜的最下面那个抽屉|Push the bottom drawer of the nightstand closed
+[standard]
+帮我也夹起那一个|Please grasp that one as well
+把刚选好的那件放到盘子边上|Put the selected item beside the dish
+原先那只杯子先不要拿了|Leave the original cup alone
+把上轮的目标送到这里|Bring last turn's target here
+你说的第一支|The first one you mentioned
+把剩下的都装到小盒子里|Pack the remaining ones in the small box
+把它放到螺母后面|Set it behind the nut
+放到同一个盘子上|Put it on the same plate
+把那扇门再关一下|Close that door again
+换成把梨装到纸盒中|Instead put the pear in the carton
+帮我同时抓住两个矿泉水瓶|Grasp two water bottles together
+把桌上的文具放到右边的筐子里|Put the stationery in the bin on the right
+把剪刀还有胶带收进盒子|Pack the scissors and tape together
+把三颗葡萄分装到两个碗中|Divide three grapes between two bowls
+把桃子放进冰箱|Put the peach inside the fridge
+把盘子放到碗柜里面|Place the plate inside the cupboard
+把笔装进最下层的抽屉|Put the pen in the bottom drawer
+拿走烤箱里面的面包|Remove the bread from inside the oven
+拿起梨放入纸篓最后把纸篓搬到左侧|Pick up the pear, put it in the bin and move the bin left
+抓住绿色橡皮然后开烤箱|Grab the green eraser then open the oven
+把最小的玩具拿起来，再把最大的染红|Pick up the smallest toy and turn the largest red
+把纸箱放到桌上再数一下橙子|Set down the carton and count the oranges
+打开右边的橱门后把盐放进去再关门|Open the right cupboard, stow the salt and shut the door
+帮我把药瓶交给另一只手|Hand the medicine bottle over to the other arm
+请把果汁从壶里倒进玻璃杯|Pour the juice into the glass
+用机器人把瓶盖排成弧线|Use the robot to arrange the caps in an arc
+把左边的梨移动到碗右侧|Move the pear to the right of the bowl
+在烤箱旁边添一盏小灯|Add a lamp next to the oven
+把文具盒换成红色|Recolor the pencil case red
+把木勺缩小一点|Make the wooden spoon smaller
+把剪刀排成三角形|Arrange scissors in a triangle
+刚刚的抓取成功了吗|Did the grasp succeed
+杯子能放进收纳盒吗|Would the cup fit inside the bin
+柜台上有多少杯果汁|How many juice glasses are on the counter
+不要抓取金色螺母|Do not grab the gold nut
+停止打开烤箱的动作|Stop opening the oven

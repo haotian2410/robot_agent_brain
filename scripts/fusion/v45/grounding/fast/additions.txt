@@ -1,0 +1,61 @@
+# Scene pair | source & ref IDs in the scored sim image | IDs on the real image | relation | arm | utterance
+E001|12 3|6 11|inside|2|右手把红苹果放到碗里面吧
+E001|15 12|3 6|behind|1|易拉罐麻烦放在苹果的后方
+E001|12 15|6 3|right|1|苹果搁到罐子右侧就可以
+E001|15 3|3 11|front|2|With the right hand, put the can in front of the bowl.
+E001|15 12|3 6|near|1|请把罐子摆在红苹果附近
+E002|3 9|6 3|inside|1|把靠左的调料瓶放入托盘里
+E002|16 9|9 3|inside|2|用右臂把最右侧的瓶子装到托盘里面
+E002|16 3|9 6|behind|1|把右边的调料瓶摆在另一瓶后方
+E002|3 16|6 9|front|1|Put the left bottle in front of the other one.
+E002|16 9|9 3|right|1|帮忙把右边那瓶调料放在托盘右侧
+E003|2 5|9 13|on|2|用右手把左边那只盘子叠到右边的盘子上
+E003|5 2|13 9|on|1|右边的餐盘请叠放在另一只上面
+E003|8 13|4 3|inside|1|麻烦将黄色杯子放进收纳筐里
+E003|6 8|10 4|right|2|右臂把叉子移到杯子的右侧
+E003|8 6|4 10|left|1|Put the yellow cup to the left of the fork.
+E003|6 13|10 3|behind|1|餐叉放到篮筐后方吧
+E005|10 9|6 2|inside|1|苹果请放入已经打开的抽屉里
+E005|10 9|6 2|inside|1|Place the apple inside the open drawer, please.
+E006|4 8|4 9|inside|1|请你把红叉子放进橙色的杯子里
+E006|13 4|5 4|front|2|用右手将香蕉摆在叉子前方
+E006|4 13|4 5|near|1|把叉子搁到香蕉边上吧
+E006|13 8|5 9|behind|1|把黄色的香蕉挪到水杯后方
+E006|4 8|4 9|left|2|Place the red fork left of the cup using the right arm.
+E007|8 2|8 2|inside|1|将香蕉放进开着的抽屉里面
+E021|21 7|5 7|on|1|劳驾把香蕉放到切菜板上面
+E021|21 7|5 7|front|1|帮忙把香蕉摆在绿色砧板的前面
+E021|21 7|5 7|left|1|Set the banana on the left of the cutting board.
+E028|3 10|8 6|on|1|黄色的积木请叠到红积木上面
+E028|12 3|3 8|right|1|把绿积木放到黄色积木右边
+E028|10 12|6 3|near|1|红色积木搁绿色积木旁边即可
+E028|12 10|3 6|behind|1|Please set the green block behind the red block.
+E041|15 10|6 8|left|1|左臂将杯子放到水瓶的左边
+E041|10 15|8 6|right|2|用右臂把水瓶拿起来放在杯子右侧
+E041|10 15|8 6|near|1|水瓶就搁在水杯旁边吧
+E041|15 10|6 8|front|2|With your right arm move the cup in front of the bottle.
+E044|11 12|6 9|front|1|把香蕉挪到西兰花前边去
+E044|12 11|9 6|right|1|西兰花请摆在香蕉的右边
+E045|19 2|3 7|behind|1|把最左边的笔放到另一支的后方
+E045|2 19|7 3|front|1|右边那支笔请放在另一支笔前面
+E045|19 2|3 7|left|1|Place the left pen to the left of the other pen.
+S001/V005|14 22|11 12|right|1|香蕉给我摆到杯子右边
+S001/V005|22 14|12 11|front|1|杯子放香蕉前面就可以了
+S001/V005|14 22|11 12|left|1|Set the banana to the left of the cup.
+S009/P045|63 21|13 12|on|2|用右臂将餐叉放到盘子上
+S009/P045|63 21|13 12|near|1|麻烦把叉子搁到盘子旁边
+S009/P045|63 21|13 12|behind|2|Put the fork behind the plate with the right hand.
+S009/P047|51 35|15 16|behind|2|右手把左侧杯子放到另一只杯子后面
+S009/P047|35 51|16 15|right|1|把靠右的杯子摆在左边那个杯子的右方
+S029/U011|63 60|11 12|front|1|易拉罐请搁在碗前面
+S029/U011|63 60|11 12|inside|1|请帮忙将易拉罐放进碗里
+S029/U011|63 60|11 12|near|1|Leave the can near the bowl.
+S033/U013|12 44|13 11|on|1|请将最右边的盘子叠在最左边的盘子上
+S033/U013|44 12|11 13|front|1|用左手把最左侧的盘子移到最右侧的盘子前方
+S037/V039|10 42|12 11|inside|2|请用右手把勺子放进碗里面
+S037/V039|10 42|12 11|left|1|勺子请摆到碗的左侧
+S037/V039|10 42|12 11|on|1|Lay the spoon on the bowl.
+S037/V037|20 42|11 12|behind|2|右手把杯子放到碗的后方
+S037/V037|20 42|11 12|near|1|把杯子摆到碗的附近
+S037/V037|20 42|11 12|right|1|将杯子移到碗的右侧
+S037/V037|20 42|11 12|front|1|Place the cup in front of the bowl, please.

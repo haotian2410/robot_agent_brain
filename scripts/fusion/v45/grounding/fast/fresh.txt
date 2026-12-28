@@ -1,0 +1,17 @@
+# A previously annotated scene and role pair | new relation | arm | new instruction
+E004|inside|1|左边那只餐盘，帮我放到筐里
+E009|inside|2|请用右手把易拉罐装进白碗
+E010|inside|2|右手帮我把餐叉放入收纳筐
+E021|on|1|香蕉就放到那块绿色的砧板上吧
+E023|on|2|用右臂把杯子放在右侧的餐盘上面
+E029|on|1|请将水杯搁在靠左的盘子上
+E042|right|1|请把苹果拿到白碗的右边放好
+E050|front|1|帮我把香蕉摆到橙色杯子的正前方
+E054|behind|1|把绿色那块积木放到红色积木后面
+E056|right|1|左边这支笔，放到另一支笔的右边去
+E062|left|2|请用右手将碗摆在苹果左边
+E064|behind|2|用右臂把叉子挪到橙色水杯后边
+E068|left|1|请把最右边那瓶放在托盘左边
+E087|front|1|把苹果搁在易拉罐的前面就行
+E092|near|1|把水杯放得靠近水瓶一点
+E099|near|2|With your right arm, leave the can beside the bowl.

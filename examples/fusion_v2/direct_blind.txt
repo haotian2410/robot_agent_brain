@@ -1,0 +1,53 @@
+# New families evaluated after freezing thresholds, heads, gates and motion policy.
+[direct_robot]
+请拿起螺旋桨|Please pick up the propeller
+抓起橙色的曲别针|Grab the orange paper clip
+把写着数字八的卡片拿起来|Pick up the card marked eight
+拿起离边缘最远的毛刷|Lift the brush furthest from the edge
+请用右手去拿白色海螺|Please grab the white conch using your right gripper
+把胡萝卜放进饭盒|Put the carrot in the lunchbox
+把海绵放在水龙头正下方的盘子上|Place the sponge on the dish under the tap
+将药片放到纸巾上面|Place the tablet on the napkin
+把垫圈放在螺栓的左边|Put the washer to the left of the bolt
+请把手表放到黑色眼镜前面|Put the watch in front of the black glasses
+帮忙打开打印机盖|Open the lid of the printer
+打开电视柜右边那扇门|Open the right door of the TV stand
+把壁橱关上|Close the closet
+请合上珠宝盒的盖子|Shut the lid of the jewelry box
+[standard]
+给我看看右边那一个|Show me the other one on the right
+不用捡了|Stop picking that up
+换到黄色的那里去|Switch to the yellow one instead
+放回刚才的位置|Place it back where it was
+那个就留在这里吧|Leave that here
+请将先前打开的合上|Please shut what you opened before
+改用另一边那只手抓同一个|Grab the same item with the other hand instead
+接着夹|Continue gripping
+请抓起蓝的那件|Grab the blue one
+把剩余的放进网兜|Place the rest inside the mesh bag
+袋子要打开吗|Should the bag be opened
+白色的药瓶在哪|Where is the white pill bottle
+说说架子上有啥|Tell me what is on the shelf
+能告诉我水杯是否已被拿起|Tell me whether the mug was picked up
+看一下百叶窗是不是关的|Check if the blinds are closed
+帮忙新增一个粉色小猪|Add a pink pig
+把打印机往后移三厘米|Move the printer back three centimeters
+顺时针旋转木箱|Rotate the wooden crate clockwise
+把左手旁边的饼干删了|Remove the biscuit next to the left hand
+毛巾改成黑色|Make the towel black
+复制两个手电筒|Duplicate the flashlight twice
+在桌上铺一圈硬币|Arrange the coins in a circle on the table
+让机械臂把饮料摆到同一条线上|Use the robot to line up the drinks
+将三个糖果放到大盘里|Put three candies on the big plate
+把食物放进袋子|Put the food in the bag
+把小熊和兔子都拿起来|Pick up the bear and the rabbit
+抓起一对袜子|Pick up a pair of socks
+把所有骰子装进杯里|Put every die into the cup
+将咖啡倒进玻璃杯|Pour coffee into the glass
+把羽毛传给左臂|Pass the feather to the left arm
+用两只手托起显示器|Raise the monitor using both hands
+先拿起扇子再关门|First pick up the fan and then close the door
+将奶酪放进合上的保鲜柜|Place the cheese in the closed cooler
+关窗后打开前门|Close the window and open the front door
+挪开玩偶然后拿起小船|Move the doll aside and pick up the boat
+把鞋盒放到地毯上并告诉我鞋盒的颜色|Put the shoebox on the rug and tell me its color

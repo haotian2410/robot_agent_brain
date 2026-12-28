@@ -1,0 +1,41 @@
+const {JSDOM, VirtualConsole}=require("jsdom");
+const fs=require("node:fs");
+const assert=require("node:assert/strict");
+const bugs=[];
+const consoleEvents=new VirtualConsole().on("jsdomError",x=>bugs.push(x));
+const {window}=new JSDOM(fs.readFileSync(process.env.Q+"/case_review.html","utf8"),{runScripts:"dangerously",virtualConsole:consoleEvents});
+const get=id=>window.document.getElementById(id);
+const count=()=>get('list').children.length;
+const input=(id,term)=>{
+  get(id).value=term;
+  get(id).dispatchEvent(new window.Event(id==="q"?"input":"change"));
+};
+assert.equal(bugs.length,0);
+assert.equal(count(),726);
+assert.equal(window.document.querySelectorAll('article').length,2);
+assert.equal(JSON.parse(get("evidence").textContent).cases.length,726);
+input("mode","真机照片");input("span","独立盲测二");
+assert.equal(count(),48);
+input("filter","误收");assert.equal(count(),3);
+get("live").click();get("next").click();get("prev").click();
+get("reset").click();input("q","U001");assert.equal(count(),1);
+assert.ok(get("text").textContent.includes("锅盖"));
+assert.ok(window.document.querySelectorAll('rect').length>=6);
+input("q","N017");assert.equal(count(),1);
+assert.ok(get("goal").textContent.includes("橡皮擦"));
+input("q","__no_result__");assert.equal(get("detail").hidden,true);
+get("reset").click();assert.equal(count(),726);
+const evidence=JSON.parse(get("evidence").textContent).cases;
+const placed=evidence.find(row=>row.region&&row.new.hit);
+if(placed){
+  input("mode",placed.mode);input("q",placed.id);
+  if(!get("live").checked)get("live").click();
+  assert.equal(count(),1);
+  assert.equal(window.document.querySelectorAll('rect[stroke="#cc93ff"]').length,2);
+  assert.ok(window.document.querySelectorAll("circle").length>=1);
+}
+get('reset').click();input('filter','入口误收');
+assert.equal(count(),evidence.filter(x=>x.new.bad_preview).length);
+assert.equal(bugs.length,0);
+console.log("PASS. Gallery parsed, 726 rows, filters, SVG overlays, tabs, pagination and reset.");
+window.close();

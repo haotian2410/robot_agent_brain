@@ -17,11 +17,12 @@ from robot_agent_brain.web.service import AgentService
 from test_component_runtime import object_
 
 
-def test_last_planned_step_does_not_get_completed_by_a_prior_edit(tmp_path, monkeypatch):
+def test_last_planned_step_does_not_get_completed_by_a_prior_edit(tmp_path, monkeypatch, request):
     from test_composite_orchestrator import Split, ARM_STEPS, LEFT, place_on_table, walk
     monkeypatch.setattr(Split, "fusion_router", object(), raising=False)
     walked = walk(tmp_path, ARM_STEPS[:2], [LEFT, place_on_table()],
                   "先把苹果向左移动10厘米，然后把苹果放到桌面上")
+    request.addfinalizer(walked.service.tasks.close)
     assert walked.result["outcome"] == "plan_ready"
     assert walked.result["executed"] is False
     assert "只生成了计划" in walked.result["reply"]

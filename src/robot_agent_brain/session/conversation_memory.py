@@ -166,6 +166,7 @@ class FailureChain(BaseModel):
     root_task_id: str | None = None
     state: FailureChainState = FailureChainState.WAITING_USER
     failed_user_turn_ids: list[str] = Field(default_factory=list, max_length=5)
+    archived_failure_count: int = Field(default=0, ge=0, exclude_if=lambda v: v == 0)
     last_attempt_turn_id: str | None = None
     last_failure_request_id: str | None = None
     latest_question: str | None = None
@@ -183,20 +184,24 @@ class FailureChain(BaseModel):
     platform_signature: str | None = None
     config_fingerprint: str | None = None
 
-    def register_failed_turn(self, turn_id: str) -> int:
+    def register_failed_turn(self, turn_id: str, *, continuous=False) -> int:
         if turn_id not in self.failed_user_turn_ids:
+            if continuous and len(self.failed_user_turn_ids) == 5:
+                # Keep the short audit window, not an expiry on the manifest.
+                self.failed_user_turn_ids.pop(0)
+                self.archived_failure_count += 1
             if len(self.failed_user_turn_ids) >= 5:
                 self.state = FailureChainState.EXHAUSTED
             else:
                 self.failed_user_turn_ids.append(turn_id)
                 self.lifecycle_revision += 1
-                if len(self.failed_user_turn_ids) >= 5:
+                if not continuous and len(self.failed_user_turn_ids) >= 5:
                     self.state = FailureChainState.EXHAUSTED
-        return len(self.failed_user_turn_ids)
+        return self.failed_user_turn_count
 
     @property
     def failed_user_turn_count(self) -> int:
-        return len(self.failed_user_turn_ids)
+        return self.archived_failure_count + len(self.failed_user_turn_ids)
 
     def capture_steps(self, turn: ConversationTurn, result: dict, *, context=None) -> None:
         """Use one authoritative source, in order of fidelity.
@@ -293,7 +298,7 @@ class ConversationMemory(BaseModel):
             return updated
         raise ValueError("conversation_turn_not_found")
 
-    def begin_failure(self, turn: ConversationTurn, *, question: str | None = None,
+    def begin_failure(self, turn: ConversationTurn, *, question: str | None = None, continuous=False,
                       draft: SemanticDraft | None = None, policy: dict[str, Any] | None = None) -> FailureChain:
         chain = self.unresolved_chain
         if chain is None or chain.state == FailureChainState.EXHAUSTED:
@@ -307,7 +312,7 @@ class ConversationMemory(BaseModel):
             self.active_failure_chain = chain
         chain.latest_question = question
         chain.last_attempt_turn_id = turn.turn_id
-        chain.register_failed_turn(turn.turn_id)
+        chain.register_failed_turn(turn.turn_id, continuous=continuous)
         turn.context_chain_id = chain.chain_id
         turn.root_failure_turn_id = chain.root_failure_turn_id
         self.upsert_turn(turn)

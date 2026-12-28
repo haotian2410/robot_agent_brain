@@ -1,0 +1,37 @@
+# new negative regressions kept out of training and initial diagnosis.
+E001|mix|将罐子削掉一半放到水果左边
+E001|mix|把苹果刷绿搁到碗前面
+E028|mix|把黄色积木放大一倍叠到绿色积木上
+E003|mix|请将叉子擦干放到水杯右边
+E006|mix|把香蕉剥皮切片放在杯子后方
+E041|mix|把杯子翻过来搁到水瓶左面
+E002|mix|把右边的瓶子擦一下放进托盘
+E003|mix|把杯子洗干净摆在盘子上
+E028|mix|先把黄色积木复制一份排在绿块后面
+E006|mix|Paint the cup green and place it beside the banana.
+E041|mix|Fill the cup with water before putting it behind the bottle.
+E001|mix|Print the label, attach it to the can and put the can next to the apple.
+E001|conditional|罐子没动的话把苹果放在碗里
+E003|conditional|餐盘是空的就将叉子放在上面
+E002|conditional|托盘有空再把右边那瓶摆进去
+E006|conditional|看见香蕉就把杯子摆到它前面
+E028|conditional|红块还在原位时才能把绿块放到红块前面
+E045|conditional|左边那支能用的话把它放在积木上
+E005|conditional|当柜子打开时才把苹果放入抽屉
+E003|conditional|等我喊停以后才把水杯放到篮子旁
+E044|conditional|Put the broccoli inside the drawer only if the handle is visible.
+E041|conditional|Unless the bottle is empty, put the cup behind the bottle.
+E006|conditional|The banana needs to go inside the cup once I give you the signal.
+E028|conditional|When I say go put the yellow block on the green block.
+E044|sequence|把抽屉打开将香蕉收进去
+E044|sequence|开抽屉把西兰花放入抽屉内
+E005|sequence|把苹果放进抽屉将它推回去
+E003|sequence|将杯子搁到叉子右边接下来取一只盘子
+E003|sequence|请把叉子收到篮子里并把盘子叠起来
+E001|sequence|将苹果搁进碗里，举起罐子
+E002|sequence|把左边的瓶子摆到托盘里，把另一瓶递给我
+E028|sequence|左手抓住绿色的积木，右手放下红色的积木
+E041|sequence|Put the cup just behind the bottle; lift the bottle.
+E005|sequence|Open the drawer, put the fruit inside, close the drawer.
+E003|sequence|Place the fork in the basket and lift the yellow cup.
+E045|sequence|Place the right pen in front of the left pen. Lift the block.

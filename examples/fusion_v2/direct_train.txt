@@ -1,0 +1,110 @@
+# Independent operations from the historical p5p sessions, plus paired training examples.
+[direct_robot]
+帮我拿起桌上的苹果。|Pick up the apple on the table.
+拿起苹果。|Pick up an apple.
+把苹果放进篮子里。|Place an apple in the basket.
+打开柜门。|Open the cabinet.
+把苹果拿起来。|Lift the apple.
+用右臂拿起蓝色的香蕉。|Grab the blue banana with your right arm.
+用左手拿起苹果。|Use the left arm to pick up the apple.
+拿起瓶子。|Pick up the bottle.
+左手拿起瓶子。|Take the bottle with the left hand.
+用右手拿起杯子。|Lift the cup with the right hand.
+把抽屉拉开。|Open the drawer.
+拉开抽屉。|Pull the drawer open.
+关上抽屉。|Close the drawer.
+把扳手拿起来。|Pick up the wrench.
+帮我拿起工作台上的电钻。|Grab the drill from the workbench.
+关上柜门。|Shut the cabinet door.
+把魔方放进托盘|Put the cube in the tray
+拿起桌面右侧的螺丝刀|Pick up the screwdriver on the right
+抓住黄色的球|Grab the yellow ball
+夹起左边的香蕉|Grip the banana on the left
+请把螺丝刀放到托盘里|Please put the screwdriver on the tray
+把苹果放到香蕉右边|Place the apple to the right of the banana
+把红球放进箱子|Put the red ball into the box
+把杯子放在餐盘旁边|Set the cup beside the plate
+把橙子放到碗里|Put the orange in the bowl
+把记号笔放到篮子左边|Place the marker left of the basket
+把水壶放到桌面上|Set the kettle on the table
+把第二层抽屉关好|Shut the second drawer
+请打开左边的柜门|Open the cabinet door on the left
+把微波炉门关上|Close the microwave
+[standard]
+把它放进刚才的篮子。|Put it into the previous basket.
+把苹果放进刚才的抽屉。|Place the apple in the same drawer.
+把它关上。|Close it.
+把苹果放到抽屉里。|Put the apple in the drawer.
+左边那个。|The left one.
+先抓起苹果再放进篮子|First pick up the apple then put it in the basket
+帮我把篮子里的水果都拿出来|Take out all fruit in the basket
+拿起苹果和香蕉|Pick up the apple and banana
+把笔和勺子放到托盘上|Place the pen and spoon on the tray
+把两个球放进箱里|Put two balls into the box
+把苹果放进柜子里|Put the apple into the cabinet
+把物品都放进箱子|Put everything into the box
+把所有杯子放进篮子|Place all cups in the basket
+再拿起一个苹果|Pick up another apple
+拿起上次那个杯子|Pick up the previous cup
+把另外一个放到左边|Put the other one on the left
+还是拿起它吧|Pick it up instead
+帮我也拿起来|Lift that too
+放到篮子里|In the basket
+换成右手拿|Use the right hand instead
+把它放在桌上|Put it on the table
+把刚才的也放进托盘|Put the previous one in the tray too
+把苹果也放进去|Put the apple in too
+把左边那个也夹起来|Grab that left one too
+别拿苹果|Do not pick up the apple
+不要打开柜门了|Don't open the cabinet
+取消拿苹果|Cancel picking up the apple
+你刚刚拿起苹果了吗|Did you pick up the apple
+我刚才让你拿苹果|I asked you to pick up the apple
+把苹果放进篮子了吗|Is the apple in the basket yet
+先把苹果涂蓝再拿起来|Paint the apple blue then pick it up
+先拿起杯子看看里面有什么|Pick up the cup and tell me what is inside
+打开柜门抓起香蕉|Open the cabinet and pick up the banana
+打开抽屉然后关上柜门|Open the drawer then close the cabinet
+抓起杯子再倒水|Pick up a cup then pour
+打开上面的抽屉再把苹果放进去|Open the top drawer and put the apple in
+拿起苹果放进篮子然后回到初始位置|Put the apple in the basket and return home
+用机械臂把香蕉摆成S形|Use the robot to arrange bananas in an S
+把苹果放到托盘再把魔方放到篮子|Move the apple to the tray and the cube to the basket
+把杯子从左手递给右手|Pass the cup from left hand to right
+[direct_robot]
+把铅笔放进文具盒|Put the pencil in the pencil case
+帮我把西瓜装进果篮|Put the watermelon in the fruit basket
+把遥控器放到盘子里|Put the remote into the plate
+将钥匙放进袋子里|Put the key inside the bag
+把纸巾放到小车上|Put the tissue on the car
+把鸡蛋放到锅里|Place the egg in the pot
+把香水放进小筐|Place the perfume in the little basket
+把扳手放到箱子里|Put the wrench into the crate
+把橡胶球放进托盘|Put the rubber ball in the tray
+把红色积木放到蓝色积木上|Place the red block on top of the blue one
+帮忙把尺子放在小碗的右边|Put the ruler on the right of the bowl
+把勺子放到盘子的后面|Place the spoon behind the plate
+拿起胶水|Pick up the glue
+抓起一根铅笔|Grasp one pencil
+把香蕉拿起来|Lift the banana
+抓住扳手|Grab the wrench
+[standard]
+拿起两把扳手|Pick up two wrenches
+抓起几支铅笔|Grab several pencils
+把书本和杯子拿起来|Pick up the book and the cup
+抓住三只小球|Grip three little balls
+拿起小车再拿起积木|Pick up the car then pick up the block
+先关好窗户然后拿起螺丝钉|Shut the window then pick up the screw
+把筷子拿起来，接着放回去|Lift the chopsticks and put them back
+拿起锤子然后拉开抽屉|Pick up the hammer and then pull the drawer out
+把橙子放进箱子再取出|Place the orange in the crate and take it out
+拿起上一个|Grab the previous one
+再把那本书放进去|Put that book in there too
+把刚才的螺丝刀放进工具箱|Put the previous screwdriver into the toolbox
+打开先前的柜子|Open the previous cabinet
+帮我抓起它|Please grab it
+把它们抓起来|Pick them up
+把所有玩具放进篮子里|Put all toys into the basket
+把勺子放到托盘里，问下还剩多少|Put the spoon into the tray and count the rest
+把牛奶放到冰柜里|Put the milk inside the freezer
+把扳手放进抽屉|Put the wrench inside the drawer

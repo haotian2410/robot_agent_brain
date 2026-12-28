@@ -1307,6 +1307,10 @@ class BrainSession:
             if result.session_action is None or result.session_action.action not in {"resume", "close"}:
                 raise ValueError("session_paused")
         if result.commands is not None:
+            ctx = getattr(self, "fusion_context", None) or {}
+            if "direct_turn" in ctx and getattr(self, "active_task_owner", None) is not None:
+                from ..context_v3.manifest.direct import verify_result
+                verify_result(ctx, result)
             if self.scene is not None:
                 from ..web.protocol import digest
                 committed_digest = digest(self.scene)

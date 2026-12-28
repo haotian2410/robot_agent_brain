@@ -65,7 +65,11 @@ def _instructions(view):
             payload["when_revising"] = revision
             payload["scope"] = (
                 "先确定当前目标。pending 只代表未执行的提议。同一对象也可以有全新的动作。"
-                "完整独立请求用 new_task，只有用户在改变原计划时才用 update。"
+                "完整独立请求用 new_task。仅改原动作已有参数时用 update，不能把原角色改成它本来的引用。"
+                "若用新动作替代原动作，尤其新动作需要原步骤没有的角色，创建 n 项。"
+                "只借用旧对象时用 follow_up，在新步骤 refs 中按新动作的角色引用旧对象，"
+                "例如搬运的源用 source。即使用户说改成，也不能用 edit 表示动作替换。"
+                "若要求保留其他待办或追加则用 update，保留相应 p 项并加入 n 项。"
             )
         else:
             payload.update(revision)
@@ -230,7 +234,12 @@ def _parse(view, raw, schema, previous, cursor, limit):
             if isinstance(i, dict) and isinstance(i.get("id"), str)
         ):
             raise ValueError("context_page_no_progress")
+    from ...semantic_context import ACTIVE
     page = decode(raw, view, schema=schema)
+    frame = ACTIVE.get()
+    if frame and frame.choice:
+        from ...semantic_planning.choices import exact_label
+        page = exact_label(page, frame.choice["alias"], frame.choice["offer"])
     if page.intent == "clarify" and page.question:
         import re
 
@@ -249,7 +258,11 @@ def _parse(view, raw, schema, previous, cursor, limit):
     if page.intent == "cancel":
         from ..manifest_safety import check_cancel
 
-        check_cancel(quote=view.current, pending=len(view.pending))
+        if frame and frame.withdraw:
+            from ...semantic_planning.revision import withdraw
+            withdraw(view.current, len(view.pending), view.pending[0].instruction if view.pending else "")
+        else:
+            check_cancel(quote=view.current, pending=len(view.pending))
     if page.intent in {"status", "clarify", "cancel"}:
         return page, len(view.current), True
     combined = _merge(view, previous, page)
@@ -596,7 +609,7 @@ def _correct_schema(schema, view, why, previous):
 def _correction(why):
     hint = {
         "context_update_no_change": "上次输出和待办完全相同，未体现任何变化。请根据原文核对 id 顺序、增删或修订。若只借用历史对象做新动作，使用 follow_up。不能确定则澄清。",
-        "context_edit_no_delta": "该角色的值与原计划完全相同。请重新比较动作本身。如果动词改变目标，例如从搬运改为抓取，且新动作和对象都已说清，用 new_task。quote 保留原话，instruction 从动作动词开始写成独立指令，去掉改口语气，保留本轮对象及限定，不补旧落点。不能换成相反方位。",
+        "context_edit_no_delta": "该角色的值与原计划完全相同。先判断动作是否改变。新动作借用旧实例时，必须用 follow_up，新步骤 n1 的 refs 填旧实例在新动作中的角色。代词必须显式回指，即使 instruction 已补全名称也不可省 refs。动作和对象都独立说清时用 new_task。quote 保留原话，instruction 去除改口语气，保留本轮对象及限定，不补旧落点，不反转方位。",
         "context_empty_edit": "edit 不得为空。撤回的 id 只放 removed，保留未改的 id 只写 id。",
         "context_reused_removal": "撤回的待办不得保留、修订或作为新目标的依赖。若取消旧目标后另有完整新要求，用 new_task，顶层 quote 写全文，steps 只列新要求。",
         "context_reference_polarity": "原文排除已选对象，但 refs 把它作为了正选。核对 exclude 或澄清所指。编号只写在 refs，instruction 保留自然语言指代，用类别名称补全省略的名词。",
@@ -768,6 +781,17 @@ def read(provider, view):
                     for r in draft.get("steps", ())
                     if r.get("edit")
                 ]
+                if any(
+                    "ref" in fields
+                    for row in current["unchanged_fields"]
+                    for fields in row["edit"].values()
+                ):
+                    current["correction"] += (
+                        '旧角色已绑定同一引用。若更换动作并复用原对象，按新角色引用，格式为'
+                        '{"intent":"follow_up","steps":[{"id":"n1","quote":"本轮完整原文",'
+                        '"instruction":"补全后的新动作","refs":{"新角色":"已确认的引用编号"}}]}。'
+                        "搬运源用 source，落点用 destination，单目标操作用 target。"
+                    )
             if correction == "context_source_incomplete" and not limit:
                 current["correction"] += _uncovered_prefix(view.current, draft)
             if (

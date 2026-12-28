@@ -1,0 +1,69 @@
+# Binary labels for the bilingual robot_task families in route_labels.txt.
+[direct_robot]
+抓起那个红色的苹果|Pick up the red apple.
+[standard]
+把水果放到托盘里|Put the fruit in the tray.
+[direct_robot]
+把香蕉放进篮子|Put the banana into the basket.
+拿起桌上最左边的笔|Pick up the leftmost pen on the table.
+帮我打开柜门|Open the cabinet door for me.
+关上第二个抽屉|Close the second drawer.
+把抽屉拉开一点|Pull the drawer open a bit.
+把抽屉推回去|Push the drawer shut.
+打开微波炉|Open the microwave.
+把苹果放在魔方上|Put the apple on the cube.
+把叉子放到盘子左边|Place the fork to the left of the plate.
+把勺子放在碗右侧|Put the spoon on the right of the bowl.
+把魔方放到托盘后面|Put the cube behind the tray.
+用机械臂把杯子移动到桌子中间|Move the mug to the middle of the table with the robot arm.
+拿起离托盘最近的工具|Pick up the tool closest to the tray.
+夹住瓶子|Grasp the bottle.
+[standard]
+松开夹爪|Release the gripper.
+放下手里的东西|Put down what you are holding.
+把手里的苹果放进柜子|Put the apple you are holding inside the cupboard.
+把它放进去|Put it in there.
+[direct_robot]
+左手拿起水瓶|Pick up the water bottle with the left arm.
+右臂把香蕉放进篮子|Use the right arm to put the banana in the basket.
+[standard]
+用双臂把水倒到杯子里|Pour water into the cup with both arms.
+把水瓶递给另一只手|Hand the water bottle over to the other arm.
+把瓶里的水倒进碗里|Pour the water from the bottle into the bowl.
+按下开关|Press the switch.
+把按钮按下去|Push the button.
+让机械臂回到初始位置|Send the robot arm home.
+[direct_robot]
+抓起两个苹果中的右边那个|Pick up the one on the right of the two apples.
+[standard]
+把苹果和香蕉都放入篮子|Put both the apple and the banana in the basket.
+把除了香蕉以外的水果放进托盘|Put all fruit except bananas into the tray.
+将桌面上的笔放到笔筒里|Put the pens from the table in the pen holder.
+让机械臂挪动一下篮子|Have the robot arm move the basket a little.
+[direct_robot]
+把熊猫放到苹果右侧|Put the panda on the right of the apple.
+关上微波炉门|Shut the microwave door.
+打开下面那层抽屉|Open the bottom drawer.
+[standard]
+把水果放回原处|Put the fruit back where it was.
+把这个罐子放到另一个旁边|Place this jar next to the other one.
+把叉子和勺子分别放到盘子两边|Put the fork and spoon on opposite sides of the plate.
+[direct_robot]
+拿起苹果，别松手|Pick up the apple and hold on to it.
+[standard]
+从抽屉里取出香蕉|Take the banana out of the drawer.
+[direct_robot]
+给我把杯子拿起来|Lift the cup for me.
+[standard]
+把那个蓝色的也放进去|Put the blue one in there too.
+用左臂接过右臂拿的杯子|Take the mug from the right arm with the left arm.
+[direct_robot]
+夹起桌面前方的记号笔|Pick up the marker at the front of the table.
+把螺丝刀放到西兰花上|Place the screwdriver on the broccoli.
+[standard]
+把糖盒放到柜子里面|Put the sugar box in the cabinet.
+[direct_robot]
+关一下门|Close the door.
+[standard]
+把那个球放在托盘前面|Place that ball in front of the tray.
+让右手把瓶子递到左手|Hand the bottle from the right arm to the left.
