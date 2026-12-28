@@ -71,6 +71,17 @@ class Worlds:
             workspace TEXT, sid TEXT, scene INTEGER, version INTEGER, generation TEXT,
             wid TEXT UNIQUE, PRIMARY KEY(workspace,sid))""")
 
+    def current_world(self, mode, sid):
+        """Read the session scope without opening a new generation or creating a graph."""
+        if mode == "sim_vision":
+            return self.active(sid)
+        if mode == "real":
+            return self.real_world(sid)
+        raise ValueError("invalid_camera_world")
+
+    def real_world(self, sid):
+        return self.config.world_id
+
     def active(self, sid):
         with closing(sqlite3.connect(self.bindings)) as db:
             row = db.execute(
@@ -81,7 +92,7 @@ class Worlds:
 
     def bind(self, mode, sid, scene=None, generation=None):
         if mode == "real":
-            return self.config.world_id
+            return self.real_world(sid)
         if mode != "sim_vision" or scene is None:
             raise ValueError("invalid_camera_world")
         key = (self.config.world_id, sid)
@@ -158,10 +169,13 @@ class SessionWorlds(Worlds):
         self.config = SimpleNamespace(world_id="sessions", graph_first=True)
         self._open(Path(output).resolve() / "camera-memory" / "state.sqlite3")
 
+    def real_world(self, sid):
+        return "real-" + hashlib.sha256(sid.encode()).hexdigest()
+
     def bind(self, mode, sid, scene=None, generation=None):
         if mode != "real":
             return super().bind(mode, sid, scene, generation)
-        wid = "real-" + hashlib.sha256(sid.encode()).hexdigest()
+        wid = self.real_world(sid)
         self.store.ensure(wid, mode)
         return wid
 

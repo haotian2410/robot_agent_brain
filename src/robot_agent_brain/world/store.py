@@ -149,12 +149,33 @@ class _Graph:
             cursor = parent.get("target")
         return location
 
+    def relocate_contents(self, root, *, uncertain=False):
+        """Containment and support propagate a carrier's region, never its pose."""
+        children = {}
+        for row in self.entities.values():
+            loc = row["location"]
+            if row["state"] != "removed" and loc.get("relation") in ("inside", "on"):
+                children.setdefault(loc.get("target"), []).append(row)
+        region = self.entity(root)["location"].get("region_id")
+        stack = [root]
+        while stack:
+            for child in children.pop(stack.pop(), ()):
+                eid = child["entity_id"]
+                child["location"].update(region_id=region)
+                child["location"].pop("pose", None)
+                child["location"].pop("nav_ref", None)
+                if uncertain or region is None:
+                    child.update(state="unverified", location_source="unknown")
+                self.invalidate(eid)
+                stack.append(eid)
+
     def move(self, region, pose=None):
         self.region(region)
         self.robot.update(region_id=region, pose=pose)
         for eid in self.robot["hands"].values():
             if eid is not None:
                 self.entity(eid)["location"]["region_id"] = region
+                self.relocate_contents(eid)
         _invalidate(self.robot)
 
     def navigation_confirmed(self, changes):
@@ -440,6 +461,7 @@ class _Graph:
                     location={"region_id": self.robot["region_id"]}, state="unverified"
                 )
                 entity["location_source"] = "unknown"
+                self.relocate_contents(eid, uncertain=True)
                 self.invalidate(eid)
         for arm, eid in new.items():
             if eid is not None and old.get(arm) != eid:
@@ -456,6 +478,7 @@ class _Graph:
                 self.entity(eid).update(
                     identity_source=self.source, location_source="grasp_confirmed"
                 )
+                self.relocate_contents(eid)
                 self.invalidate(eid)
         self.robot["hands"] = new
 
@@ -477,6 +500,7 @@ class _Graph:
             location_source="placement_confirmed", identity_source=self.source
         )
         _invalidate(self.robot)
+        self.relocate_contents(eid)
         self.invalidate(changes["target"])
         self.invalidate(eid)
 
@@ -537,6 +561,7 @@ class _Graph:
                 raise WorldError("holding_conflict")
             _transition(entity, self.location(eid, changes["location"]))
             entity["location_source"] = "entity_corrected"
+            self.relocate_contents(eid)
             self.invalidate(eid)
         entity.update(
             {k: changes[k] for k in ("kind", "label", "open_state") if k in changes}

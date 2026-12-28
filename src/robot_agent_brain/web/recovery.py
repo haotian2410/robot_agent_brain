@@ -191,12 +191,7 @@ def recover(service, row, mode):
         state = "completed"
         text = ("没有待处理的操作计划。", "There is no pending plan.")
         if history:
-            state = "waiting_user" if history[-1].get("question") else "planned_only"
-            text = (
-                ("上次操作还需要补充信息。", "The last request needs clarification.")
-                if history[-1].get("question")
-                else ("上次操作已生成预览，尚未执行。", "A preview is ready. No action has been executed.")
-            )
+            state, text = _operation_progress(service, row, mode, history[-1])
         return row, {
             "outcome": "answered",
             "status": "progress",
@@ -206,6 +201,31 @@ def recover(service, row, mode):
             "reply": replies.msg(lang, *text),
         }
     return row, None
+
+
+def _operation_progress(service, row, mode, turn):
+    if turn.get("question"):
+        return "waiting_user", ("上次操作还需要补充信息。", "The last request needs clarification.")
+    worlds = getattr(service, "worlds", None)
+    if worlds and turn.get("world_id") and turn.get("request_id"):
+        from ..world.policy import receipt_history
+
+        sid = row["session"]
+        wid = worlds.current_world(mode, sid)
+        if wid == turn["world_id"]:
+            snap = worlds.store.snapshot(wid)
+            if not snap["retired"]:
+                latest = receipt_history(worlds.store, snap, worlds.robot_id, [turn], limit=None)[0]
+                if latest["completed"]:
+                    return "control_completed", (
+                        "控制端已回报计划内技能执行完成，整体目标尚未验收。",
+                        "Control reported all planned skills complete. The overall goal is unverified.",
+                    )
+                if any(e["event_type"] == "execution_failed" for e in latest.get("control_feedback", ())):
+                    return "control_failed", ("控制端报告执行失败，已确认的进度仍保留。", "Control reported failure. Confirmed progress is preserved.")
+                if latest.get("control_feedback"):
+                    return "control_partial", ("已收到控制端反馈，尚未确认全部步骤完成。", "Control reported progress. Not all steps are confirmed.")
+    return "planned_only", ("已生成任务预览，尚未收到执行确认。", "A preview is ready. Execution is unconfirmed.")
 
 
 def prepare_result(store, row, value, blocked=False):
@@ -242,7 +262,8 @@ def prepare_result(store, row, value, blocked=False):
         value["_resumed_goal"] = row["payload"]["command"]
     if attempt.events:
         value.setdefault("metrics", {})["reliability"] = list(attempt.events)
-    value["recovery"] = recovery
+    if state == "reconciling" or value.get("status") != "progress" or "recovery" not in value:
+        value["recovery"] = recovery
     return replies.render(value, row["response_language"], blocked=blocked)
 
 

@@ -84,3 +84,46 @@ def placeable(snapshot, rid, commands):
         ):
             return True
     return False
+
+
+def receipt_history(store, snapshot, rid, history, graph_first=True, *, limit=12):
+    wid = snapshot["world_id"]
+    memory = [dict(m) for m in history if m.get("world_id") == wid][-8:]
+    # A task receipt is immutable. Later milestones supply separate evidence
+    # for this conversation only. Do not infer completion from a partial grasp.
+    by_id = {m["request_id"]: m for m in memory if m.get("request_id")}
+    for turn in memory:
+        turn.pop("control_feedback", None)
+    for event in store.command_events(wid, list(by_id)):
+        if (
+            event["robot_id"] != rid
+            or event["world_revision"] > snapshot["world_revision"]
+        ):
+            continue
+        turn = by_id[event["request_id"]]
+        turn.setdefault("control_feedback", []).append(
+            {
+                "command_id": event.get("command_id"),
+                "event_type": event["event_type"],
+                "changes": {
+                    k: v
+                    for k, v in event["changes"].items()
+                    if k
+                    in (
+                        "entity_id",
+                        "target",
+                        "arm",
+                        "region_id",
+                        "hands",
+                        "relation",
+                        "open_state",
+                    )
+                },
+            }
+        )
+    for turn in memory:
+        if graph_first:
+            turn["completed"] = fulfilled(turn)
+        if limit and "control_feedback" in turn:
+            turn["control_feedback"] = turn["control_feedback"][-limit:]
+    return memory

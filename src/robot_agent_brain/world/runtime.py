@@ -7,7 +7,7 @@ from ..v4.vision import mark, write
 from .perception import inventory, visible
 from .placement import attach, attach_layout, current_layout
 from .planning import plan
-from .policy import fulfilled, initialized, placeable
+from .policy import initialized, placeable, receipt_history
 from .review import compare
 from .store import WorldError
 
@@ -78,39 +78,20 @@ def graph_bundle(
     supplied = frame
     frame = None
 
+    cached = None
+
+    def current_frame():
+        nonlocal cached
+        if cached is None:
+            cached = supplied() if callable(supplied) else supplied
+        return cached
+
     def observe():
         nonlocal route, snapshot, frame, images
-        frame = supplied() if callable(supplied) else supplied
+        frame = current_frame()
         route, snapshot = ingest(
             worlds, wid, rid, frame, folder, model, request_id, instruction, memory
         )
-        if hand_reader:
-            evidence = hand_reader(frame.meta)
-            if evidence is not None:
-                if evidence.get("observation_id") != frame.meta["observation_id"]:
-                    raise WorldError("stale_hand_evidence")
-                index = {o["local_id"]: o["id"] for o in visible(snapshot, rid)}
-                hands = {}
-                for arm, local in evidence["hands"].items():
-                    if local is not None and (
-                        type(local) is not int or local not in index
-                    ):
-                        raise WorldError("invalid_hand_entity")
-                    hands[arm] = None if local is None else index[local]
-                receipt = worlds.store.apply(
-                    wid,
-                    {
-                        "event_id": "hands-" + frame.meta["observation_id"],
-                        "event_type": "hands_confirmed",
-                        "source": "control",
-                        "robot_id": rid,
-                        "base_revision": snapshot["world_revision"],
-                        "changes": {"hands": hands},
-                    },
-                )
-                snapshot = worlds.store.snapshot(wid)
-                if receipt["world_revision"] != snapshot["world_revision"]:
-                    raise WorldError("observation_superseded")
         images = [frame.image]
         frame.image.save(folder / "rgb.png")
         numbered = visible(snapshot, rid)
@@ -126,55 +107,55 @@ def graph_bundle(
             ),
         )
 
-    if supplied is not None and (not graph_first or not initialized(snapshot, rid)):
-        observe()
     if snapshot["retired"]:
         raise WorldError("world_retired")
-    # A task receipt is immutable. Later milestones supply separate evidence
-    # for this conversation only. Do not infer completion from a partial grasp.
-    by_id = {m["request_id"]: m for m in memory if m.get("request_id")}
-    if graph_first:
-        for turn in memory:
-            turn.pop(
-                "control_feedback", None
-            )  # Only persisted receipts are authoritative.
-    for event in worlds.store.command_events(wid, list(by_id)):
-        if (
-            event["robot_id"] != rid
-            or event["world_revision"] > snapshot["world_revision"]
-        ):
-            continue
-        turn = by_id[event["request_id"]]
-        turn.setdefault("control_feedback", []).append(
+    evidence = None
+    refresh = not graph_first or not initialized(snapshot, rid)
+    if supplied is not None and hand_reader:
+        photo = current_frame()
+        evidence = hand_reader(photo.meta)
+        if evidence is not None:
+            if evidence.get("observation_id") != photo.meta["observation_id"]:
+                raise WorldError("stale_hand_evidence")
+            # Only an identical active view has a reusable local numbering.
+            view = snapshot["robots"].get(rid, {})
+            if any(local is not None for local in evidence["hands"].values()):
+                refresh |= (
+                    view.get("camera_id") != photo.meta["camera_id"]
+                    or view.get("image_ref") != photo.meta["image_sha256"]
+                )
+    if supplied is not None and refresh:
+        observe()
+    if evidence is not None:
+        index = {o["local_id"]: o["id"] for o in visible(snapshot, rid)}
+        hands = {}
+        for arm, local in evidence["hands"].items():
+            if local is not None and (type(local) is not int or local not in index):
+                raise WorldError("invalid_hand_entity")
+            hands[arm] = None if local is None else index[local]
+        receipt = worlds.store.apply(
+            wid,
             {
-                "command_id": event.get("command_id"),
-                "event_type": event["event_type"],
-                "changes": {
-                    k: v
-                    for k, v in event["changes"].items()
-                    if k
-                    in (
-                        "entity_id",
-                        "target",
-                        "arm",
-                        "region_id",
-                        "hands",
-                        "relation",
-                        "open_state",
-                    )
-                },
-            }
+                "event_id": "hands-" + photo.meta["observation_id"],
+                "event_type": "hands_confirmed",
+                "source": "control",
+                "robot_id": rid,
+                "base_revision": snapshot["world_revision"],
+                "changes": {"hands": hands},
+            },
         )
-    for turn in memory:
-        if graph_first:
-            turn["completed"] = fulfilled(turn)
-        if "control_feedback" in turn:
-            turn["control_feedback"] = turn["control_feedback"][-12:]
+        snapshot = worlds.store.snapshot(wid)
+        if receipt["world_revision"] != snapshot["world_revision"]:
+            raise WorldError("observation_superseded")
+        # A grasp may invalidate the view used to resolve the hand.
+        if frame and not snapshot["robots"][rid].get("observation_id"):
+            images = []
+    memory = receipt_history(worlds.store, snapshot, rid, memory, graph_first)
     if memory:
         write(folder / "operation_memory.json", memory)
 
     layout = None
-    if graph_first and frame and not memory:
+    if graph_first and images and not memory:
         from ..v4.layout import layout_candidate
 
         if layout_candidate(instruction, mode):
@@ -199,7 +180,7 @@ def graph_bundle(
             layout=layout,
         )
 
-    result = build(folder, graph_first and supplied is not None and not images)
+    result = build(folder, graph_first and supplied is not None and frame is None)
     if result["status"] == "needs_view":
         observe()
         result = build(folder / "with_view", False)
@@ -213,7 +194,7 @@ def graph_bundle(
         and placeable(snapshot, rid, result["handoff"]["commands"])
     ):
         try:
-            candidate = supplied() if callable(supplied) else supplied
+            candidate = current_frame()
         except (OSError, ValueError, RuntimeError) as exc:
             if str(exc) == "gateway_unlock_unconfirmed":
                 raise

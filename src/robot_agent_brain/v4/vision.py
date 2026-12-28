@@ -267,16 +267,20 @@ def plan_schema(arms):
     }
 
 
+def mechanism_state(row):
+    if row.get("open_state"):
+        return row["open_state"]
+    if str(row.get("kind", "")).casefold() in {
+        "cabinet", "drawer", "microwave", "door", "oven", "fridge", "refrigerator"
+    }:
+        return "unknown"
+    return None
+
+
 def compile_preview(plan, objects, arms, hands=None):
     """Check state and build a non-dispatchable preview. No arm state is committed."""
     table = {row["id"]: row for row in objects}
-    opened = {
-        k: v.get("open_state", "unknown")
-        for k, v in table.items()
-        if v.get("open_state")
-        or v.get("kind")
-        in {"cabinet", "drawer", "microwave", "door", "oven", "fridge", "refrigerator"}
-    }
+    opened = {k: state for k, v in table.items() if (state := mechanism_state(v))}
     if VISUAL.get() is not None:
         for o in objects:
             if o.get("open"):

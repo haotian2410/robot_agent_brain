@@ -17,7 +17,7 @@ from ..semantic_planning.camera import CameraProbe
 from ..semantic_planning.parser import _COLORS, _matches, _norm
 from ..semantic_planning.visual_names import name_key, object_words
 from ..v4.catalog import TaskSkillCatalog as Catalog
-from ..v4.vision import NUMBER, TEXT, ask, obj, plan_schema, write
+from ..v4.vision import NUMBER, TEXT, ask, mechanism_state, obj, plan_schema, write
 from .handoff import SELECT, validate_handoff
 
 ROLE = obj(
@@ -76,6 +76,32 @@ def _measurements(text):
             if isfinite(value) and value > 0:
                 result[key][m[0]] = value
     return result
+
+
+def _active_evidence(instruction, memory):
+    """Only validated measures of the active plan can survive a short revision."""
+    if not memory or memory[-1].get("completed"):
+        return instruction
+    active = memory[-1]
+    current = _measurements(instruction)
+    prior = _measurements(active.get("goal") or "")
+    quotes = []
+    for field, values in prior.items():
+        if current[field]:
+            continue
+        if active.get("question"):
+            quotes.extend(values)
+        for step in active.get("steps", ()):
+            if field not in step:
+                continue
+            quote = step.get("quantity_text")
+            choices = _measurements(quote)[field] if quote else values
+            quotes.extend(
+                text
+                for text, value in choices.items()
+                if abs(value - step[field]) <= 1e-8
+            )
+    return " ".join([instruction, *dict.fromkeys(quotes)])
 
 
 def _schema(arms, instruction=""):
@@ -143,6 +169,8 @@ def _objects(snapshot, robot, images):
             value = entity.get(field) or attrs.get(field)
             if value:
                 row[field] = value
+        if state := mechanism_state(dict(row, kind=name_key(row["kind"]))):
+            row["open_state"] = state
         if entity.get("color_conflict"):
             row["color_conflict"] = True
             row.pop("color", None)
@@ -432,14 +460,18 @@ def _compile(
     steps, table, hands, arms, robot_id, instruction, *, parsed=False, context=None
 ):
     """Lower both planners to Task references. Never expand a control-side skill."""
+    table = dict(table)  # Copy on write. Predictions never alter the snapshot.
     known = dict(hands)
     carrying_unknown = set()
-    state = {i: o["open_state"] for i, o in table.items() if "open_state" in o}
+    state = {i: value for i, o in table.items() if (value := mechanism_state(o))}
     changed, locations = {}, {}
     rows, tasks, memory = [], [], []
     review = not any(o["visible"] for o in table.values())
     previous = 0
-    for op in steps:
+    prerequisites = set()
+    queue = list(reversed(steps))
+    while queue:
+        op = queue.pop()
         skill = Catalog.by_name[op["skill"]]
         if not parsed:
             op = {
@@ -550,6 +582,33 @@ def _compile(
                 placement in ("inside", "visual_placement")
                 and state.get(target, "open") != "open"
             ):
+                if (
+                    state[target] == "unknown"
+                    and held is None
+                    and target not in prerequisites
+                ):
+                    prerequisites.add(target)
+                    # Run the prerequisite through the same arm, binding and
+                    # dependency checks. Its predicted effect prevents repeats.
+                    mechanism = dict(op["target"], entity_id=target)
+                    if mechanism["selection"] == "previous_location":
+                        mechanism = {
+                            "name": table[target]["label"],
+                            "entity_id": target,
+                            "selection": "specific",
+                        }
+                    queue.extend(
+                        [
+                            op,
+                            {
+                                "step": op["step"],
+                                "arm": arm,
+                                "skill": "Open",
+                                "item": mechanism,
+                            },
+                        ]
+                    )
+                    continue
                 raise NeedsClarification("open_required")
             if placement == "visual_placement":
                 if not op.get("description", "").strip() or "distance_m" in op:
@@ -575,6 +634,12 @@ def _compile(
                 params = {"PickUp": source, "PlaceOn": dest}
             if item and target:
                 locations[item] = [placement, target]
+            if item:
+                table[item] = dict(
+                    table[item],
+                    location={"relation": placement, "target": target},
+                    visible=False,
+                )
             known[arm] = None
         else:
             params = {"source": source, "target": dest}
@@ -598,6 +663,20 @@ def _compile(
                 else:
                     known.pop(arm, None)
                     carrying_unknown.add(arm)
+        for owner, eid in known.items():
+            if eid and eid in table:
+                locations.pop(eid, None)
+                previous_loc = table[eid].get("location", {})
+                table[eid] = dict(
+                    table[eid],
+                    location={
+                        "relation": "held_by",
+                        "robot_id": robot_id,
+                        "arm": owner,
+                    },
+                )
+                if previous_loc.get("target"):
+                    table[eid]["previous_location"] = previous_loc
         rows.append(
             {
                 "command_id": str(len(rows) + 1),
@@ -747,11 +826,23 @@ def plan(
             "confirmed_hands": hands,
             "objects": _context_rows(objects, instruction, memory, hands),
         }
-        evidence_text = instruction
-        if memory and memory[-1].get("question"):
-            evidence_text = memory[-1].get("goal", "") + " " + instruction
+        evidence_text = _active_evidence(instruction, memory)
         schema = _schema(arms, evidence_text)
         prompt = PROMPT
+        measures = _measurements(evidence_text)
+        if any(measures.values()):
+            data["quantity_options"] = [
+                {"quantity_text": quote, field: value}
+                for field, options in measures.items()
+                for quote, value in options.items()
+            ]
+            prompt += (
+                "\nquantity_options 是换算后的可用参数。动作指定距离或开合角度时，"
+                "必须把对应选项的两个字段直接写入该技能，与 skill 同级。"
+                "constraint 仅用于识别对象，不能代替技能参数。物体本身尺寸不作为动作参数。"
+            )
+        if evidence_text != instruction:
+            prompt += "\n仅在延续或修订当前任务时保留未修改步骤的原有距离或角度和对应 quantity_text。新任务不继承旧参数。"
         if graph_first:
             prompt += (
                 "\n当前观测可能有漏检或误分类。用户明确说出的普通名称，即使照片和共享图都找不到，也必须返回 ready "

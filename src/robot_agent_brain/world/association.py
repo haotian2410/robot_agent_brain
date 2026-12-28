@@ -189,7 +189,12 @@ def propose(rows, entities, view, bindings, same_camera):
             continue
         if key in scores:
             scores[key] += 0.10
-        elif entities[key[1]].get("location_source") == "placement_confirmed":
+        elif entities[key[1]].get("location_source") == "placement_confirmed" or (
+            previous.get("relation") in ("inside", "on")
+            and entities[key[1]]["state"] == "confirmed"
+            and entities.get(target, {}).get("location_source")
+            in ("grasp_confirmed", "placement_confirmed", "entity_corrected")
+        ):
             scores[key] = 0.65
             reasons[key] = "confirmed_support"
     final = _mutual(contenders | scores)
@@ -213,6 +218,17 @@ def propose(rows, entities, view, bindings, same_camera):
     for local, possible in potential.items():
         if not pool[local]:
             pool[local] = possible
+    # A disjoint detection cannot reuse a winner in this frame. Keep
+    # overlapping detections unresolved to avoid duplicating one object.
+    occupied = {eid: by_local[local]["bbox_2d"] for local, eid in final.items()}
+    for local, possible in pool.items():
+        if local not in final:
+            pool[local] = [
+                eid
+                for eid in possible
+                if eid not in occupied
+                or _iou(by_local[local]["bbox_2d"], occupied[eid]) > 0
+            ]
     return pool, {l: (e, reasons[l, e]) for l, e in final.items()}
 
 
