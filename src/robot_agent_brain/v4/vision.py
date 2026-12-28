@@ -190,7 +190,10 @@ class SimulationVisionProvider(RealVisionProvider):
     @classmethod
     def from_frame(cls, frame):
         # Discard projection boxes, depth, scene IDs and segmentation before deriving evidence.
-        return cls(frame.rgb, frame.camera_id)
+        camera = frame.camera_id
+        if isinstance(camera, str) and camera.isascii() and camera.isdecimal():
+            camera = int(camera)  # Gateway serializes numeric camera IDs as strings.
+        return cls(frame.rgb, camera)
 
 
 def plan_schema(arms):

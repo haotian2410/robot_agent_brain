@@ -172,6 +172,8 @@ class AgentService:
     def __init__(self, config, *, gateway_url="http://127.0.0.1:8099", ols_url="http://127.0.0.1:8000",
                  joint_inventory=None, camera_id=5, provider=None, platform_factory=None, control_skill_contract=None, visual_hand_feedback=None, worker_store=False):
         self.visual_hand_feedback=visual_hand_feedback
+        from ..world.service import configure
+        self.worlds = configure(config)
         if config.scene_id_bits != 32:
             raise ValueError("web_uint32_configuration_required")
         loopback_url(config.base_url)
@@ -504,6 +506,10 @@ class AgentService:
         return dict(runtime_mode=mode, execution_enabled=bool(
             mode == "sim_truth" and self.config.execution_enabled), operation_only=mode != "sim_truth")
 
+    def camera_preview_only(self, session_id):
+        return bool(getattr(self, "worlds", None) and self.worlds.private_api
+                    and self.tasks.binding(session_id)["runtime_mode"] != "sim_truth")
+
     @timed("web.execute", component="brain.web")
     def execute(self, identifier):
         from ..response_language import responding_in
@@ -665,7 +671,8 @@ class AgentService:
                 report, result, trajs = self._run_step(session, platform, request, identifier,
                     request.command, expected_turn_kind="robot_task", exported=exported)
                 result["quickCommandIds"] = request.quickCommandIds
-                result["execution_enabled"] = bool(self.config.execution_enabled)
+                result["execution_enabled"] = bool(
+                    self.config.execution_enabled and not self.camera_preview_only(request.sessionID))
             elif steps is None:
                 report, result, trajs = self._run_step(session, platform, request, identifier, request.command)
             elif fusion and len(steps) == 1 and not (cd and cd.prefix):
@@ -1701,6 +1708,10 @@ class AgentService:
                 "request_id": report.request_id, "goal": instruction,
                 "route": expected_turn_kind, "planned_commands": (result.get("plan") or {}).get("commands", []),
                 "outcome_before_dispatch": result["outcome"]})
+        if exported is not None and self.camera_preview_only(request.sessionID):
+            # The camera workspace is preview-only even when sim_truth execution
+            # is enabled on the same instance, including the sequence adapter.
+            result.update(dispatchable=False, executed=False, execution_enabled=False)
         if (result["outcome"] == "plan_ready" and result.get("dispatchable", True)
                 and "commands" in report.artifacts):
             if result.get("plan", {}).get("schema_version") == "4.1":
@@ -2783,6 +2794,12 @@ def create_http_app(service):
         try:
             if urlsplit('http://' + request.host).hostname not in {'127.0.0.1', 'localhost', '::1'}:
                 raise ValueError('loopback_host_required')
+            # Only an explicitly configured private instance uses the graph.
+            # The ordinary R1/Gateway profile and /health are unaffected.
+            worlds = getattr(service, "worlds", None)
+            if (worlds and worlds.private_api and request.path != "/health" and not request.path.startswith("/worlds/")
+                    and not worlds.brain_auth(request.headers.get("Authorization", ""))):
+                raise web.HTTPUnauthorized()
             if request.method == "POST":
                 preferred = request.headers.get("Accept-Language", "").split(",", 1)[0]
                 if preferred.strip().lower().startswith("en"):
@@ -2844,6 +2861,10 @@ def create_http_app(service):
 
     app = web.Application(middlewares=[errors, performance], client_max_size=100 * 1024 * 1024)
 
+    if getattr(service, "worlds", None) and service.worlds.private_api:
+        from ..world.api import register
+        register(app, service)
+
     def task_id(request):
         value = request.query.get("taskID", request.match_info.get("taskID", ""))
         if not value.isascii() or not value.isdigit() or not 0 < int(value) <= 2**53-1:
@@ -2853,6 +2874,7 @@ def create_http_app(service):
     @timed("web.accept", component="brain.web")
     async def start(request):
         payload = await request.json()
+        mode = None
         if isinstance(payload, dict):
             from ..response_language import turn_language
             text = payload.get("command")
@@ -2863,8 +2885,9 @@ def create_http_app(service):
             if payload.get("runtime_mode") not in (None, mode):
                 raise ValueError("runtime_mode_requires_new_session")
             if mode == "real":
-                from .protocol import PhotoTask
-                task = PhotoTask.model_validate(payload)
+                from .protocol import PhotoTask, WorldPhotoTask
+                schema = WorldPhotoTask if getattr(service, "worlds", None) else PhotoTask
+                task = schema.model_validate(payload)
                 async with service.mutex:
                     binding = service.tasks.binding(task.sessionID)
                     if binding["browser"] != task.browserID:
@@ -2879,6 +2902,8 @@ def create_http_app(service):
         if not isinstance(payload, dict) or not {"sessionID", "clientRequestID", "browserID", "sceneDigest"} <= payload.keys():
             raise ValueError("session_context_required: create/restore an explicit session first")
         value = StartTask.model_validate(payload)
+        if (value.graph_only or value.scene_generation is not None) and (mode != "sim_vision" or not getattr(service, "worlds", None)):
+            raise ValueError("runtime_input_mismatch")
         if value.change_kind == "platform_rebind":
             service.config.release_policy.deny_dynamic_platform()
         parsed = validate_web_scene(value.scene)
@@ -2956,7 +2981,7 @@ def create_http_app(service):
             names = value.get("_artifact_paths", value.get("artifacts", {}))
             if isinstance(names, dict):
                 value["artifacts"] = [{"name": name, "url": f"/tasks/{record['id']}/artifacts/{quote(name)}"}
-                                      for name in names if name in {"scene_config", "scene_patch", "commands", "sequence_handoff", "query_result", "debug", "preview", "manifest", "objects", "numbered", "placements", "rgb"}]
+                                      for name in names if name in {"scene_config", "scene_patch", "commands", "sequence_handoff", "query_result", "debug", "preview", "manifest", "objects", "numbered", "placements", "rgb", "handoff", "review", "order"}]
         return web.json_response({**replies.public_view(value),
                                  "taskID":record['id'],"sessionID":record['session']} if value else
                                  {"taskID":record["id"],"state":record["state"],"terminal":record["terminal"],
@@ -3045,7 +3070,7 @@ def create_http_app(service):
         record = service.tasks.get(task_id(request))
         value = record["result"] or {}
         name = request.match_info["name"]
-        if name not in {"scene_config","scene_patch","commands","sequence_handoff","query_result","debug","preview","manifest","objects","numbered","placements","rgb"}:
+        if name not in {"scene_config","scene_patch","commands","sequence_handoff","query_result","debug","preview","manifest","objects","numbered","placements","rgb","handoff","review","order"}:
             raise ValueError("artifact_not_found")
         target = value.get("_artifact_paths",{}).get(name)
         if not target:
@@ -3096,15 +3121,24 @@ def create_http_app(service):
         runtime = service.runtime_info(request.query.get("sessionID"))
         runtime["quick_command_execution_enabled"] = bool(
             runtime["runtime_mode"] != "real" and service.config.execution_enabled
+            and not (getattr(service, "worlds", None) and service.worlds.private_api and runtime["runtime_mode"] == "sim_vision")
             and service.config.asset_library_root)
         if runtime["operation_only"]:
+            worlds = getattr(service, "worlds", None)
+            if worlds:
+                runtime.update(graph_first=worlds.config.graph_first,
+                               graph_scope=("session" if not worlds.private_api else
+                                            "scene_session" if runtime["runtime_mode"]=="sim_vision" else "workspace"),
+                               world_api=worlds.private_api,
+                               placement_callback=worlds.private_api and not worlds.config.graph_first)
             from ..v4.catalog import TaskSkillCatalog
             return web.json_response({
                 "protocol": PROTOCOL_VERSION, **runtime,
                 "runtime_modes": ["sim_truth", "sim_vision", "real"],
                 "planning_protocols": [TaskSkillCatalog.version],
                 "execution_protocols": [], "dual_execution_ready": False,
-                "capabilities": ["rgb_observation", "task_skill_preview", "placement_2d_preview"],
+                "capabilities": ["rgb_observation", "task_skill_preview", "placement_2d_preview"] +
+                    (["world_graph", "world_task/1"] if getattr(service, "worlds", None) else []),
             })
         return web.json_response({
             "protocol": PROTOCOL_VERSION,

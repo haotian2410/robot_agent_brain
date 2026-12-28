@@ -36,6 +36,8 @@ class StartTask(BaseModel):
     runtime_mode: RuntimeMode | None = None
     model_config = ConfigDict(extra="forbid")
     command: str = Field(max_length=20000)
+    graph_only: bool = Field(default=False, strict=True, exclude_if=lambda v: v is False)
+    scene_generation: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,80}$", exclude_if=lambda v: v is None)
     quickCommandIds: list[str] | None = Field(default=None, min_length=1, max_length=20, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
@@ -49,7 +51,7 @@ class StartTask(BaseModel):
         if (not ids or len(set(ids)) != len(ids)
                 or not all(re.fullmatch(r"[A-Za-z0-9._-]{1,64}", item) for item in ids)):
             raise ValueError("invalid_quick_command_ids")
-        if self.command != "" or self.change_kind != "scene_edit" or self.runtime_mode == "real":
+        if self.graph_only or self.command != "" or self.change_kind != "scene_edit" or self.runtime_mode == "real":
             raise ValueError("quick_command_input_conflict")
         return self
     # The store distinguishes explicit locale from an omitted legacy field via model_fields_set.
@@ -85,6 +87,26 @@ class PhotoTask(BaseModel):
     @model_validator(mode="after")
     def nonempty_turn(self):
         if not self.command.strip() or not self.image_base64.strip():
+            raise ValueError("command_and_image_required")
+        return self
+
+
+class WorldPhotoTask(PhotoTask):
+    """Graph-only planning must be requested explicitly. Legacy photos stay mandatory."""
+    image_base64: str | None = Field(default=None, min_length=1)
+    camera_id: int | None = Field(default=None, ge=0)
+    graph_only: bool = Field(default=False, strict=True, exclude_if=lambda v: v is False)
+    task_key: str | None = Field(default=None, pattern=r"^[^/\s]+/[a-f0-9]{32}$", max_length=256, exclude_if=lambda v: v is None)
+    observation_revision: int | None = Field(default=None, ge=1, strict=True, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def nonempty_turn(self):
+        if not self.command.strip() or (self.task_key is None) != (self.observation_revision is None):
+            raise ValueError("invalid_world_request")
+        if self.graph_only:
+            if self.image_base64 is not None:
+                raise ValueError("graph_only_with_image")
+        elif not (self.image_base64 or "").strip() or self.camera_id is None:
             raise ValueError("command_and_image_required")
         return self
 

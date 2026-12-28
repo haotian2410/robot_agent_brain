@@ -1,5 +1,7 @@
 # 前端会话与离线照片
 
+R1 整合版默认启用[视觉状态图](world_graph_v414.md)。GET /brainCapabilities?sessionID=会话编号 可核对生效模式。real 无图请求需显式传 graph_only=true 并省略 image_base64。sim_vision 可用同一字段跳过截图，仍需场景版本和摘要。
+
 POST /sessions 创建会话。旧客户端省略 runtime_mode 时使用 sim_truth。恢复会话时提供原 sessionID，模式必须相同。更换模式时新建会话。
 
 ```json

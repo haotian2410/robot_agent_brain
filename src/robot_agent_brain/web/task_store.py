@@ -488,8 +488,10 @@ class TaskStore:
                 payload = _read_json(raw[0], dict) if raw else None
                 if not payload or not isinstance(payload.get("command"), str):
                     break
-                if result.get("status") in {"ready", "clarify"}:
-                    history.append(dict(goal=result.get("_resumed_goal") or payload["command"], executed=False,
+                graph = result.get("world_id")
+                if result.get("status") in {"ready", "clarify"} or (graph and result.get("status") == "review_required"):
+                    history.append(dict(**({"world_id": graph, "request_id": result.get("request_id")} if graph else {}),
+                                        goal=result.get("_resumed_goal") or payload["command"], executed=False,
                                         question=result.get("question"), steps=result.get("semantic_steps", [])))
                 # A failed explicit new task must not bring the old goal back.
                 if payload.get("new_task") or len(history) == 8:

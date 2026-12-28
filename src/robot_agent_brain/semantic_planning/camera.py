@@ -64,6 +64,8 @@ class CameraProbe:
                 self.unlocated = (task, text, values, slots)
                 self.trace["lane"] = "camera_review"
                 return None
+            if values.get("r") == "near" and any(o.get("_history_only") for o in obs["objects"]):
+                raise Abstain("missing_position")
             params = resolve(values, obs["objects"], text)
             plan = normalize(params, task, obs["objects"], arms, text)
             self.trace.update(lane="camera", operation=task)

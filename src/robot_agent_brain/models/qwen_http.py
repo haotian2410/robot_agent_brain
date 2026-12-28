@@ -694,7 +694,7 @@ class QwenHTTPProvider:
                     reason = exc.code
                 else:
                     raise
-                if retry_index or not attempt.retry("qwen:" + stage, reason):
+                if stage == "vision_identity" or retry_index or not attempt.retry("qwen:" + stage, reason):
                     raise QwenProviderError(reason, code=reason) from exc
                 if reason == "model_capacity":
                     # The local backend can reject a whole concurrent batch.

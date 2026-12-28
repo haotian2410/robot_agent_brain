@@ -39,24 +39,36 @@ def bundle(
     *,
     plan_override=None,
     confirmed_hands=None,
+    world_id=None,
+    platform_task=None,
 ):
     rid = "preview-" + uuid4().hex
     folder = service.output / sid / rid
-    result = preview(
-        service.app.provider,
-        folder,
-        frame,
-        instruction,
-        arms=arms,
-        mode=mode,
-        memory=memory,
-        observation=observation,
-        plan_override=plan_override,
-        confirmed_hands=confirmed_hands,
-    )
+    if world_id is not None:
+        from ..world.runtime import graph_bundle
+        from functools import partial
+        feedback = getattr(service, "visual_hand_feedback", None)
+        reader = partial(feedback, sid) if feedback and not service.worlds.private_api else None
+        result = graph_bundle(service.worlds, world_id, mode, service.app.provider,
+                              folder, frame, arms, instruction, memory, platform=platform_task,
+                              hand_reader=reader)
+    else:
+        result = preview(
+            service.app.provider,
+            folder,
+            frame,
+            instruction,
+            arms=arms,
+            mode=mode,
+            memory=memory,
+            observation=observation,
+            plan_override=plan_override,
+            confirmed_hands=confirmed_hands,
+        )
     files = dict(
         preview="commands.preview.json",
         review="task.review.json",
+        handoff="task.handoff.json",
         manifest="manifest.json",
         objects="objects.json",
         numbered="numbered.png",
@@ -129,8 +141,23 @@ def visual_task(service, record, mode):
             [] if data.get("new_task") else service.tasks.operation_memory(sid, tid)
         )
         with service.app.provider.web_task(tid):
-            if mode == "real":
-                provider = RealVisionProvider(
+            worlds = getattr(service, "worlds", None)
+            scene = None
+            lazy = worlds and worlds.config.graph_first and not data.get("graph_only")
+            if lazy and mode == "real":
+                arms = data["arms"]
+
+                def provider():
+                    return RealVisionProvider(base64.b64decode(data["image_base64"], validate=True), data["camera_id"])
+            elif lazy:
+                platform = service._bind(sid).platform
+                scene = validate_web_scene(data["scene"])
+                arms = scene_arm_count(scene)
+
+                def provider():
+                    return capture_for_preview(platform, scene, tid)
+            elif mode == "real":
+                provider = None if worlds and data.get("graph_only") else RealVisionProvider(
                     base64.b64decode(data["image_base64"], validate=True),
                     data["camera_id"],
                 )
@@ -138,12 +165,14 @@ def visual_task(service, record, mode):
             else:
                 platform = service._bind(sid).platform
                 scene = validate_web_scene(data["scene"])
-                provider = capture_for_preview(platform, scene, tid)
+                provider = (None if worlds and data.get("graph_only") else
+                            capture_for_preview(platform, scene, tid))
                 arms = scene_arm_count(scene)
             # A camera frame does not certify an empty gripper. Only the trusted
             # device adapter may attest frame-local hand IDs, never the language model.
             feedback = getattr(service, "visual_hand_feedback", None)
-            hands = feedback(sid, provider.meta) if feedback else None
+            hands = feedback(sid, provider.meta) if feedback and not worlds else None
+            world_id = worlds.bind(mode, sid, scene, data.get("scene_generation")) if worlds else None
             result = bundle(
                 service,
                 sid,
@@ -153,6 +182,8 @@ def visual_task(service, record, mode):
                 mode,
                 memory,
                 confirmed_hands=hands,
+                world_id=world_id,
+                platform_task=data if data.get("task_key") else None,
             )
             if mode == "sim_vision":
                 result["sceneDigest"] = digest(scene)

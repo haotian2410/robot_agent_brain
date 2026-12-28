@@ -85,6 +85,8 @@ class GroundedSlots(RoleSlots):
                 mods = self.trace["modifiers"][i]
                 ids = set(self.trace["candidates"][i])
                 selected = by_id[args[field]]
+                if selected.get("_history_only"):
+                    continue  # No crop or edge checks on historical identities.
                 box = selected["bbox_2d"]
                 direction = mods.get("direction")
                 # A sole visible match on the opposite side is not a sufficient

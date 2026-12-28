@@ -70,6 +70,9 @@ class BrainConfig(BaseModel):
     # An explicit V4.11 resource bundle activates the worker-local planner.
     # Omitting it preserves V4, V4.1 and V4.2 behavior.
     semantic_bundle: Path | None = None
+    # Optional, private camera workspace. Credentials are never part of this config.
+    world_config: Path | None = None
+    camera_graph_enabled: bool = True  # V4.11 R1 session default. Explicit workspace takes priority.
     # V4.2 requires explicit readouts. A missing readout leaves its lane unchanged.
     light_weights: Path | None = None
     light_visual_weights: Path | None = None
@@ -238,7 +241,7 @@ class BrainConfig(BaseModel):
             if "api_key" in user:
                 raise ValueError("config_secret_forbidden: use ROBOT_BRAIN_API_KEY")
             values.update(user)
-            for key in ("semantic_bundle", "fusion_router_weights", "direct_router_weights", "light_weights", "light_visual_weights", "assets", "defaults", "replay_file", "asset_library_root",
+            for key in ("world_config", "semantic_bundle", "fusion_router_weights", "direct_router_weights", "light_weights", "light_visual_weights", "assets", "defaults", "replay_file", "asset_library_root",
                         "asset_geometry_cache", "asset_category_index", "semantic_aliases",
                         "scene_layout_interiors", "scene_reference_catalog", "default_scene",
                         "control_skill_contract_path", "cooperation_facts_path"):
