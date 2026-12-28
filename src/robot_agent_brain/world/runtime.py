@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..v4.catalog import TaskSkillCatalog
 from ..v4.vision import mark, write
+from .association import compatibility
 from .perception import inventory, visible
 from .placement import attach, attach_layout, current_layout
 from .planning import plan
@@ -12,11 +13,58 @@ from .review import compare
 from .store import WorldError
 
 
+def _bind_continuing_holds(snapshot, rid, changes, evidence):
+    """Only a trusted, frame-scoped report can anchor an already occupied arm."""
+    if not evidence:
+        return
+    if evidence["observation_id"] != changes["observation_id"]:
+        raise WorldError("stale_hand_evidence")
+    previous = snapshot["robots"].get(rid, {}).get("hands", {})
+    detections = {row["local_id"]: row for row in changes["objects"]}
+    entities = {row["entity_id"]: row for row in snapshot["entities"]}
+    seen = set()
+    for arm, local in evidence["hands"].items():
+        if local is None:
+            continue
+        if type(local) is not int or local not in detections or local in seen:
+            raise WorldError("invalid_hand_entity")
+        seen.add(local)
+        eid = previous.get(arm)
+        if eid is None:
+            continue
+        old = entities.get(eid, {})
+        loc = old.get("location", {})
+        row = detections[local]
+        if (
+            old.get("state") != "confirmed"
+            or loc.get("relation") != "held_by"
+            or loc.get("robot_id") != rid
+            or loc.get("arm") != arm
+            or row.get("entity_id", eid) != eid
+            or compatibility(row, old) not in ("exact", "alias")
+        ):
+            raise WorldError("invalid_hand_entity")
+        # Reserve before ordinary association and crop review. Both deliberately
+        # exclude held entities. Store still checks uniqueness and ownership.
+        row["entity_id"] = eid
+
+
 def ingest(
-    worlds, wid, robot_id, frame, folder, model, request_id, instruction="", memory=()
+    worlds,
+    wid,
+    robot_id,
+    frame,
+    folder,
+    model,
+    request_id,
+    instruction="",
+    memory=(),
+    *,
+    evidence=None,
 ):
     snapshot = worlds.store.snapshot(wid)
     route, changes = inventory(model, folder, frame, snapshot, robot_id, worlds.media)
+    _bind_continuing_holds(snapshot, robot_id, changes, evidence)
     try:
         review = compare(
             model,
@@ -90,7 +138,16 @@ def graph_bundle(
         nonlocal route, snapshot, frame, images
         frame = current_frame()
         route, snapshot = ingest(
-            worlds, wid, rid, frame, folder, model, request_id, instruction, memory
+            worlds,
+            wid,
+            rid,
+            frame,
+            folder,
+            model,
+            request_id,
+            instruction,
+            memory,
+            evidence=evidence,
         )
         images = [frame.image]
         frame.image.save(folder / "rgb.png")
@@ -132,6 +189,9 @@ def graph_bundle(
         for arm, local in evidence["hands"].items():
             if local is not None and (type(local) is not int or local not in index):
                 raise WorldError("invalid_hand_entity")
+            held = snapshot["robots"][rid]["hands"].get(arm)
+            if held is not None and local is not None and index[local] != held:
+                raise WorldError("invalid_hand_entity")
             hands[arm] = None if local is None else index[local]
         receipt = worlds.store.apply(
             wid,
@@ -143,6 +203,9 @@ def graph_bundle(
                 "base_revision": snapshot["world_revision"],
                 "changes": {"hands": hands},
             },
+            observed_in=snapshot["robots"][rid]["observation_id"]
+            if any(hands.values())
+            else None,
         )
         snapshot = worlds.store.snapshot(wid)
         if receipt["world_revision"] != snapshot["world_revision"]:

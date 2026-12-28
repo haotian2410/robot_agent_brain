@@ -124,9 +124,9 @@ class _Graph:
             raise WorldError("entity_unavailable", 422)
         return row
 
-    def invalidate(self, eid):
+    def invalidate(self, eid, *, keep_view=None):
         for robot in self.robots.values():
-            if eid in robot["visible_ids"]:
+            if eid in robot["visible_ids"] and robot is not keep_view:
                 _invalidate(robot)
 
     def region(self, region):
@@ -442,7 +442,11 @@ class _Graph:
         )
         view.update(visible_ids=visible, pending=pending)
 
-    def hands_confirmed(self, changes):
+    def hands_confirmed(self, changes, *, observed_in=None):
+        # The trusted camera adapter reports what is already in this image.
+        # A subsequent grasp event, by contrast, invalidates the pre-motion view.
+        if observed_in is not None and observed_in != self.robot["observation_id"]:
+            raise WorldError("stale_hand_evidence")
         old, new = self.robot["hands"], changes["hands"]
         held = [eid for eid in new.values() if eid is not None]
         if len(set(held)) != len(held):
@@ -479,7 +483,12 @@ class _Graph:
                     identity_source=self.source, location_source="grasp_confirmed"
                 )
                 self.relocate_contents(eid)
-                self.invalidate(eid)
+                keep = (
+                    self.robot
+                    if observed_in and eid in self.robot["visible_ids"]
+                    else None
+                )
+                self.invalidate(eid, keep_view=keep)
         self.robot["hands"] = new
 
     def grasp_confirmed(self, changes):
@@ -845,7 +854,9 @@ class WorldStore:
             ).fetchone()
             return json.loads(row[0]) if row else None
 
-    def apply(self, world_id, event, *, persist_image=None, review=None):
+    def apply(
+        self, world_id, event, *, persist_image=None, review=None, observed_in=None
+    ):
         try:
             validated = WorldEvent.validate_python(event, strict=True)
             data = validated.model_dump(mode="json", exclude_none=True)
@@ -888,7 +899,10 @@ class WorldStore:
             before = deepcopy(state)
             graph = _Graph(state, rid, at, data["source"], review)
             # The discriminated input union limits dispatch to known event types.
-            getattr(graph, validated.event_type)(data["changes"])
+            if validated.event_type == "hands_confirmed":
+                graph.hands_confirmed(data["changes"], observed_in=observed_in)
+            else:
+                getattr(graph, validated.event_type)(data["changes"])
             state["world_revision"] += 1
             try:
                 WorldSnapshot.model_validate(state)

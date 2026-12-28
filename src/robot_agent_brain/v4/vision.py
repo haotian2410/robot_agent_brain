@@ -83,13 +83,15 @@ def mark(image, objects, points=()):
     return image
 
 
-def ask(model, folder, stage, prompt, data, images, schema, retry=0):
+def ask(model, folder, stage, prompt, data, images, schema, retry=0, *, reminder=None):
     parts = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     for image in images:
         buf = BytesIO()
         image.save(buf, "PNG")
         url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
         parts.append({"type": "image_url", "image_url": {"url": url}})
+    if reminder:
+        parts.append({"type": "text", "text": reminder})
     if stage == "task_skills" and data.get("operation_memory"):
         # End with the actual user turn, not a prior proposal or an image.
         parts.append(
@@ -353,8 +355,7 @@ def compile_preview(plan, objects, arms, hands=None):
                 raise ValueError("empty_hand")
             rel = op["relation"]
             if (
-                (op.get("base_relation", rel) == "inside"
-                 or VISUAL.get() is not None and rel=="visual_placement")
+                op.get("base_relation", rel) == "inside"
                 and opened.get(target, "open") != "open"
             ):
                 raise ValueError("open_required")

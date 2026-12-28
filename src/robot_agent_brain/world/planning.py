@@ -10,6 +10,8 @@ import re
 from math import isfinite
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
 from ..contracts.measured_length import LENGTH, UNITS, number, quoted_length
 from ..response_language import language, turn_language
 from ..semantic_context import VISUAL
@@ -43,8 +45,8 @@ selection 用 unique 表示单一明确的类名，多个可能的源先澄清�
 只执行当前指令，历史仅用于指代与修订。取消用 cancel，无法表达用 unsupported，主动澄清时给出具体问题。
 导航、找物、抓取细节由控制端完成。跨区域搬运仍是一次 PickAndPlace，已有持物改用 PlaceOn。
 已确认的位置与 previous_location 足以规划，当前不在视野、需要导航或夹爪当前为空都不是澄清理由。要求复原位置时，若源物唯一且 previous_location.target 已确认，空手直接输出 PickAndPlace，已持有才用 PlaceOn，target.selection=previous_location，按上一次关系还原。control_feedback 中已确认的部分效果优先于计划，不能重复已完成动作。
-给有开合状态且未打开的目标放入物品前先 Open。所有技能按依赖顺序列全，step 从 1 连续编号，同一步可有多个技能。
-双臂左 arm1 右 arm2。普通关系 inside/on/left/right/front/behind，具体分区、多层支撑、角落、图案等用
+仅在放入机构内部且未打开时先 Open。视觉选点本身不要求开门。外部表面不加 Open，内部视觉放置如需打开须明确列出 Open。遵守禁止开门等约束，有冲突则澄清。所有技能按依赖顺序列全，step 从 1 连续编号，同一步可有多个技能。
+双臂左 arm1 右 arm2。仅在关系足以表达完整放置要求时用 inside/on/left/right/front/behind。若要在某个面上再选择局部位置、空位、边角、分区、多层承载面或图案点位，不可简化成 on 或方向，必须用
 visual_placement，description 保留完整要求，相同布局使用同一个 group_id。即便目标在当前视野外或图中缺失，如需在目标上选择承载层面、分格、区域、空位，同样填写 visual_placement 和完整描述，留待到达现场后确认。
 只有用户明确指定距离或角度才输出数值和 quantity_text，后者必须逐字引用用户指定的数值和单位。不设默认距离或角度。
 """
@@ -87,9 +89,10 @@ def _active_evidence(instruction, memory):
     prior = _measurements(active.get("goal") or "")
     quotes = []
     for field, values in prior.items():
-        if current[field]:
+        # A new value supersedes a single operation, not a whole batch.
+        if current[field] and len(active.get("steps", ())) <= 1:
             continue
-        if active.get("question"):
+        if active.get("question") and not current[field]:
             quotes.extend(values)
         for step in active.get("steps", ()):
             if field not in step:
@@ -102,6 +105,95 @@ def _active_evidence(instruction, memory):
                 if abs(value - step[field]) <= 1e-8
             )
     return " ".join([instruction, *dict.fromkeys(quotes)])
+
+
+def _quantity_scope(step):
+    """A step can contain multiple actions. Ignore the arm so it can be revised."""
+
+    def identity(key):
+        role = step.get(key) or {}
+        return role.get("entity_id") or name_key(role.get("name") or "")
+
+    return step["step"], step["skill"], identity("item"), identity("target")
+
+
+def _check_revision(steps, instruction, memory):
+    """Historical quantities are available only to their own active operation."""
+    if not memory or memory[-1].get("completed") or memory[-1].get("question"):
+        return
+    prior = memory[-1].get("steps", ())
+    if len(prior) < 2:
+        return
+    current = _measurements(instruction)
+    for field, values in current.items():
+        old = {_quantity_scope(op): op for op in prior if field in op}
+        if not old:
+            continue
+        inherited = False
+        omitted = False
+        applied = False
+        for op in steps:
+            previous = old.get(_quantity_scope(op))
+            if field not in op:
+                omitted |= previous is not None and op.get("relation") == previous.get(
+                    "relation"
+                )
+                continue
+            quote = op.get("quantity_text", "")
+            if quote in values:
+                applied = True
+                continue
+            if not previous or abs(previous[field] - op[field]) > 1e-8:
+                raise NeedsClarification("quantity_unconfirmed")
+            inherited = True
+        if values and (omitted or (inherited and not applied)):
+            raise NeedsClarification("quantity_unconfirmed")
+
+
+def _offer_revision(schema, data, memory, instruction):
+    """Offer edits only on an untouched batch. Never replay a partially executed plan."""
+    if not memory:
+        return {}
+    active = memory[-1]
+    prior = active.get("steps", ())
+    if len(prior) < 2 or any(
+        active.get(k) for k in ("completed", "executed", "control_feedback", "question")
+    ):
+        return {}
+    if not Draft202012Validator(schema).is_valid({"status": "ready", "skills": prior}):
+        return {}
+    edits = {}
+    for field, values in _measurements(instruction).items():
+        for index, step in enumerate(prior):
+            if field not in step:
+                continue
+            for quote, value in values.items():
+                edits[str(len(edits) + 1)] = {
+                    "index": index,
+                    "quantity_text": quote,
+                    field: value,
+                }
+    if edits:
+        data["revision_options"] = [
+            {
+                "edit_id": key,
+                "operation": prior[edit["index"]],
+                "replace": {k: v for k, v in edit.items() if k != "index"},
+            }
+            for key, edit in edits.items()
+        ]
+        schema["anyOf"].insert(
+            0,
+            obj(
+                {
+                    "status": {"const": "revise_quantity"},
+                    "edit_id": {"enum": list(edits)},
+                },
+                "status",
+                "edit_id",
+            ),
+        )
+    return edits
 
 
 def _schema(arms, instruction=""):
@@ -120,6 +212,10 @@ def _schema(arms, instruction=""):
         if "base_relation" in props:
             props.pop("base_relation")
             props.pop("layer")
+            # Decide the placement mode before generating the target's
+            # discriminating attributes, as in the camera entry point.
+            for field in ("target", "distance_m", "group_id", "description"):
+                props[field] = props.pop(field)
             rels = props["relation"]["enum"]
             visual = dict(props, relation={"const": "visual_placement"})
             visual.pop("distance_m")
@@ -565,6 +661,7 @@ def _compile(
                     "behind",
                 }:
                     placement = location["relation"]
+            requires_access = placement == "inside"
             if table.get(target, {}).get("support") in (
                 "multiple_surfaces",
                 "compartments",
@@ -578,10 +675,7 @@ def _compile(
                     description=instruction,
                     group_id=f"support-{target}",
                 )
-            if (
-                placement in ("inside", "visual_placement")
-                and state.get(target, "open") != "open"
-            ):
+            if requires_access and state.get(target, "open") != "open":
                 if (
                     state[target] == "unknown"
                     and held is None
@@ -842,7 +936,13 @@ def plan(
                 "constraint 仅用于识别对象，不能代替技能参数。物体本身尺寸不作为动作参数。"
             )
         if evidence_text != instruction:
-            prompt += "\n仅在延续或修订当前任务时保留未修改步骤的原有距离或角度和对应 quantity_text。新任务不继承旧参数。"
+            prompt += "\n仅在延续或修订当前任务时，按步骤及操作对象更新指定参数，逐项保留其他步骤原有距离或角度和对应 quantity_text。不得将某一步的旧值移给其他步骤。新任务不继承旧参数。"
+            if len(memory[-1].get("steps", ())) > 1:
+                prompt += (
+                    "\n批次修订输出完整的剩余任务列表，不是差量。用户说其余步骤保持不变时，"
+                    "这些步骤仍在待执行计划中，必须原样列出，不能只输出改过的步骤。"
+                    "仅移除明确取消或已确认完成的步骤。独立新任务不要续接。"
+                )
         if graph_first:
             prompt += (
                 "\n当前观测可能有漏检或误分类。用户明确说出的普通名称，即使照片和共享图都找不到，也必须返回 ready "
@@ -853,20 +953,37 @@ def plan(
         if allow_view:
             schema["anyOf"].append(obj({"status": {"const": "needs_view"}}, "status"))
             prompt += "\n仅当用户要求按当前画面筛选物体或必须核验指定实例且现有信息不足时返回 status=needs_view。普通缺失目标保留语义，不因放置区域不可见而要求照片。"
+        edits = _offer_revision(schema, data, memory, instruction)
+        prompt += "\n问题语言 " + locale + "\n" + Catalog.describe(arms)
+        prompt += "\n放置要求涉及支撑物的局部区域或空位时，必须使用 visual_placement，description 保留完整要求。对象 constraint 不可替代位置描述。"
+        if edits:
+            prompt += "\n优先判断是否只修改一项已有动作的距离或角度。若是，必须返回 status=revise_quantity 和 revision_options 中对应的 edit_id，系统会保留未修改的操作。其他情况按完整语义规划。"
         proposal = ask(
             model,
             folder,
             "task_skills",
-            prompt + "\n问题语言 " + locale + "\n" + Catalog.describe(arms),
+            prompt,
             data,
             images,
             schema,
+            reminder=(
+                "先判断放置目标是整个物体还是物体上的局部位置。局部位置必须使用 relation=visual_placement，"
+                "给出 group_id、description（保留原句与禁止条件）。只涉及整体目标才选 on 或 inside。"
+            ),
         )
+        if proposal["status"] == "revise_quantity":
+            edit = edits[proposal["edit_id"]].copy()
+            index = edit.pop("index")
+            revised = list(memory[-1]["steps"])
+            revised[index] = {**revised[index], **edit}
+            proposal = {"status": "ready", "skills": revised}
+            Draft202012Validator(schema).validate(proposal)
         if proposal["status"] != "ready":
             return dict(
                 result, status=proposal["status"], question=proposal.get("question")
             )
         try:
+            _check_revision(proposal["skills"], instruction, memory)
             compiled, rows = _compile(
                 proposal["skills"],
                 table,
@@ -883,6 +1000,10 @@ def plan(
                 else "请确认当前操作对象、放置目标或机械臂的持物状态。"
             )
             questions = {
+                "quantity_unconfirmed": (
+                    "请确认要修改哪一步的距离或角度，以及其他步骤是否保持不变。",
+                    "Which distance or angle should change, and should the other steps stay the same?",
+                ),
                 "previous_location_unconfirmed": (
                     "原来的位置还无法确认，你想放到哪里？",
                     "I can't confirm the original location. Where should I place it?",

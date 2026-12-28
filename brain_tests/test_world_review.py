@@ -286,3 +286,217 @@ def test_overlapping_second_detection_stays_pending(store):
     uncertain = {**obj(2, "cup"), "bbox_2d": [65, 30, 125, 90]}
     assert observe(store, uncertain, obj(1, "cup")) == {"1": 1}
     assert store.snapshot("home")["robots"]["X"]["pending"][0]["local_id"] == 2
+
+
+@pytest.mark.parametrize("hands", [(1, 1), (None, 1, 1)])
+def test_continuous_hand_feedback(tmp_path, hands):
+    worlds = configure(profile(tmp_path))
+    wid = worlds.bind("real", "session")
+    model = Fixture()
+    for i, local in enumerate(hands):
+        result = graph_bundle(
+            worlds,
+            wid,
+            "real",
+            model,
+            tmp_path / f"p{i}",
+            frame,
+            1,
+            "place parcel on stand",
+            [],
+            hand_reader=lambda meta, local=local: {
+                "observation_id": meta["observation_id"],
+                "hands": {"arm1": local},
+            },
+        )
+        assert result["task_skills"][0]["skill"] == (
+            "PlaceOn" if local else "PickAndPlace"
+        )
+        assert worlds.store.snapshot(wid)["robots"]["local"]["hands"]["arm1"] == local
+    assert "vision_identity" not in model.calls
+    assert model.calls.count("inventory") == 1
+
+
+@pytest.mark.parametrize("kind", ["distance_m", "angle_deg"])
+def test_batch_revision_quantity(tmp_path, snapshot, kind):
+    unit = "厘米" if kind == "distance_m" else "度"
+
+    def measured(i, n):
+        step = task(
+            "Open" if kind == "angle_deg" else "PickAndPlace",
+            src=role("货物", 7) if i == 1 else role("物件", 5),
+            step=i,
+        )
+        if kind == "distance_m":
+            step["relation"] = "left" if i == 1 else "right"
+        return dict(
+            step,
+            quantity_text=f"{n}{unit}",
+            **{kind: n / 100 if kind == "distance_m" else n},
+        )
+
+    snapshot["entities"][2] = test_world_planning.entity(5, "物件")
+    prior = [measured(1, 10), measured(2, 20)]
+
+    def revise(*steps):
+        return plan(
+            model=Structured(*steps),
+            folder=tmp_path,
+            instruction=f"只把第一步改成5{unit}，第二步不变",
+            snapshot=snapshot,
+            robot_id="r",
+            arms=1,
+            memory=[{"goal": f"10{unit}和20{unit}", "steps": prior}],
+            mode="real",
+            images=[],
+            request_id="revision",
+        )
+
+    out = revise(measured(1, 5), prior[1])
+    assert [s[kind] for s in out["semantic_steps"]] == [
+        measured(1, 5)[kind],
+        prior[1][kind],
+    ]
+    assert revise(measured(1, 5), measured(2, 10))["status"] == "clarify"
+    assert revise(*prior)["status"] == "clarify"
+    dropped = {k: v for k, v in prior[1].items() if k not in (kind, "quantity_text")}
+    assert revise(measured(1, 5), dropped)["reason"] == "quantity_unconfirmed"
+
+
+@pytest.mark.parametrize("state", [None, "closed", "unknown"])
+def test_visual_placement_does_not_imply_access(tmp_path, snapshot, state):
+    surface = snapshot["entities"][1]
+    surface.update(kind="cabinet", support="multiple_surfaces")
+    if state:
+        surface["open_state"] = state
+    for op in (
+        task(
+            relation="visual_placement",
+            description="外部顶面靠右，不要打开",
+            group_id="g",
+        ),
+        task(relation="on"),
+    ):
+        result = run(tmp_path, snapshot, Structured(op))
+        assert [row["skill_name"] for row in result["handoff"]["commands"]] == [
+            "PickAndPlace"
+        ]
+        assert result["predicted"]["open_state"] == {}
+        assert result["requires_control_review"]
+
+
+def test_held_feedback_after_renumbering(tmp_path):
+    worlds = configure(profile(tmp_path))
+    wid = worlds.bind("real", "session")
+
+    class Changed(Fixture):
+        def _call(self, stage, *args, **kw):
+            data = super()._call(stage, *args, **kw)
+            if stage == "inventory":
+                data["objects"].reverse()
+            return data
+
+    def turn(key, model, value, local):
+        return graph_bundle(
+            worlds,
+            wid,
+            "real",
+            model,
+            tmp_path / key,
+            lambda: frame(value),
+            1,
+            "place parcel on stand",
+            [],
+            hand_reader=lambda meta: {
+                "observation_id": meta["observation_id"],
+                "hands": {"arm1": local},
+            },
+        )
+
+    turn("first", Fixture(), 50, 1)
+    for value, local in [(170, 1), (170, 99), (50, 2)]:
+        before = worlds.store.snapshot(wid)
+        with pytest.raises(WorldError, match="invalid_hand_entity"):
+            turn(f"invalid-{local}", Changed(), value, local)
+        assert worlds.store.snapshot(wid) == before
+    result = turn("second", Changed(), 170, 2)
+    assert result["task_skills"][0]["skill"] == "PlaceOn"
+    assert result["task_skills"][0]["item"] == 1
+    assert worlds.store.snapshot(wid)["robots"]["local"]["hands"] == {"arm1": 1}
+
+
+def test_access_preserved_when_promoted_to_visual(tmp_path, snapshot):
+    snapshot["entities"][1].update(kind="drawer", support="compartments")
+    out = run(tmp_path, snapshot, Structured(task(relation="inside")))
+    assert [row["skill_name"] for row in out["handoff"]["commands"]] == [
+        "Open",
+        "PickAndPlace",
+    ]
+    assert out["visual_placement"]
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+def test_local_update_requires_untouched_batch(tmp_path, snapshot, feedback):
+    prior = [
+        task(relation="left", quantity_text="10cm", distance_m=0.1),
+        task(relation="right", step=2, quantity_text="20cm", distance_m=0.2),
+    ]
+
+    class Revision:
+        def _call(self, stage, prompt, content, schema, **kwargs):
+            import json
+
+            assert stage == "task_skills"
+            options = json.loads(content[0]["text"]).get("revision_options")
+            if feedback:
+                assert not options
+                return {"status": "clarify", "question": "确认剩余步骤？", "skills": []}
+            chosen = next(o for o in options if o["operation"]["step"] == 2)
+            return {"status": "revise_quantity", "edit_id": chosen["edit_id"]}
+
+    history = {"goal": "10cm, 20cm", "steps": prior}
+    if feedback:
+        history["control_feedback"] = [{"event_type": "grasp_confirmed"}]
+    result = plan(
+        model=Revision(),
+        folder=tmp_path,
+        instruction="Only change the second distance to 5cm.",
+        snapshot=snapshot,
+        robot_id="r",
+        arms=1,
+        memory=[history],
+        mode="real",
+        images=[],
+        request_id="rev",
+    )
+    if feedback:
+        assert result["status"] == "clarify"
+    else:
+        assert [s["distance_m"] for s in result["semantic_steps"]] == [0.1, 0.05]
+    assert prior[1]["distance_m"] == 0.2
+
+
+def test_camera_preview_checks_only_explicit_interior():
+    from robot_agent_brain.semantic_context import VISUAL
+    from robot_agent_brain.v4.vision import compile_preview
+
+    token = VISUAL.set(SimpleNamespace(engine=None))
+    try:
+        objects = [{"id": 1}, {"id": 2, "kind": "cabinet", "open_state": "closed"}]
+        move = task(
+            src=1,
+            dst=2,
+            relation="visual_placement",
+            description="outer corner",
+            group_id="g",
+        )
+        rows, _, _ = compile_preview({"status": "ready", "skills": [move]}, objects, 1)
+        assert [r["skill_name"] for r in rows] == ["PickAndPlace"]
+        with pytest.raises(ValueError, match="open_required"):
+            compile_preview(
+                {"status": "ready", "skills": [task(src=1, dst=2, relation="inside")]},
+                objects,
+                1,
+            )
+    finally:
+        VISUAL.reset(token)
