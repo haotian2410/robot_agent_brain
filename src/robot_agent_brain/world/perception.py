@@ -74,7 +74,7 @@ def detect(model, folder, image, local=False):
     return rows
 
 
-def visible(snapshot, robot_id):
+def visible(snapshot, robot_id, *, for_hand_binding=False):
     robot = snapshot["robots"].get(robot_id, {})
     current = robot.get("observation_id")
     rows = []
@@ -85,7 +85,10 @@ def visible(snapshot, robot_id):
             and e["entity_id"] in robot.get("visible_ids", [])
             and obs.get("observation_id") == current
             and obs.get("robot_id") == robot_id
-            and e["state"] == "confirmed"
+            and (
+                e["state"] == "confirmed"
+                or (for_hand_binding and e["state"] == "unverified")
+            )
             and obs.get("bbox_2d")
         ):
             rows.append(

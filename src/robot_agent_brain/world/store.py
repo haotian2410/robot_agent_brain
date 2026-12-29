@@ -466,7 +466,10 @@ class _Graph:
                 )
                 entity["location_source"] = "unknown"
                 self.relocate_contents(eid, uncertain=True)
-                self.invalidate(eid)
+                # Retain a frame-local association for a subsequent trusted
+                # report on the same image. Unverified locations remain
+                # excluded from ordinary planning and visual targeting.
+                self.invalidate(eid, keep_view=self.robot if observed_in else None)
         for arm, eid in new.items():
             if eid is not None and old.get(arm) != eid:
                 entity = self.entity(eid)
@@ -857,6 +860,65 @@ class WorldStore:
     def apply(
         self, world_id, event, *, persist_image=None, review=None, observed_in=None
     ):
+        with self._db(write=True) as db:
+            return self._apply(
+                db,
+                world_id,
+                event,
+                persist_image=persist_image,
+                review=review,
+                observed_in=observed_in,
+            )
+
+    def camera_snapshot(
+        self, world_id, rid, revision, *, observation=None, review=None, evidence=None
+    ):
+        """Publish a frame and its hand report together or roll back both events.
+
+        Inventory and crop review have completed before acquiring the write lock.
+        The local-id lookup must see exactly the version that will be committed.
+        """
+        from .feedback import resolve_hands
+
+        with self._db(write=True) as db:
+            state = self._read(db, world_id, write=True)
+            if state["world_revision"] != revision:
+                raise WorldError("stale_world_revision")
+            if observation is not None:
+                self._apply(db, world_id, observation, review=review)
+                state = self._read(db, world_id)
+            if evidence is not None:
+                row = db.execute(
+                    """SELECT json_extract(body,'$.handoff.commands') FROM world_predictions
+                       WHERE world=? AND json_extract(body,'$.robot_id')=?
+                       AND json_extract(body,'$.world_revision')=?
+                       ORDER BY rowid DESC LIMIT 1""",
+                    (world_id, rid, revision),
+                ).fetchone()
+                hands = resolve_hands(
+                    state, rid, evidence, json.loads(row[0]) if row and row[0] else []
+                )
+                self._apply(
+                    db,
+                    world_id,
+                    {
+                        "event_id": "hands-" + evidence["observation_id"],
+                        "event_type": "hands_confirmed",
+                        "source": "control",
+                        "robot_id": rid,
+                        "base_revision": state["world_revision"],
+                        "changes": {"hands": hands},
+                    },
+                    observed_in=state["robots"][rid]["observation_id"]
+                    if any(hands.values())
+                    else None,
+                )
+                state = self._read(db, world_id)
+            return state
+
+    def _apply(
+        self, db, world_id, event, *, persist_image=None, review=None, observed_in=None
+    ):
         try:
             validated = WorldEvent.validate_python(event, strict=True)
             data = validated.model_dump(mode="json", exclude_none=True)
@@ -868,83 +930,82 @@ class WorldStore:
         rid, eid, seq = validated.robot_id, validated.event_id, validated.sequence
         stream = _encode([validated.source, rid, validated.request_id])
         obs = data["changes"].get("observation_id")
-        with self._db(write=True) as db:
-            state = self._read(db, world_id, write=True)
-            previous = db.execute(
-                "SELECT body,receipt FROM world_events WHERE world=? AND event=?",
-                (world_id, eid),
+        state = self._read(db, world_id, write=True)
+        previous = db.execute(
+            "SELECT body,receipt FROM world_events WHERE world=? AND event=?",
+            (world_id, eid),
+        ).fetchone()
+        if previous:
+            if previous[0] != body:
+                raise WorldError("event_conflict")
+            return dict(json.loads(previous[1]), duplicate=True)
+        if state["world_revision"] != validated.base_revision:
+            raise WorldError("stale_world_revision")
+        if seq is not None:
+            last = db.execute(
+                "SELECT max(sequence) FROM world_events WHERE world=? AND stream=?",
+                (world_id, stream),
+            ).fetchone()[0]
+            if last is not None and last >= seq:
+                raise WorldError("stale_sequence")
+        if (
+            obs
+            and db.execute(
+                "SELECT 1 FROM world_events WHERE world=? AND observation=?",
+                (world_id, obs),
             ).fetchone()
-            if previous:
-                if previous[0] != body:
-                    raise WorldError("event_conflict")
-                return dict(json.loads(previous[1]), duplicate=True)
-            if state["world_revision"] != validated.base_revision:
-                raise WorldError("stale_world_revision")
-            if seq is not None:
-                last = db.execute(
-                    "SELECT max(sequence) FROM world_events WHERE world=? AND stream=?",
-                    (world_id, stream),
-                ).fetchone()[0]
-                if last is not None and last >= seq:
-                    raise WorldError("stale_sequence")
-            if (
-                obs
-                and db.execute(
-                    "SELECT 1 FROM world_events WHERE world=? AND observation=?",
-                    (world_id, obs),
-                ).fetchone()
-            ):
-                raise WorldError("observation_reused")
-            at = time.time_ns()
-            before = deepcopy(state)
-            graph = _Graph(state, rid, at, data["source"], review)
-            # The discriminated input union limits dispatch to known event types.
-            if validated.event_type == "hands_confirmed":
-                graph.hands_confirmed(data["changes"], observed_in=observed_in)
-            else:
-                getattr(graph, validated.event_type)(data["changes"])
-            state["world_revision"] += 1
-            try:
-                WorldSnapshot.model_validate(state)
-            except ValidationError:
-                raise WorldError("invalid_graph_update", 422) from None
-            # Reject invalid events before touching media. A failed write rolls
-            # back the graph, so a published view never points at a partial file.
-            if persist_image is not None and persist_image() != data["changes"].get(
-                "image_ref"
-            ):
-                raise WorldError("image_mismatch", 422)
-            old, new = _delta(before, state)
-            version = state["world_revision"]
-            receipt = {
-                "world_id": world_id,
-                "event_id": eid,
-                "world_revision": version,
-                "bindings": graph.bindings,
-                "duplicate": False,
-            }
-            delta = {
-                "world_id": world_id,
-                "world_revision": version,
-                "at_ns": at,
-                "before": old,
-                "after": new,
-            }
-            db.execute(
-                "UPDATE worlds SET state=? WHERE world=?", (_encode(state), world_id)
-            )
-            db.execute(
-                "INSERT INTO world_events VALUES(?,?,?,?,?,?,?,?,?)",
-                (
-                    world_id,
-                    version,
-                    eid,
-                    stream,
-                    seq,
-                    obs,
-                    body,
-                    _encode(receipt),
-                    _encode(delta),
-                ),
-            )
-            return receipt
+        ):
+            raise WorldError("observation_reused")
+        at = time.time_ns()
+        before = deepcopy(state)
+        graph = _Graph(state, rid, at, data["source"], review)
+        # The discriminated input union limits dispatch to known event types.
+        if validated.event_type == "hands_confirmed":
+            graph.hands_confirmed(data["changes"], observed_in=observed_in)
+        else:
+            getattr(graph, validated.event_type)(data["changes"])
+        state["world_revision"] += 1
+        try:
+            WorldSnapshot.model_validate(state)
+        except ValidationError:
+            raise WorldError("invalid_graph_update", 422) from None
+        # Reject invalid events before touching media. A failed write rolls
+        # back the graph, so a published view never points at a partial file.
+        if persist_image is not None and persist_image() != data["changes"].get(
+            "image_ref"
+        ):
+            raise WorldError("image_mismatch", 422)
+        old, new = _delta(before, state)
+        version = state["world_revision"]
+        receipt = {
+            "world_id": world_id,
+            "event_id": eid,
+            "world_revision": version,
+            "bindings": graph.bindings,
+            "duplicate": False,
+        }
+        delta = {
+            "world_id": world_id,
+            "world_revision": version,
+            "at_ns": at,
+            "before": old,
+            "after": new,
+        }
+        db.execute(
+            "UPDATE worlds SET state=? WHERE world=?", (_encode(state), world_id)
+        )
+        db.execute(
+            "INSERT INTO world_events VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                world_id,
+                version,
+                eid,
+                stream,
+                seq,
+                obs,
+                body,
+                _encode(receipt),
+                _encode(delta),
+            ),
+        )
+        return receipt

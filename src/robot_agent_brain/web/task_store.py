@@ -493,6 +493,8 @@ class TaskStore:
                     history.append(dict(**({"world_id": graph, "request_id": result.get("request_id")} if graph else {}),
                                         goal=result.get("_resumed_goal") or payload["command"], executed=False,
                                         question=result.get("question"), steps=result.get("semantic_steps", [])))
+                    if graph and result.get("question") and result.get("revision_of"):
+                        history[-1]["revision_of"] = result["revision_of"]
                 # A failed explicit new task must not bring the old goal back.
                 if payload.get("new_task") or len(history) == 8:
                     break

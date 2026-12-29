@@ -21,6 +21,13 @@ from ..semantic_planning.visual_names import name_key, object_words
 from ..v4.catalog import TaskSkillCatalog as Catalog
 from ..v4.vision import NUMBER, TEXT, ask, mechanism_state, obj, plan_schema, write
 from .handoff import SELECT, validate_handoff
+from .revisions import (
+    NeedsClarification,
+    active_index,
+    check_revision,
+    offer_links,
+    remember_revision,
+)
 
 ROLE = obj(
     {
@@ -40,7 +47,7 @@ item 是搬运源或操作对象，target 是目的物或参照物。name 照录
 若角色在图中无可信匹配，保留其原名并填 entity_id=null，交由控制端寻找。不得用其他物体替代或捏造 ID。
 selection 用 unique 表示单一明确的类名，多个可能的源先澄清。未指定具体实例的普通放置目标用 any_matching，
 有多个合格目标时留空 ID 由控制端任选。用户指定某个实例或使用指代时用 specific，无法确定是哪一个才 clarify。
-若用户指回原来的位置，target.selection=previous_location，以 item 的 previous_location 为准。已持有的源可用 held。指代或上位类别匹配到具体实例时，name 必须使用该实例在表中的 label，constraint 照录原始指代或类别限定。不要将指代词当成物体名。
+区分两种位置。恢复过去实际所在位置才用 target.selection=previous_location。调整未完成的计划时，沿用原计划位置指继承对应操作的目标、关系和参数。已持有的源可用 held。指代或上位类别匹配到具体实例时，name 必须使用该实例在表中的 label，constraint 照录原始指代或类别限定。不要将指代词当成物体名。
 上次规划不证明动作完成，只认当前共享图的手部和物体状态。手部字段缺失表示未知，可以给出待核验计划。
 只执行当前指令，历史仅用于指代与修订。取消用 cancel，无法表达用 unsupported，主动澄清时给出具体问题。
 导航、找物、抓取细节由控制端完成。跨区域搬运仍是一次 PickAndPlace，已有持物改用 PlaceOn。
@@ -50,10 +57,6 @@ selection 用 unique 表示单一明确的类名，多个可能的源先澄清�
 visual_placement，description 保留完整要求，相同布局使用同一个 group_id。即便目标在当前视野外或图中缺失，如需在目标上选择承载层面、分格、区域、空位，同样填写 visual_placement 和完整描述，留待到达现场后确认。
 只有用户明确指定距离或角度才输出数值和 quantity_text，后者必须逐字引用用户指定的数值和单位。不设默认距离或角度。
 """
-
-
-class NeedsClarification(ValueError):
-    pass
 
 
 # Reuse R1's bilingual measurement grammar. No task or role is inferred here.
@@ -80,11 +83,28 @@ def _measurements(text):
     return result
 
 
+def _revision_input(instruction, memory):
+    """A clarification answer can complete a change already supplied by the user."""
+    index = active_index(memory)
+    if index is None or index == len(memory) - 1:
+        return instruction
+    current = _measurements(instruction)
+    quotes = []
+    for pending in reversed(memory[index + 1 :]):
+        for field, values in _measurements(pending.get("goal") or "").items():
+            if not current[field] and values:
+                quotes.extend(values)
+                current[field] = values
+    return " ".join([instruction, *quotes])
+
+
 def _active_evidence(instruction, memory):
     """Only validated measures of the active plan can survive a short revision."""
-    if not memory or memory[-1].get("completed"):
+    index = active_index(memory)
+    if index is None:
         return instruction
-    active = memory[-1]
+    active = memory[index]
+    instruction = _revision_input(instruction, memory)
     current = _measurements(instruction)
     prior = _measurements(active.get("goal") or "")
     quotes = []
@@ -107,49 +127,6 @@ def _active_evidence(instruction, memory):
     return " ".join([instruction, *dict.fromkeys(quotes)])
 
 
-def _quantity_scope(step):
-    """A step can contain multiple actions. Ignore the arm so it can be revised."""
-
-    def identity(key):
-        role = step.get(key) or {}
-        return role.get("entity_id") or name_key(role.get("name") or "")
-
-    return step["step"], step["skill"], identity("item"), identity("target")
-
-
-def _check_revision(steps, instruction, memory):
-    """Historical quantities are available only to their own active operation."""
-    if not memory or memory[-1].get("completed") or memory[-1].get("question"):
-        return
-    prior = memory[-1].get("steps", ())
-    if len(prior) < 2:
-        return
-    current = _measurements(instruction)
-    for field, values in current.items():
-        old = {_quantity_scope(op): op for op in prior if field in op}
-        if not old:
-            continue
-        inherited = False
-        omitted = False
-        applied = False
-        for op in steps:
-            previous = old.get(_quantity_scope(op))
-            if field not in op:
-                omitted |= previous is not None and op.get("relation") == previous.get(
-                    "relation"
-                )
-                continue
-            quote = op.get("quantity_text", "")
-            if quote in values:
-                applied = True
-                continue
-            if not previous or abs(previous[field] - op[field]) > 1e-8:
-                raise NeedsClarification("quantity_unconfirmed")
-            inherited = True
-        if values and (omitted or (inherited and not applied)):
-            raise NeedsClarification("quantity_unconfirmed")
-
-
 def _offer_revision(schema, data, memory, instruction):
     """Offer edits only on an untouched batch. Never replay a partially executed plan."""
     if not memory:
@@ -162,8 +139,11 @@ def _offer_revision(schema, data, memory, instruction):
         return {}
     if not Draft202012Validator(schema).is_valid({"status": "ready", "skills": prior}):
         return {}
+    current = _measurements(instruction)
+    if sum(map(len, current.values())) != 1:
+        return {}
     edits = {}
-    for field, values in _measurements(instruction).items():
+    for field, values in current.items():
         for index, step in enumerate(prior):
             if field not in step:
                 continue
@@ -553,7 +533,16 @@ def _anchor(role, table, memory):
 
 
 def _compile(
-    steps, table, hands, arms, robot_id, instruction, *, parsed=False, context=None
+    steps,
+    table,
+    hands,
+    arms,
+    robot_id,
+    instruction,
+    *,
+    parsed=False,
+    context=None,
+    measures=None,
 ):
     """Lower both planners to Task references. Never expand a control-side skill."""
     table = dict(table)  # Copy on write. Predictions never alter the snapshot.
@@ -563,6 +552,7 @@ def _compile(
     changed, locations = {}, {}
     rows, tasks, memory = [], [], []
     review = not any(o["visible"] for o in table.values())
+    resolved = []
     previous = 0
     prerequisites = set()
     queue = list(reversed(steps))
@@ -577,7 +567,7 @@ def _compile(
             if "distance_m" in op or "angle_deg" in op:
                 quote = op.get("quantity_text", "").strip()
                 field = "distance_m" if "distance_m" in op else "angle_deg"
-                expected = _measurements(instruction)[field].get(quote)
+                expected = (measures or _measurements(instruction))[field].get(quote)
                 if expected is None or abs(expected - op[field]) > 1e-8:
                     raise NeedsClarification("quantity_unconfirmed")
             if any(
@@ -785,11 +775,17 @@ def _compile(
             task["target"] = target
             if "relation" in dest:
                 task["relation"] = dest["relation"]
+        link = task.pop("prior_operation", None)
         tasks.append(task)
         summary = dict(task)
         for role in skill.roles:
             summary[role] = dict(op[role], entity_id=task[role])
         memory.append(summary)
+        resolved.append(dict(summary, prior_operation=link) if link else summary)
+    if not parsed and context:
+        check_revision(
+            resolved, _measurements(_revision_input(instruction, context)), context
+        )
     return {
         "status": "review_required" if review else "ready",
         "task_skills": tasks,
@@ -935,9 +931,23 @@ def plan(
                 "必须把对应选项的两个字段直接写入该技能，与 skill 同级。"
                 "constraint 仅用于识别对象，不能代替技能参数。物体本身尺寸不作为动作参数。"
             )
+        linked = False
         if evidence_text != instruction:
-            prompt += "\n仅在延续或修订当前任务时，按步骤及操作对象更新指定参数，逐项保留其他步骤原有距离或角度和对应 quantity_text。不得将某一步的旧值移给其他步骤。新任务不继承旧参数。"
-            if len(memory[-1].get("steps", ())) > 1:
+            prompt += "\n修订时距离或角度及 quantity_text 跟随原操作。重排步骤、插入动作、更换参照物或手臂时保留未修改的参数。不得在操作之间挪用参数。新任务不继承旧参数。"
+            index = active_index(memory)
+            linked = offer_links(schema, data, index)
+            if index < len(memory) - 1:
+                # A question has no validated operations. Keep the original
+                # request as the active revision, not another empty plan.
+                data["pending_revision"] = [
+                    {"instruction": turn.get("goal"), "question": turn["question"]}
+                    for turn in memory[index + 1 :]
+                ]
+                data["operation_memory"] = data["operation_memory"][: index + 1]
+                prompt += "\npending_revision 是尚未完成的修订指令。按这些指令指定的新顺序和目标编排，再用本轮答复补全或纠正条件。旧计划仅提供未修改的参数，不能恢复被修改的顺序。"
+            if linked:
+                prompt += "\n同一物体有重复操作。修订时用 prior_operation 引用上一批对应操作的 operation_id，每个最多一次。新增动作省略此字段。"
+            if len(memory[index].get("steps", ())) > 1:
                 prompt += (
                     "\n批次修订输出完整的剩余任务列表，不是差量。用户说其余步骤保持不变时，"
                     "这些步骤仍在待执行计划中，必须原样列出，不能只输出改过的步骤。"
@@ -975,23 +985,29 @@ def plan(
             edit = edits[proposal["edit_id"]].copy()
             index = edit.pop("index")
             revised = list(memory[-1]["steps"])
+            if linked:
+                revised = [
+                    dict(op, prior_operation=str(i + 1)) for i, op in enumerate(revised)
+                ]
             revised[index] = {**revised[index], **edit}
             proposal = {"status": "ready", "skills": revised}
             Draft202012Validator(schema).validate(proposal)
         if proposal["status"] != "ready":
+            if proposal["status"] == "clarify":
+                remember_revision(result, memory, proposal)
             return dict(
                 result, status=proposal["status"], question=proposal.get("question")
             )
         try:
-            _check_revision(proposal["skills"], instruction, memory)
             compiled, rows = _compile(
                 proposal["skills"],
                 table,
                 hands,
                 arms,
                 robot_id,
-                evidence_text,
+                instruction,
                 context=memory,
+                measures=measures,
             )
         except NeedsClarification as exc:
             question = (
@@ -1028,6 +1044,7 @@ def plan(
                 return dict(result, status="needs_view")
             if str(exc) in questions:
                 question = questions[str(exc)][int(locale == "en-US")]
+            remember_revision(result, memory, proposal)
             return dict(result, status="clarify", question=question, reason=str(exc))
     result.update(compiled)
     if rows:
